@@ -79,11 +79,8 @@ public class DeviceBindingReader {
         if (fromUtc == null) fromUtc = TimeUtils.getMin();
         if (toUtc == null) toUtc = TimeUtils.getMax();
 
-        List<PatientDevice> bindings = new ArrayList<>(bindingRepo
-            .findByPatientIdAndUnbindingTimeIsNotNullAndUnbindingTimeAfterAndBindingTimeBefore(
-                patientId, fromUtc, toUtc));
-        List<PatientDevice> currentBindings = bindingRepo
-            .findByPatientIdAndUnbindingTimeIsNullAndBindingTimeBefore(patientId, toUtc);
+        List<PatientDevice> bindings = new ArrayList<>(listEndedBindings(patientId, fromUtc, toUtc));
+        List<PatientDevice> currentBindings = listOpenBindings(patientId, toUtc);
         Set<Integer> inUseDeviceIds = currentBindings.stream()
             .map(PatientDevice::getDeviceId).collect(Collectors.toSet());
         bindings.addAll(currentBindings);
@@ -114,6 +111,47 @@ public class DeviceBindingReader {
                 device, inUseDeviceIds.contains(device.getId()),
                 bindingsByDevice.get(device.getId())))
             .toList();
+    }
+
+    public List<DeviceBindingWindow> listBindingWindows(
+        PatientRecord patient, LocalDateTime startUtc, LocalDateTime endUtc,
+        Collection<String> deviceBedNumbers
+    ) {
+        long patientId = patient.getId();
+        List<PatientDevice> bindings = new ArrayList<>(
+            listEndedBindings(patientId, startUtc, endUtc));
+        bindings.addAll(listOpenBindings(patientId, endUtc));
+        List<DeviceBindingWindow> windows = new ArrayList<>();
+        for (PatientDevice binding : bindings) {
+            if (binding.getDeviceId() == null || binding.getBindingTime() == null) continue;
+            windows.add(new DeviceBindingWindow(binding.getDeviceId(), null,
+                binding.getBindingTime(), binding.getUnbindingTime()));
+        }
+        if (patient.getAdmissionTime() != null) {
+            for (DeviceInfo device : deviceService.findDevicesAtBeds(
+                patient.getDeptId(), deviceBedNumbers)) {
+                windows.add(new DeviceBindingWindow(device.getId(), device.getDeviceBedNumber(),
+                    patient.getAdmissionTime(), null));
+            }
+        }
+        return List.copyOf(windows);
+    }
+
+    public record DeviceBindingWindow(
+        int deviceId, String fixedDeviceBedNumber, LocalDateTime startUtc, LocalDateTime endUtc
+    ) {}
+
+    private List<PatientDevice> listEndedBindings(
+        long patientId, LocalDateTime startUtc, LocalDateTime endUtc
+    ) {
+        return bindingRepo
+            .findByPatientIdAndUnbindingTimeIsNotNullAndUnbindingTimeAfterAndBindingTimeBefore(
+                patientId, startUtc, endUtc);
+    }
+
+    private List<PatientDevice> listOpenBindings(long patientId, LocalDateTime endUtc) {
+        return bindingRepo.findByPatientIdAndUnbindingTimeIsNullAndBindingTimeBefore(
+            patientId, endUtc);
     }
 
     boolean hasCurrentDeviceOfType(long patientId, Integer deviceType) {

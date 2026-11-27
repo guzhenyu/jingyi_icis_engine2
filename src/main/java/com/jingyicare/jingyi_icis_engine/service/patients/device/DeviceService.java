@@ -83,6 +83,12 @@ public class DeviceService {
             deptId, deviceBedNumber);
     }
 
+    List<DeviceInfo> findDevicesAtBeds(String deptId, Collection<String> deviceBedNumbers) {
+        if (deviceBedNumbers.isEmpty()) return List.of();
+        return deviceRepo.findByDepartmentIdAndDeviceBedNumberInAndIsDeletedFalse(
+            deptId, deviceBedNumbers);
+    }
+
     // 历史绑定需要读取已软删除设备的信息。
     public List<DeviceInfo> findDevicesByIds(Collection<Integer> deviceIds) {
         if (deviceIds.isEmpty()) return List.of();

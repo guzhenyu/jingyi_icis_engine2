@@ -182,6 +182,26 @@ class DeviceBindingReaderTests extends TestsBase {
     }
 
     @Test
+    void samplingWindowsPreserveBindingPrecisionAndDistinguishFixedDevices() {
+        long patientId = insertPatient(DEPT, "01", START);
+        int mobileDevice = insertDevice(DEPT, "移动监护仪", null, MONITOR, false);
+        int fixedDevice = insertDevice(DEPT, "固定呼吸机", "dev-01", VENTILATOR, false);
+        int otherFixedDevice = insertDevice(DEPT, "固定监护仪", "dev-02", MONITOR, false);
+        insertDevice(OTHER_DEPT, "其他科室监护仪", "dev-02", MONITOR, false);
+        LocalDateTime boundAt = START.plusSeconds(17).plusNanos(123_456_000);
+        LocalDateTime unboundAt = START.plusMinutes(20).plusSeconds(5);
+        insertBinding(patientId, mobileDevice, boundAt, unboundAt, false);
+
+        PatientRecord patient = patientReader.findById(patientId).orElseThrow();
+        assertThat(reader.listBindingWindows(
+            patient, START, START.plusHours(1), List.of("dev-01", "dev-02")))
+            .containsExactlyInAnyOrder(
+                new DeviceBindingReader.DeviceBindingWindow(mobileDevice, null, boundAt, unboundAt),
+                new DeviceBindingReader.DeviceBindingWindow(fixedDevice, "dev-01", START, null),
+                new DeviceBindingReader.DeviceBindingWindow(otherFixedDevice, "dev-02", START, null));
+    }
+
+    @Test
     void missingAdmissionTimeKeepsActualHistoryWithoutSynthesizingAFixedBinding() {
         long patientId = insertPatient(DEPT, "01", null);
         int mobileDevice = insertDevice(DEPT, "移动监护仪", null, MONITOR, false);

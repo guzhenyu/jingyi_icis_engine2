@@ -1,6 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.repository.patients;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -53,5 +54,27 @@ public interface DeviceDataRepository extends JpaRepository<DeviceData, Long> {
         @Param("start") LocalDateTime start,
         @Param("end") LocalDateTime end,
         @Param("paramCodes") List<String> paramCodes
+    );
+
+    @Query("SELECT d FROM DeviceData d WHERE d.deviceId IN :deviceIds " +
+        "AND d.recordedAt >= :startUtc AND d.recordedAt < :endUtc " +
+        "AND d.paramCode IN :paramCodes")
+    List<DeviceData> findByDeviceIdsAndRecordedAtAndParamCodeIn(
+        @Param("deviceIds") Collection<Integer> deviceIds,
+        @Param("startUtc") LocalDateTime startUtc,
+        @Param("endUtc") LocalDateTime endUtc,
+        @Param("paramCodes") Collection<String> paramCodes
+    );
+
+    @Query("SELECT d FROM DeviceData d WHERE d.departmentId = :deptId " +
+        "AND d.deviceBedNumber IN :deviceBedNumbers " +
+        "AND d.recordedAt >= :startUtc AND d.recordedAt < :endUtc " +
+        "AND d.paramCode IN :paramCodes")
+    List<DeviceData> findByDeviceBedNumbersAndRecordedAtAndParamCodeIn(
+        @Param("deptId") String deptId,
+        @Param("deviceBedNumbers") Collection<String> deviceBedNumbers,
+        @Param("startUtc") LocalDateTime startUtc,
+        @Param("endUtc") LocalDateTime endUtc,
+        @Param("paramCodes") Collection<String> paramCodes
     );
 }
