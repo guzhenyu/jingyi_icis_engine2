@@ -3,7 +3,6 @@ package com.jingyicare.jingyi_icis_engine.service.medications;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.regex.*;
-import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -16,7 +15,9 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
 
 import com.jingyicare.jingyi_icis_engine.entity.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
-import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationCommand;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
 @Service
@@ -224,29 +225,21 @@ public class MedicationDictionary {
     }
 
     public MedicationDictionary(
-        @Autowired ConfigProtoService protoService,
-        @Autowired MedicationConfig medConfig,
         @Autowired MedicationRepository medRepo,
         @Autowired MedicationHistoryRepository medHisRepo,
-        @Autowired AdministrationRouteRepository routeRepo,
-        @Autowired AdministrationRouteGroupRepository routeGroupRepo,
-        @Autowired IntakeTypeRepository intakeTypeRepo
+        @Autowired LockExecutor lockExecutor,
+        @Autowired AdministrationCommand administrationCommand
     ) {
-        this.ROUTE_GROUP_OTHERS = protoService.getConfig().getMedication().getEnums()
-            .getAdministrationRouteGroupOthers().getId();
-        this.INTAKE_TYPE_NOT_COUNTING = 0;
-        this.medConfig = medConfig;
         this.medRepo = medRepo;
         this.medHisRepo = medHisRepo;
-        this.routeRepo = routeRepo;
-        this.routeGroupRepo = routeGroupRepo;
-        this.intakeTypeRepo = intakeTypeRepo;
+        this.lockExecutor = lockExecutor;
+        this.administrationCommand = administrationCommand;
     }
 
     // 更新药品字典
     @Transactional
-    public void updateIfNecessary(String deptId, MedicalOrder order) {
-        if (order == null) return;
+    public boolean updateIfNecessary(String deptId, MedicalOrder order) {
+        if (order == null) return false;
 
         // Not null fields.
         final String code = order.getOrderCode();
@@ -260,37 +253,40 @@ public class MedicationDictionary {
             dose == null || doseUnit == null || orderId == null
         ) {
             log.warn("Invalid order: {}", order);
-            return;
+            return Boolean.TRUE.equals(order.getShouldCalculateRate());
         }
 
         Medication med = updateMedicationRepository(code, name, spec, dose, doseUnit, medicationType, orderId, null);
-        order.setShouldCalculateRate(med.getShouldCalculateRate() != null ? med.getShouldCalculateRate() : false);
-        updateRouteRepository(deptId, order.getAdministrationRouteCode(), order.getAdministrationRouteName());
+        administrationCommand.ensureRouteExists(
+            deptId, order.getAdministrationRouteCode(), order.getAdministrationRouteName());
+        return Boolean.TRUE.equals(med.getShouldCalculateRate());
     }
 
-    @Transactional
     public void updateIfNecessary(
         String deptId, MedicationDosageGroupPB dosageGroup, String routeCode, String routeName
     ) {
         if (dosageGroup == null) return;
 
-        for (MedicationDosagePB dosage : dosageGroup.getMdList()) {
-            final String code = dosage.getCode();
-            final String name = dosage.getName();
-            final String spec = dosage.getSpec();
-            final Double dose = dosage.getDose();
-            final String doseUnit = dosage.getDoseUnit();
-            if (code == null || name == null || spec == null ||
-                dose == null || doseUnit == null
-            ) {
-                log.warn("Invalid dosage: {}", dosage);
-                continue;
-            }
-            final Boolean shouldCalculateRate = dosage.getShouldCalculateRate();
+        lockExecutor.execute(List.of(LockKeys.medications(), LockKeys.administrationMetadata()),
+            () -> {
+                for (MedicationDosagePB dosage : dosageGroup.getMdList()) {
+                    String code = dosage.getCode();
+                    String name = dosage.getName();
+                    String spec = dosage.getSpec();
+                    Double dose = dosage.getDose();
+                    String doseUnit = dosage.getDoseUnit();
+                    if (code == null || name == null || spec == null
+                        || dose == null || doseUnit == null) {
+                        log.warn("Invalid dosage: {}", dosage);
+                        continue;
+                    }
 
-            updateMedicationRepository(code, name, spec, dose, doseUnit, dosage.getType(), "from manual entry", shouldCalculateRate);
-        }
-        updateRouteRepository(deptId, routeCode, routeName);
+                    updateMedicationRepository(code, name, spec, dose, doseUnit, dosage.getType(),
+                        "from manual entry", dosage.getShouldCalculateRate());
+                }
+                administrationCommand.ensureRouteExists(deptId, routeCode, routeName);
+                return null;
+            });
     }
 
     @Transactional
@@ -300,86 +296,54 @@ public class MedicationDictionary {
 
     @Transactional
     public List<MedicationPB> getMedicationList() {
-        List<MedicationPB> medPbList = new ArrayList<>();
-        for (Medication med : medRepo.findAll()) {
-            boolean shouldCalculateRate = med.getShouldCalculateRate() == null ? false : med.getShouldCalculateRate();
-            MedicationDosagePB medDosagePb = MedicationDosagePB.newBuilder()
-                .setCode(med.getCode())
-                .setName(med.getName())
-                .setSpec(med.getSpec() == null ? "" : med.getSpec())
-                .setDose(med.getDose() == null ? 0.0 : med.getDose())
-                .setDoseUnit(med.getDoseUnit() == null ? "" : med.getDoseUnit())
-                .setIntakeVolMl(calculateLiquidVolume(med.getSpec(), med.getDose(), med.getDoseUnit()))
-                .setShouldCalculateRate(shouldCalculateRate)
-                .setNameInitials(StrUtils.toPinyinInitials(med.getName()).toLowerCase())
+        List<MedicationPB> medications = new ArrayList<>();
+        for (Medication medication : medRepo.findAll()) {
+            String spec = Objects.requireNonNullElse(medication.getSpec(), "");
+            double dose = Objects.requireNonNullElse(medication.getDose(), 0.0);
+            String doseUnit = Objects.requireNonNullElse(medication.getDoseUnit(), "");
+            boolean calculateRate = medication.getShouldCalculateRate();
+            MedicationDosagePB dosage = MedicationDosagePB.newBuilder()
+                .setCode(medication.getCode())
+                .setName(medication.getName())
+                .setSpec(spec)
+                .setDose(dose)
+                .setDoseUnit(doseUnit)
+                .setIntakeVolMl(calculateLiquidVolume(
+                    medication.getSpec(), medication.getDose(), medication.getDoseUnit()))
+                .setShouldCalculateRate(calculateRate)
+                .setNameInitials(StrUtils.toPinyinInitials(medication.getName()).toLowerCase())
                 .build();
-            MedicationPB medPb = MedicationPB.newBuilder()
-                .setCode(med.getCode())
-                .setName(med.getName())
-                .setSpec(med.getSpec())
-                .setDose(med.getDose())
-                .setDoseUnit(med.getDoseUnit())
-                .setPackageCount(med.getPackageCount() == null ? 0 : med.getPackageCount())
-                .setPackageUnit(med.getPackageUnit() == null ? "" : med.getPackageUnit())
-                .setShouldCalculateRate(shouldCalculateRate)
-                .setMedicationType(med.getType() == null ? 0 : med.getType())
-                .setCompany(med.getCompany() == null ? "" : med.getCompany())
-                .setPrice(med.getPrice() == null ? 0.0 : med.getPrice())
-                .setDosage(medDosagePb)
-                .build();
-            medPbList.add(medPb);
+            medications.add(MedicationPB.newBuilder()
+                .setCode(medication.getCode())
+                .setName(medication.getName())
+                .setSpec(spec)
+                .setDose(dose)
+                .setDoseUnit(doseUnit)
+                .setPackageCount(medication.getPackageCount())
+                .setPackageUnit(medication.getPackageUnit())
+                .setShouldCalculateRate(calculateRate)
+                .setMedicationType(medication.getType())
+                .setCompany(medication.getCompany())
+                .setPrice(medication.getPrice())
+                .setDosage(dosage)
+                .build());
         }
-        return medPbList;
+        return medications;
     }
 
     public List<MedicationDosagePB> lookupMedication(String query) {
-        final String lowerCaseQuery = query == null ? "" : query.toLowerCase();
-
-        List<MedicationDosagePB> resList = new ArrayList<>();
-        for (MedicationPB medPb : getMedicationList()) {
-            MedicationDosagePB med = medPb.getDosage();
-            if (lowerCaseQuery.isEmpty()) {
-                resList.add(med);
-                continue;
-            }
-
-            if (med.getCode().toLowerCase().contains(lowerCaseQuery) ||
-                med.getName().toLowerCase().contains(lowerCaseQuery) ||
-                med.getNameInitials().contains(lowerCaseQuery)
-            ) {
-                resList.add(med);
-            }
-        }
-        resList = resList.stream()
-            .sorted(Comparator.comparing(MedicationDosagePB::getNameInitials))
-            .toList();
-
-        return resList;
+        return lookupMedicationPB(query).stream().map(MedicationPB::getDosage).toList();
     }
 
     public List<MedicationPB> lookupMedicationPB(String query) {
-        final String lowerCaseQuery = query == null ? "" : query.toLowerCase();
-
-        List<MedicationPB> resList = new ArrayList<>();
-        for (MedicationPB medPb : getMedicationList()) {
-            MedicationDosagePB med = medPb.getDosage();
-            if (lowerCaseQuery.isEmpty()) {
-                resList.add(medPb);
-                continue;
-            }
-
-            if (med.getCode().toLowerCase().contains(lowerCaseQuery) ||
-                med.getName().toLowerCase().contains(lowerCaseQuery) ||
-                med.getNameInitials().contains(lowerCaseQuery)
-            ) {
-                resList.add(medPb);
-            }
-        }
-        resList = resList.stream()
-            .sorted(Comparator.comparing(medPb -> medPb.getDosage().getNameInitials()))
+        String keyword = query == null ? "" : query.toLowerCase();
+        return getMedicationList().stream()
+            .filter(medication -> keyword.isEmpty()
+                || medication.getCode().toLowerCase().contains(keyword)
+                || medication.getName().toLowerCase().contains(keyword)
+                || medication.getDosage().getNameInitials().contains(keyword))
+            .sorted(Comparator.comparing(medication -> medication.getDosage().getNameInitials()))
             .toList();
-
-        return resList;
     }
 
     @Transactional
@@ -430,105 +394,8 @@ public class MedicationDictionary {
         return med;
     }
 
-    @Transactional
-    public AdministrationRoute findRouteByCode(String deptId, String routeCode) {
-        AdministrationRoute route = routeRepo.findByDeptIdAndCode(deptId, routeCode).orElse(null);
-        if (route != null) return route;
-
-        return defaultRoute(deptId, routeCode, routeCode);
-    }
-
-    @Transactional
-    public List<AdministrationRoutePB> lookupAdministrationRoute(String deptId, String query) {
-        final String lowerCaseQuery = query == null ? "" : query.toLowerCase();
-
-        // 获取给药途径分组的名称，入量类型的名称
-        Map<Integer, String> routeGroupMap = routeGroupRepo.findAll().stream().collect(
-            Collectors.toMap(AdministrationRouteGroup::getId, AdministrationRouteGroup::getName));
-        Map<Integer, String> intakeTypeMap = intakeTypeRepo.findAll().stream()
-            .collect(Collectors.toMap(IntakeType::getId, IntakeType::getName));
-
-        // 生成结果
-        List<AdministrationRoutePB> resList = new ArrayList<>();
-        for (AdministrationRoute r : routeRepo.findByDeptId(deptId)) {
-            AdministrationRoutePB route = toRoutePB(
-                r, routeGroupMap.getOrDefault(r.getGroupId(), ""),
-                intakeTypeMap.getOrDefault(r.getIntakeTypeId(), "")
-            );
-            if (route == null) continue;
-
-            if (lowerCaseQuery.isEmpty()) {
-                resList.add(route);
-                continue;
-            }
-            if (route.getCode().toLowerCase().contains(lowerCaseQuery) ||
-                route.getName().toLowerCase().contains(lowerCaseQuery) ||
-                route.getNameInitials().contains(lowerCaseQuery)
-            ) {
-                resList.add(route);
-            }
-        }
-        return resList;
-    }
-
-    private AdministrationRoutePB toRoutePB(
-        AdministrationRoute route, String routeGroupName, String intakeTypeName
-    ) {
-        if (route == null) return null;
-
-        return AdministrationRoutePB.newBuilder()
-            .setCode(route.getCode())
-            .setName(route.getName())
-            .setIsContinuous(route.getIsContinuous() ? 1 : 0)
-            .setGroupId(route.getGroupId())
-            .setIntakeTypeId(route.getIntakeTypeId())
-            .setNameInitials(StrUtils.toPinyinInitials(route.getName()).toLowerCase())
-            .setGroup(routeGroupName)
-            .setIntakeType(intakeTypeName)
-            .setId(route.getId() == null ? 0 : route.getId())
-            .build();
-    }
-
-    @Transactional
-    public Integer getAdministrationRouteGroupId(String deptId, String routeCode) {
-        AdministrationRoute route = routeRepo.findByDeptIdAndCode(deptId, routeCode).orElse(null);
-        if (route == null) return ROUTE_GROUP_OTHERS;
-
-        Integer groupId = route.getGroupId();
-        if (groupId == null) return ROUTE_GROUP_OTHERS;
-
-        for (AdministrationRouteGroup group : routeGroupRepo.findAll()) {
-            if (group.getId().equals(groupId)) {
-                return groupId;
-            }
-        }
-        return ROUTE_GROUP_OTHERS;
-    }
-
-    private void updateRouteRepository(String deptId, String routeCode, String routeName) {
-        AdministrationRoute route = routeRepo.findByDeptIdAndCode(deptId, routeCode).orElse(null);
-        if (route != null) return;
-        routeRepo.save(defaultRoute(deptId, routeCode, routeName));
-    }
-
-    private AdministrationRoute defaultRoute(String deptId, String routeCode, String routeName) {
-        AdministrationRoute route = new AdministrationRoute();
-        route.setDeptId(deptId);
-        route.setCode(routeCode);
-        route.setName(routeName);
-        route.setIsContinuous(false);
-        route.setGroupId(ROUTE_GROUP_OTHERS);
-        route.setIntakeTypeId(INTAKE_TYPE_NOT_COUNTING);
-        route.setIsValid(true);
-        return route;
-    }
-
-    private Integer ROUTE_GROUP_OTHERS;
-    private Integer INTAKE_TYPE_NOT_COUNTING;
-    private final MedicationConfig medConfig;
     private final MedicationRepository medRepo;
     private final MedicationHistoryRepository medHisRepo;
-    private final AdministrationRouteRepository routeRepo;
-    private final AdministrationRouteGroupRepository routeGroupRepo;
-    private final IntakeTypeRepository intakeTypeRepo;
+    private final LockExecutor lockExecutor;
+    private final AdministrationCommand administrationCommand;
 }

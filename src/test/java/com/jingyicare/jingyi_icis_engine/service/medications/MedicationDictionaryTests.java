@@ -15,6 +15,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
 import com.jingyicare.jingyi_icis_engine.entity.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.testutils.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
@@ -212,16 +213,16 @@ public class MedicationDictionaryTests extends TestsBase {
 
         medConfig.refresh();
 
-        List<AdministrationRoutePB> routes = medDict.lookupAdministrationRoute(deptId, "code_101");
+        List<AdministrationRoutePB> routes = administrationReader.lookupRoute(deptId, "code_101");
         assertThat(routes).hasSize(1);
 
-        routes = medDict.lookupAdministrationRoute(deptId, "code_102");
+        routes = administrationReader.lookupRoute(deptId, "code_102");
         assertThat(routes).hasSize(1);
 
-        routes = medDict.lookupAdministrationRoute(deptId, "name_101");
+        routes = administrationReader.lookupRoute(deptId, "name_101");
         assertThat(routes).hasSize(1);
 
-        routes = medDict.lookupAdministrationRoute(deptId, "code_10");
+        routes = administrationReader.lookupRoute(deptId, "code_10");
         assertThat(routes).hasSize(2);
     }
 
@@ -548,6 +549,7 @@ public class MedicationDictionaryTests extends TestsBase {
 
     @Autowired private ConfigProtoService protoService;
     @Autowired private MedicationDictionary medDict;
+    @Autowired private AdministrationReader administrationReader;
     @Autowired private MedicationConfig medConfig;
     @Autowired private MedicationRepository medRepo;
     @Autowired private MedicationHistoryRepository medHisRepo;

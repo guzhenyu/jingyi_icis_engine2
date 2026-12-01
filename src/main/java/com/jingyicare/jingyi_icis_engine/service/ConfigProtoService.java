@@ -1,7 +1,6 @@
 package com.jingyicare.jingyi_icis_engine.service;
 
 import java.time.LocalDateTime;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -21,9 +20,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisText.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 
 import com.jingyicare.jingyi_icis_engine.entity.settings.*;
-import com.jingyicare.jingyi_icis_engine.entity.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.settings.*;
-import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 
@@ -34,7 +31,6 @@ public class ConfigProtoService {
     public ConfigProtoService(
         Config config,
         @Autowired DeptSystemSettingsRepository deptSettingsRepo,
-        @Autowired IntakeTypeRepository intakeTypeRepo,
         PatientEnums patientEnums,
         MonEnums monEnums
     ) {
@@ -48,7 +44,6 @@ public class ConfigProtoService {
             config.getCommon().getEnums().getMaritalStatusList().stream()
                 .collect(Collectors.toMap(EnumValue::getId, EnumValue::getName));
         this.deptSettingsRepo = deptSettingsRepo;
-        this.intakeTypeRepo = intakeTypeRepo;
     }
 
     public ReturnCode getReturnCode(StatusCode code) {
@@ -98,9 +93,10 @@ public class ConfigProtoService {
             .setBalanceOutGroupName(balanceGroupNames.getOrDefault(MonEnums.BALANCE_TYPE_OUT, ""))
             .setBalanceNetGroupName(balanceGroupNames.getOrDefault(MonEnums.BALANCE_TYPE_NET, ""))
             .setMonitoringEnums(monEnums.toMonitoringEnumsPB())
-            .setMedicationEnums(config.getMedication().getEnums())
+            // 给药途径分组列表由专用接口返回，医院的枚举配置仍可正常解析。
+            .setMedicationEnums(config.getMedication().getEnums().toBuilder()
+                .clearAdministrationRouteGroup())
             .addAllDosageUnit(config.getText().getUnits().getUnitList())
-            .addAllIntakeType(getIntakeTypesFromDb())
             .addAllDosageRateUnit(config.getMedication().getEnums().getDoseRateUnitList())
             .addAllSolidUnit(config.getMedication().getEnums().getSolidUnitList())
             .setScoreEnums(config.getScore().getEnums())
@@ -120,19 +116,6 @@ public class ConfigProtoService {
             .addAllPredefinedParamEncoder(config.getUrl().getPredefinedParamEncoderList())
             .addAllSkincareCategory(config.getSkincare().getSkincareCategoryList())
             .build();
-    }
-
-    private List<IntakeTypePB> getIntakeTypesFromDb() {
-        return intakeTypeRepo.findAll().stream()
-            .sorted(Comparator.comparing(IntakeType::getId, Comparator.nullsLast(Integer::compareTo)))
-            .map(intakeType -> IntakeTypePB.newBuilder()
-                .setId(intakeType.getId() == null ? 0 : intakeType.getId())
-                .setName(StrUtils.isBlank(intakeType.getName()) ? "" : intakeType.getName())
-                .setMonitoringParamCode(
-                    StrUtils.isBlank(intakeType.getMonitoringParamCode()) ? "" : intakeType.getMonitoringParamCode()
-                )
-                .build())
-            .collect(Collectors.toList());
     }
 
     public Boolean checkFutureTime(String deptId, LocalDateTime utcToCheck) {
@@ -169,5 +152,4 @@ public class ConfigProtoService {
     private final Map<Integer, String> maritalStatusMap;
 
     private final DeptSystemSettingsRepository deptSettingsRepo;
-    private final IntakeTypeRepository intakeTypeRepo;
 }

@@ -39,6 +39,7 @@ import com.jingyicare.jingyi_icis_engine.service.medications.MedicationConfig;
 import com.jingyicare.jingyi_icis_engine.service.medications.MedicationService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.testutils.MedicationTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
@@ -55,6 +56,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGro
 public class MedicationPageDataTests extends TestsBase {
     public MedicationPageDataTests(
         @Autowired ConfigProtoService protoService,
+        @Autowired SettingsStore settingsStore,
         @Autowired MedicationConfig medConfig,
         @Autowired MedicationService medService,
         @Autowired DeptMonMetaService deptMonMetaService,
@@ -94,6 +96,7 @@ public class MedicationPageDataTests extends TestsBase {
         this.ROUTE_PUMP = "ah2_route_pump";
         this.ROUTE_OTHER = "ah2_route_other";
 
+        this.settingsStore = settingsStore;
         this.medConfig = medConfig;
         this.medService = medService;
         this.medRepo = medRepo;
@@ -393,7 +396,7 @@ public class MedicationPageDataTests extends TestsBase {
             "已取消",
             List.of("氯化钠")
         );
-        medConfig.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
     }
 
     private final String accountId;
@@ -412,6 +415,7 @@ public class MedicationPageDataTests extends TestsBase {
     private final String ROUTE_PUMP;
     private final String ROUTE_OTHER;
 
+    private final SettingsStore settingsStore;
     private final MedicationConfig medConfig;
     private final MedicationService medService;
     private final MedicationRepository medRepo;

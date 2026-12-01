@@ -13,6 +13,10 @@ import com.jingyicare.jingyi_icis_engine.entity.medications.RouteDetails;
 public interface AdministrationRouteRepository extends JpaRepository<AdministrationRoute, Integer> {
     List<AdministrationRoute> findByDeptId(String deptId);
 
+    boolean existsByGroupId(Integer groupId);
+
+    boolean existsByIntakeTypeId(Integer intakeTypeId);
+
     Optional<AdministrationRoute> findByDeptIdAndCode(String deptId, String code);
 
     List<AdministrationRoute> findByDeptIdAndCodeIn(String deptId, List<String> codes);

@@ -4,8 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import java.util.List;
-
 import org.junit.jupiter.api.Test;
 
 import com.google.gson.JsonObject;
@@ -15,7 +13,6 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetConfigResp;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonEnumsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupPB;
-import com.jingyicare.jingyi_icis_engine.repository.medications.IntakeTypeRepository;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
@@ -36,10 +33,7 @@ class ConfigProtoServiceMonitoringTests {
         Config config = configBuilder.build();
         ProtoConfig protoConfig = mock(ProtoConfig.class);
         when(protoConfig.getConfig()).thenReturn(config);
-        IntakeTypeRepository intakeTypes = mock(IntakeTypeRepository.class);
-        when(intakeTypes.findAll()).thenReturn(List.of());
-
-        GetConfigResp response = new ConfigProtoService(config, null, intakeTypes,
+        GetConfigResp response = new ConfigProtoService(config, null,
             new PatientEnums(protoConfig), new MonEnums(protoConfig)).getWebApiConfig();
 
         JsonObject json = JsonParser.parseString(ProtoUtils.protoToJson(response))

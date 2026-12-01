@@ -793,6 +793,29 @@ COMMENT ON COLUMN medications.created_by IS '创建人';
 COMMENT ON COLUMN medications.confirmed IS '本条药品信息是否被医护核准';
 COMMENT ON COLUMN medications.confirmed_by IS '医嘱ID，如果由medical_orders表中的记录更新，则更新这个字段';
 
+CREATE TABLE medication_catalog (
+    id BIGSERIAL PRIMARY KEY,
+    code VARCHAR(255) NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    spec VARCHAR(255) NOT NULL,
+    dose DOUBLE PRECISION NOT NULL,
+    dose_unit VARCHAR(255) NOT NULL,
+    package_count INTEGER NOT NULL,
+    package_unit VARCHAR(255) NOT NULL,
+    should_calculate_rate BOOLEAN NOT NULL,
+    type INTEGER NOT NULL REFERENCES medication_types (id),
+    company VARCHAR(255),
+    price DOUBLE PRECISION NOT NULL,
+    created_at TIMESTAMP NOT NULL,
+    created_by VARCHAR(255),
+    confirmed BOOLEAN NOT NULL DEFAULT false,
+    confirmed_by VARCHAR(255),
+    CONSTRAINT uq_medication_catalog_identity UNIQUE NULLS NOT DISTINCT (code, name, spec, company)
+);
+CREATE INDEX idx_medication_catalog_type ON medication_catalog (type);
+COMMENT ON TABLE medication_catalog IS '药品目录';
+COMMENT ON COLUMN medication_catalog.company IS '生产厂家，NULL 表示未知';
+
 CREATE TABLE medication_frequencies (
     id SERIAL PRIMARY KEY,
     code VARCHAR(255),

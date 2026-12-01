@@ -28,6 +28,7 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.nursingorders.*;
 import com.jingyicare.jingyi_icis_engine.service.nursingrecords.*;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.OrderMetaService;
 import com.jingyicare.jingyi_icis_engine.service.overviews.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.bed.BedMetaService;
@@ -70,6 +71,7 @@ public class WebApiService {
         @Autowired DeptMonMetaService deptMonMetaService,
         @Autowired MonMetaService monMetaService,
         @Autowired MedicationService medicationService,
+        @Autowired OrderMetaService orderMetaService,
         @Autowired PatientMonitoringService patientMonitoringService,
         @Autowired BgaService bgaService,
         @Autowired LisService lisService,
@@ -113,6 +115,7 @@ public class WebApiService {
         this.deptMonMetaService = deptMonMetaService;
         this.monMetaService = monMetaService;
         this.medicationService = medicationService;
+        this.orderMetaService = orderMetaService;
         this.patientMonitoringService = patientMonitoringService;
         this.bgaService = bgaService;
         this.lisService = lisService;
@@ -728,12 +731,6 @@ public class WebApiService {
         return resp;
     }
 
-    public LookupMedicationV2Resp lookupMedicationV2(String lookupMedicationReqJson) {
-        LookupMedicationV2Resp resp = medicationService.lookupMedicationV2(lookupMedicationReqJson);
-        resp = metricService.recordApiMetrics(resp, LookupMedicationV2Resp::getRt);
-        return resp;
-    }
-
     public GenericResp addMedication(String addMedicationReqJson) {
         GenericResp resp = medicationService.addMedication(addMedicationReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
@@ -752,58 +749,162 @@ public class WebApiService {
         return resp;
     }
 
+    public LookupMedCatalogResp lookupMedCatalog(String requestJson) {
+        return metricService.recordApiMetrics(orderMetaService.lookupMedCatalog(requestJson),
+            LookupMedCatalogResp::getRt);
+    }
+
+    public GenericResp addMedCatalog(String requestJson) {
+        return metricService.recordApiMetrics(orderMetaService.addMedCatalog(requestJson),
+            GenericResp::getRt);
+    }
+
+    public GenericResp updateMedCatalog(String requestJson) {
+        return metricService.recordApiMetrics(orderMetaService.updateMedCatalog(requestJson),
+            GenericResp::getRt);
+    }
+
+    public GenericResp deleteMedCatalog(String requestJson) {
+        return metricService.recordApiMetrics(orderMetaService.deleteMedCatalog(requestJson),
+            GenericResp::getRt);
+    }
+
     public LookupRouteResp lookupRoute(String lookupRouteReqJson) {
-        LookupRouteResp resp = medicationService.lookupRoute(lookupRouteReqJson);
+        LookupRouteResp resp = orderMetaService.lookupRoute(lookupRouteReqJson);
         resp = metricService.recordApiMetrics(resp, LookupRouteResp::getRt);
         return resp;
     }
 
     public AddRouteResp addRoute(String addRouteReqJson) {
-        AddRouteResp resp = medicationService.addRoute(addRouteReqJson);
+        AddRouteResp resp = orderMetaService.addRoute(addRouteReqJson);
         resp = metricService.recordApiMetrics(resp, AddRouteResp::getRt);
         return resp;
     }
 
     public GenericResp updateRoute(String updateRouteReqJson) {
-        GenericResp resp = medicationService.updateRoute(updateRouteReqJson);
+        GenericResp resp = orderMetaService.updateRoute(updateRouteReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
 
     public GenericResp deleteRoute(String deleteRouteReqJson) {
-        GenericResp resp = medicationService.deleteRoute(deleteRouteReqJson);
+        GenericResp resp = orderMetaService.deleteRoute(deleteRouteReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
 
     public LookupFreqResp lookupFreq(String lookupFreqReqJson) {
-        LookupFreqResp resp = medicationService.lookupFreq(lookupFreqReqJson);
+        LookupFreqResp resp = orderMetaService.lookupFreq(lookupFreqReqJson);
         resp = metricService.recordApiMetrics(resp, LookupFreqResp::getRt);
         return resp;
     }
 
-    public LookupFreqV2Resp lookupFreqV2(String lookupFreqReqJson) {
-        LookupFreqV2Resp resp = medicationService.lookupFreqV2(lookupFreqReqJson);
-        resp = metricService.recordApiMetrics(resp, LookupFreqV2Resp::getRt);
-        return resp;
-    }
-
     public AddFreqResp addFreq(String addFreqReqJson) {
-        AddFreqResp resp = medicationService.addFreq(addFreqReqJson);
+        AddFreqResp resp = orderMetaService.addFreq(addFreqReqJson);
         resp = metricService.recordApiMetrics(resp, AddFreqResp::getRt);
         return resp;
     }
 
     public GenericResp updateFreq(String updateFreqReqJson) {
-        GenericResp resp = medicationService.updateFreq(updateFreqReqJson);
+        GenericResp resp = orderMetaService.updateFreq(updateFreqReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
 
     public GenericResp deleteFreq(String deleteFreqReqJson) {
-        GenericResp resp = medicationService.deleteFreq(deleteFreqReqJson);
+        GenericResp resp = orderMetaService.deleteFreq(deleteFreqReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
+    }
+
+    public GetAdministrationRouteGroupsResp getAdministrationRouteGroups() {
+        GetAdministrationRouteGroupsResp resp = orderMetaService.getAdministrationRouteGroups();
+        return metricService.recordApiMetrics(resp, GetAdministrationRouteGroupsResp::getRt);
+    }
+
+    public GetIntakeTypesResp getIntakeTypes() {
+        GetIntakeTypesResp resp = orderMetaService.getIntakeTypes();
+        return metricService.recordApiMetrics(resp, GetIntakeTypesResp::getRt);
+    }
+
+    public GenericResp addAdministrationRouteGroup(String requestJson) {
+        GenericResp resp = orderMetaService.addAdministrationRouteGroup(requestJson);
+        return metricService.recordApiMetrics(resp, GenericResp::getRt);
+    }
+
+    public GenericResp updateAdministrationRouteGroup(String requestJson) {
+        GenericResp resp = orderMetaService.updateAdministrationRouteGroup(requestJson);
+        return metricService.recordApiMetrics(resp, GenericResp::getRt);
+    }
+
+    public GenericResp deleteAdministrationRouteGroup(String requestJson) {
+        GenericResp resp = orderMetaService.deleteAdministrationRouteGroup(requestJson);
+        return metricService.recordApiMetrics(resp, GenericResp::getRt);
+    }
+
+    public GenericResp addIntakeType(String requestJson) {
+        GenericResp resp = orderMetaService.addIntakeType(requestJson);
+        return metricService.recordApiMetrics(resp, GenericResp::getRt);
+    }
+
+    public GenericResp updateIntakeType(String requestJson) {
+        GenericResp resp = orderMetaService.updateIntakeType(requestJson);
+        return metricService.recordApiMetrics(resp, GenericResp::getRt);
+    }
+
+    public GenericResp deleteIntakeType(String requestJson) {
+        GenericResp resp = orderMetaService.deleteIntakeType(requestJson);
+        return metricService.recordApiMetrics(resp, GenericResp::getRt);
+    }
+
+    public GetMedicationTypesResp getMedicationTypes() {
+        GetMedicationTypesResp resp = orderMetaService.getMedicationTypes();
+        return metricService.recordApiMetrics(resp, GetMedicationTypesResp::getRt);
+    }
+
+    public GenericResp addMedicationType(String requestJson) {
+        GenericResp resp = orderMetaService.addMedicationType(requestJson);
+        return metricService.recordApiMetrics(resp, GenericResp::getRt);
+    }
+
+    public GenericResp updateMedicationType(String requestJson) {
+        GenericResp resp = orderMetaService.updateMedicationType(requestJson);
+        return metricService.recordApiMetrics(resp, GenericResp::getRt);
+    }
+
+    public GenericResp deleteMedicationType(String requestJson) {
+        GenericResp resp = orderMetaService.deleteMedicationType(requestJson);
+        return metricService.recordApiMetrics(resp, GenericResp::getRt);
+    }
+
+    public GetMedicationChannelsResp getMedicationChannels() {
+        GetMedicationChannelsResp resp = orderMetaService.getMedicationChannels();
+        return metricService.recordApiMetrics(resp, GetMedicationChannelsResp::getRt);
+    }
+
+    public GenericResp addMedicationChannel(String requestJson) {
+        GenericResp resp = orderMetaService.addMedicationChannel(requestJson);
+        return metricService.recordApiMetrics(resp, GenericResp::getRt);
+    }
+
+    public GenericResp updateMedicationChannel(String requestJson) {
+        GenericResp resp = orderMetaService.updateMedicationChannel(requestJson);
+        return metricService.recordApiMetrics(resp, GenericResp::getRt);
+    }
+
+    public GenericResp deleteMedicationChannel(String requestJson) {
+        GenericResp resp = orderMetaService.deleteMedicationChannel(requestJson);
+        return metricService.recordApiMetrics(resp, GenericResp::getRt);
+    }
+
+    public GetMedOrderGroupSettingsResp getMedOrderGroupSettings(String requestJson) {
+        GetMedOrderGroupSettingsResp resp = orderMetaService.getMedOrderGroupSettings(requestJson);
+        return metricService.recordApiMetrics(resp, GetMedOrderGroupSettingsResp::getRt);
+    }
+
+    public GenericResp updateMedOrderGroupSettings(String requestJson) {
+        GenericResp resp = orderMetaService.updateMedOrderGroupSettings(requestJson);
+        return metricService.recordApiMetrics(resp, GenericResp::getRt);
     }
 
     public GetDosageGroupExtResp getDosageGroupExt(String getDosageGroupExtReqJson) {
@@ -2188,6 +2289,7 @@ public class WebApiService {
     private final DeptMonMetaService deptMonMetaService;
     private final MonMetaService monMetaService;
     private MedicationService medicationService;
+    private final OrderMetaService orderMetaService;
     private PatientMonitoringService patientMonitoringService;
     private BgaService bgaService;
     private LisService lisService;

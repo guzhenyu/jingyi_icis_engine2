@@ -12,4 +12,6 @@ public interface IntakeTypeRepository  extends JpaRepository<IntakeType, Integer
     List<IntakeType> findAll();
 
     Optional<IntakeType> findById(Integer id);
+
+    boolean existsByMonitoringParamCode(String monitoringParamCode);
 }

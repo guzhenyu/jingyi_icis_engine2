@@ -308,6 +308,23 @@
     status_code_msg: "表单模板内容无效"
     status_code_msg: "菜单项已分配，不能重复添加"
     status_code_msg: "账号科室不能重复"
+    status_code_msg: "药品编码对应多条记录，请使用名称和规格定位"
+    status_code_msg: "给药途径分组已存在"
+    status_code_msg: "给药途径分组不存在"
+    status_code_msg: "给药途径分组正在使用或由系统保留"
+    status_code_msg: "入量类型已存在"
+    status_code_msg: "入量类型不存在"
+    status_code_msg: "入量类型正在使用或由系统保留"
+    status_code_msg: "全局监测参数已被入量类型引用"
+    status_code_msg: "药品类型已存在"
+    status_code_msg: "药品类型不存在"
+    status_code_msg: "药品类型正在使用或由系统保留"
+    status_code_msg: "给药通道已存在"
+    status_code_msg: "给药通道不存在"
+    status_code_msg: "系统保留的给药通道不能删除"
+    status_code_msg: "HIS 取消状态不能同时出现在排除的 HIS 状态列表中"
+    status_code_msg: "药速开关已迁移，请在「医嘱配置 → 用药医嘱规则」中修改"
+    status_code_msg: "该频次已被用药医嘱组引用，不能修改或删除"
     units {
         unit: {
             id: 1

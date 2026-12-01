@@ -40,12 +40,13 @@ import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecut
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionRecordStatRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationOrderGroupRepository;
-import com.jingyicare.jingyi_icis_engine.service.medications.MedicationConfig;
 import com.jingyicare.jingyi_icis_engine.service.medications.MedMonitoringService;
+import com.jingyicare.jingyi_icis_engine.service.medications.MedicationConfig;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.JfkPdfUtils;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.PdfFontSet;
+import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
@@ -63,6 +64,7 @@ public class MedexeRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
         MedicationExecutionActionRepository actionRepo,
         AdministrationRouteRepository routeRepo,
         MedicationConfig medConfig,
+        SettingsStore settingsStore,
         MedMonitoringService medMonitoringService,
         ReportProperties reportProperties,
         ResourceLoader resourceLoader
@@ -74,6 +76,7 @@ public class MedexeRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
         this.actionRepo = actionRepo;
         this.routeRepo = routeRepo;
         this.medConfig = medConfig;
+        this.settingsStore = settingsStore;
         this.medMonitoringService = medMonitoringService;
         this.reportProperties = reportProperties;
         this.resourceLoader = resourceLoader;
@@ -195,7 +198,8 @@ public class MedexeRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
                     Collectors.toList()
                 ));
         Map<Long, List<MedicationExecutionAction>> actionsByRecordId = findActions(records);
-        MedOrderGroupSettingsPB medOrderGroupSettings = medConfig.getMedOrderGroupSettings(deptId);
+        MedOrderGroupSettingsPB medOrderGroupSettings =
+            settingsStore.getMedOrderGroupSettingsPB(deptId);
 
         List<RowData> rows = new ArrayList<>();
         for (Map.Entry<Long, List<MedicationExecutionRecord>> entry : recordsByGroupId.entrySet()) {
@@ -731,6 +735,7 @@ public class MedexeRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
     private final MedicationExecutionActionRepository actionRepo;
     private final AdministrationRouteRepository routeRepo;
     private final MedicationConfig medConfig;
+    private final SettingsStore settingsStore;
     private final MedMonitoringService medMonitoringService;
     private final ReportProperties reportProperties;
     private final ResourceLoader resourceLoader;

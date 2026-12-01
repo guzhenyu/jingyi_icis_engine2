@@ -7,7 +7,6 @@ import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -81,7 +80,9 @@ class SettingServiceLockTests extends TestsBase {
 
     @Test
     void updatesAllRequestedSettingsInOneTransaction() {
-        AppSettingsPB settings = AppSettingsPB.newBuilder().setEnableMedicationSpeed(true)
+        boolean originalSpeed = service.getAppSettingsForService(DEPT_ID)
+            .getEnableMedicationSpeed();
+        AppSettingsPB settings = AppSettingsPB.newBuilder().setEnableMedicationSpeed(!originalSpeed)
             .setHeadCustomTimeGraceMinutes(7).setTailCustomTimeGraceMinutes(13)
             .setHourlyApproxSeconds(720).setParamApproxSeconds(1500)
             .addParamCodeToApprox("nibp_s")
@@ -89,7 +90,7 @@ class SettingServiceLockTests extends TestsBase {
             .setJfkUseNativePrint(true).setPrintAgentIpPort("10.0.0.8:9123")
             .setCheckFutureTime(true).setEnableCa(true).build();
 
-        assertOk(updateApp(settings, AppSettingTypeEnum.AST_ENABLE_MEDICATION_SPEED,
+        assertOk(updateApp(settings,
             AppSettingTypeEnum.AST_HEAD_CUSTOM_TIME_GRACE_MINUTES,
             AppSettingTypeEnum.AST_TAIL_CUSTOM_TIME_GRACE_MINUTES,
             AppSettingTypeEnum.AST_HOURLY_APPROX_SECONDS,
@@ -100,11 +101,12 @@ class SettingServiceLockTests extends TestsBase {
             AppSettingTypeEnum.AST_GENERAL, AppSettingTypeEnum.AST_ENABLE_CA));
 
         AppSettingsPB actual = service.getAppSettingsForService(DEPT_ID);
-        assertThat(actual).isEqualTo(settings);
+        assertThat(actual).isEqualTo(settings.toBuilder().setEnableMedicationSpeed(originalSpeed)
+            .build());
         assertThat(jdbcTemplate.queryForList("""
             SELECT function_id FROM dept_system_settings WHERE dept_id = ? ORDER BY function_id
-            """, Integer.class, DEPT_ID)).containsExactly(6, 8, 9, 10, 11);
-        for (int functionId : List.of(6, 8, 9, 10, 11)) {
+            """, Integer.class, DEPT_ID)).containsExactly(8, 9, 10, 11);
+        for (int functionId : List.of(8, 9, 10, 11)) {
             assertThat(lockCount(LockKeys.deptSystemSettings(DEPT_ID, functionId))).isEqualTo(1);
         }
     }
@@ -334,21 +336,28 @@ class SettingServiceLockTests extends TestsBase {
     @Test
     void failedLaterSettingRollsBackEarlierSettingAndNewLocks() {
         SettingsStore failingStore = mock(SettingsStore.class, delegatesTo(settingsStore));
-        doThrow(new IllegalStateException("保存观察项设置失败")).when(failingStore)
-            .saveDeptMonitoringSettingsPB(eq(DEPT_ID), any(), eq(ACCOUNT));
+        doAnswer(invocation -> {
+            assertThat(settingsStore.getDeptMonitoringSettingsPB(DEPT_ID)
+                .getHeadCustomTimePointGraceMinutes()).isEqualTo(7);
+            throw new IllegalStateException("保存护理记录设置失败");
+        }).when(failingStore).saveNursingRecordSettingsPB(eq(DEPT_ID), any(), eq(ACCOUNT));
         SettingService failingService = new SettingService(protoConfig, users, failingStore,
             new JfkTemplateReader(templates), executor);
-        var request = UpdateAppSettingsReq.newBuilder().setDeptId(DEPT_ID)
-            .addChangedType(AppSettingTypeEnum.AST_ENABLE_MEDICATION_SPEED)
+        UpdateAppSettingsReq request = UpdateAppSettingsReq.newBuilder().setDeptId(DEPT_ID)
             .addChangedType(AppSettingTypeEnum.AST_HEAD_CUSTOM_TIME_GRACE_MINUTES)
-            .setSettings(AppSettingsPB.newBuilder().setEnableMedicationSpeed(true)).build();
+            .addChangedType(AppSettingTypeEnum.AST_NURSING_RECORD_OVERWRITE_CREATED_BY)
+            .setSettings(AppSettingsPB.newBuilder().setHeadCustomTimeGraceMinutes(7)
+                .setNursingRecordOverwriteCreatedBy(true)).build();
 
-        assertThrows(IllegalStateException.class,
+        IllegalStateException failure = assertThrows(IllegalStateException.class,
             () -> failingService.updateAppSettings(ProtoUtils.protoToJson(request)));
 
+        assertThat(failure).hasMessage("保存护理记录设置失败");
         assertThat(departmentSettingsCount()).isZero();
-        assertThat(lockCount(LockKeys.deptSystemSettings(DEPT_ID, 6))).isZero();
-        assertThat(lockCount(LockKeys.deptSystemSettings(DEPT_ID, 8))).isZero();
+        assertThat(lockCount(LockKeys.deptSystemSettings(
+            DEPT_ID, SettingsStore.GET_DEPT_MONITORING_SETTINGS))).isZero();
+        assertThat(lockCount(LockKeys.deptSystemSettings(
+            DEPT_ID, SettingsStore.GET_DEPT_NURSING_RECORD_SETTINGS))).isZero();
     }
 
     @Test

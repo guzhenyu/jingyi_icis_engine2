@@ -111,6 +111,16 @@ public class UserQuery {
         return new Pair<>(getPrimaryRoleName(rbacAcctId, deptId), hasPermission);
     }
 
+    public boolean canConfigureOrderMetadata(String accountId) {
+        return ADMIN_ACCOUNT_ID.equals(accountId) || getAllDeptInfoByAccountId(accountId).stream()
+            .anyMatch(dept -> canConfigureOrderMetadata(accountId, dept.getDeptId()));
+    }
+
+    public boolean canConfigureOrderMetadata(String accountId, String deptId) {
+        return ADMIN_ACCOUNT_ID.equals(accountId)
+            || getPermissionIds(accountId, deptId).contains(ORDER_METADATA_CONFIG_PERMISSION_ID);
+    }
+
     // 失败时返回首个无权限的科室 ID，成功时返回空字符串；空列表的必填校验由调用方负责。
     public Pair<Boolean, String> canConfigAccount(String rbacAcctId, List<String> deptIds) {
         if (ADMIN_ACCOUNT_ID.equals(rbacAcctId)) return new Pair<>(true, "");
@@ -537,6 +547,8 @@ public class UserQuery {
 
         return primaryRole.getName();
     }
+
+    private static final int ORDER_METADATA_CONFIG_PERMISSION_ID = 6;
 
     private final String ZONE_ID;
 

@@ -346,7 +346,24 @@ enum StatusCode {
     INVALID_FORM_TEMPLATE = 307; // 表单模板内容无效
     MENU_ITEM_ALREADY_ASSIGNED = 308; // 菜单项已分配，不能重复添加
     ACCOUNT_DEPARTMENT_DUPLICATE = 309; // 账号科室不能重复
-    LAST_CODE = 310;
+    MEDICATION_CODE_AMBIGUOUS = 310; // 编码对应多个药品，请使用名称和规格定位
+    ROUTE_GROUP_ALREADY_EXISTS = 311; // 给药途径分组已存在
+    ROUTE_GROUP_NOT_FOUND = 312; // 给药途径分组不存在
+    ROUTE_GROUP_IN_USE = 313; // 给药途径分组正在使用或由系统保留
+    INTAKE_TYPE_ALREADY_EXISTS = 314; // 入量类型已存在
+    INTAKE_TYPE_NOT_FOUND = 315; // 入量类型不存在
+    INTAKE_TYPE_IN_USE = 316; // 入量类型正在使用或由系统保留
+    MONITORING_PARAM_HAS_INTAKE_TYPE = 317; // 全局监测参数已被入量类型引用
+    MEDICATION_TYPE_ALREADY_EXISTS = 318; // 药品类型已存在
+    MEDICATION_TYPE_NOT_FOUND = 319; // 药品类型不存在
+    MEDICATION_TYPE_IN_USE = 320; // 药品类型正在使用或由系统保留
+    MEDICATION_CHANNEL_ALREADY_EXISTS = 321; // 给药通道已存在
+    MEDICATION_CHANNEL_NOT_FOUND = 322; // 给药通道不存在
+    MEDICATION_CHANNEL_RESERVED = 323; // 系统保留的给药通道不能删除
+    MED_ORDER_CANCEL_STATUS_CONFLICT = 324; // HIS 取消状态不能同时出现在排除列表中
+    MED_ORDER_SPEED_SETTING_MOVED = 325; // 药速开关已迁移至用药医嘱规则
+    FREQUENCY_IN_USE = 326; // 频次已被用药医嘱组引用
+    LAST_CODE = 327;
 }
 
 /*****************************************************************************
@@ -359,6 +376,9 @@ enum StatusCode {
  * output: GetConfigResp
  */
 message GetConfigResp {
+    reserved 15;
+    reserved "intake_type";
+
     shared.ReturnCode rt = 1;
 
     // 通用
@@ -383,7 +403,6 @@ message GetConfigResp {
     // 医嘱
     config.MEnums medication_enums = 13;
     repeated config.UnitPB dosage_unit = 14;
-    repeated config.IntakeTypePB intake_type = 15;
     repeated string dosage_rate_unit = 16;
     repeated string solid_unit = 17;
 
@@ -1457,16 +1476,6 @@ message LookupMedicationReq {
 
 message LookupMedicationResp {
     shared.ReturnCode rt = 1;
-    repeated config.MedicationDosagePB medication = 2;
-}
-
-/*
- * /api/medication/lookupmedicationv2
- *  input: LookupMedicationReq
- *  output: LookupMedicationV2Resp
- */
-message LookupMedicationV2Resp {
-    shared.ReturnCode rt = 1;
     repeated config.MedicationPB medication = 2;
 }
 
@@ -1496,6 +1505,54 @@ message UpdateMedicationReq {
  */
 message DeleteMedicationReq {
     string code = 1;  // 药品编码
+}
+
+/*
+ * POST /api/medication/lookupmedcatalog
+ *  input: LookupMedCatalogReq
+ *  output: LookupMedCatalogResp
+ */
+message LookupMedCatalogReq {
+    string query = 1;  // 编码、名称、规格或生产厂家
+    int32 limit = 2;  // 正数限制结果条数，0 返回全部匹配项
+}
+
+message MedicationCatalogEntryPB {
+    int64 id = 1;
+    config.MedicationPB medication = 2;
+}
+
+message LookupMedCatalogResp {
+    shared.ReturnCode rt = 1;
+    repeated MedicationCatalogEntryPB medication = 2;
+}
+
+/*
+ * POST /api/medication/addmedcatalog
+ *  input: AddMedCatalogReq
+ *  output: GenericResp
+ */
+message AddMedCatalogReq {
+    config.MedicationPB medication = 1;
+}
+
+/*
+ * POST /api/medication/updatemedcatalog
+ *  input: UpdateMedCatalogReq
+ *  output: GenericResp
+ */
+message UpdateMedCatalogReq {
+    int64 id = 1;
+    config.MedicationPB medication = 2;
+}
+
+/*
+ * POST /api/medication/deletemedcatalog
+ *  input: DeleteMedCatalogReq
+ *  output: GenericResp
+ */
+message DeleteMedCatalogReq {
+    int64 id = 1;
 }
 
 
@@ -1549,6 +1606,149 @@ message DeleteRouteReq {
 }
 
 /*
+ * GET /api/medication/getadministrationroutegroups
+ *  output: GetAdministrationRouteGroupsResp
+ */
+message GetAdministrationRouteGroupsResp {
+    shared.ReturnCode rt = 1;
+    repeated shared.EnumValue group = 2;
+}
+
+/*
+ * /api/medication/addadministrationroutegroup
+ * /api/medication/updateadministrationroutegroup
+ *  input: SaveAdministrationRouteGroupReq
+ *  output: GenericResp
+ */
+message SaveAdministrationRouteGroupReq {
+    optional int32 id = 1;
+    string name = 2;
+}
+
+/*
+ * /api/medication/deleteadministrationroutegroup
+ *  input: DeleteAdministrationRouteGroupReq
+ *  output: GenericResp
+ */
+message DeleteAdministrationRouteGroupReq {
+    optional int32 id = 1;
+}
+
+/*
+ * GET /api/medication/getintaketypes
+ *  output: GetIntakeTypesResp
+ */
+message GetIntakeTypesResp {
+    shared.ReturnCode rt = 1;
+    repeated config.IntakeTypePB intake_type = 2;
+}
+
+/*
+ * /api/medication/addintaketype
+ * /api/medication/updateintaketype
+ *  input: SaveIntakeTypeReq
+ *  output: GenericResp
+ */
+message SaveIntakeTypeReq {
+    optional int32 id = 1;
+    string name = 2;
+    string monitoring_param_code = 3;
+}
+
+/*
+ * /api/medication/deleteintaketype
+ *  input: DeleteIntakeTypeReq
+ *  output: GenericResp
+ */
+message DeleteIntakeTypeReq {
+    optional int32 id = 1;
+}
+
+/*
+ * GET /api/medication/getmedicationtypes
+ *  output: GetMedicationTypesResp
+ */
+message GetMedicationTypesResp {
+    shared.ReturnCode rt = 1;
+    repeated shared.EnumValue type = 2;
+}
+
+/*
+ * /api/medication/addmedicationtype
+ * /api/medication/updatemedicationtype
+ *  input: SaveMedicationTypeReq
+ *  output: GenericResp
+ */
+message SaveMedicationTypeReq {
+    optional int32 id = 1;
+    string name = 2;
+}
+
+/*
+ * /api/medication/deletemedicationtype
+ *  input: DeleteMedicationTypeReq
+ *  output: GenericResp
+ */
+message DeleteMedicationTypeReq {
+    optional int32 id = 1;
+}
+
+/*
+ * GET /api/medication/getmedicationchannels
+ *  output: GetMedicationChannelsResp
+ */
+message GetMedicationChannelsResp {
+    shared.ReturnCode rt = 1;
+    repeated shared.EnumValue channel = 2;
+}
+
+/*
+ * /api/medication/addmedicationchannel
+ * /api/medication/updatemedicationchannel
+ *  input: SaveMedicationChannelReq
+ *  output: GenericResp
+ */
+message SaveMedicationChannelReq {
+    optional int32 id = 1;
+    string name = 2;
+}
+
+/*
+ * /api/medication/deletemedicationchannel
+ *  input: DeleteMedicationChannelReq
+ *  output: GenericResp
+ */
+message DeleteMedicationChannelReq {
+    optional int32 id = 1;
+}
+
+/*
+ * POST /api/medication/getmedordergroupsettings
+ *  input: GetMedOrderGroupSettingsReq
+ *  output: GetMedOrderGroupSettingsResp
+ */
+message GetMedOrderGroupSettingsReq {
+    string dept_id = 1;
+}
+
+message GetMedOrderGroupSettingsResp {
+    shared.ReturnCode rt = 1;
+    config.MedOrderGroupSettingsPB settings = 2;
+    repeated shared.EnumValue stop_strategy_options = 3;
+}
+
+/*
+ * POST /api/medication/updatemedordergroupsettings
+ *  input: UpdateMedOrderGroupSettingsReq
+ *  output: GenericResp
+ */
+message UpdateMedOrderGroupSettingsReq {
+    string dept_id = 1;
+    config.MedOrderGroupSettingsPB settings = 2;
+    repeated string changed_field = 3;  // 修改字段的 JSON 名称，列表字段整体替换
+}
+
+/*
  * /api/medication/lookupfreq
  *  input: LookupFreqReq
  *  output: LookupFreqResp
@@ -1558,17 +1758,6 @@ message LookupFreqReq {
 }
 
 message LookupFreqResp {
-    shared.ReturnCode rt = 1;
-    repeated StringIdEntityPB freq = 2;
-    // repeated config.MedicationFrequencySpec freq = 2;
-}
-
-/*
- * /api/medication/lookupfreqV2
- *  input: LookupFreqReq
- *  output: LookupFreqV2Resp
- */
-message LookupFreqV2Resp {
     shared.ReturnCode rt = 1;
     repeated config.MedicationFrequencySpec freq = 2;
 }

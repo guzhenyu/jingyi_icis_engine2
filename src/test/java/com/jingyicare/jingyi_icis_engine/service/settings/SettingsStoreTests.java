@@ -217,14 +217,16 @@ class SettingsStoreTests extends TestsBase {
 
     @Test
     void distinguishesMissingSettingsFromStoredDecodeFailures() {
+        MedOrderGroupSettingsPB defaultMedSettings = config.getMedication().getOrderGroupSettings();
         assertThat(store.getMenuConfigPB(DEPT)).isNull();
-        assertThat(store.getMedOrderGroupSettingsPB(DEPT)).isNull();
+        assertThat(store.getMedOrderGroupSettingsPB(DEPT)).isEqualTo(defaultMedSettings);
         assertThat(store.getDeptMonitoringSettingsPB(DEPT)).isNull();
         assertThat(store.getNursingRecordSettingsPB(DEPT)).isNull();
         assertThat(store.getScoreSettingsPB(DEPT)).isNull();
         assertThat(store.getAppGeneralSettingsPB(DEPT)).isNull();
         assertThat(store.getArchiveSettings(DEPT)).isNull();
         insertBrokenSettings();
+        assertThat(store.getMedOrderGroupSettingsPB(DEPT)).isEqualTo(defaultMedSettings);
         assertThatThrownBy(() -> store.getMenuConfigPB(DEPT))
             .isInstanceOf(SettingsStore.DecodeException.class);
         assertThatThrownBy(() -> store.getArchiveSettings(DEPT))

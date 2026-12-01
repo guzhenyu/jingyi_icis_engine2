@@ -29,7 +29,6 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisDevice.DeviceDriverPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisDevice.DeviceEnumsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisDevice.DeviceTypeEntryPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.EnumValue;
-import com.jingyicare.jingyi_icis_engine.repository.medications.IntakeTypeRepository;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientConfig;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
@@ -80,7 +79,7 @@ class ConfigProtoServiceDeviceTests {
             .setDeviceTypeId(deviceTypeId).setDeviceTypeName("测试设备");
         ConfigurableApplicationContext context = mock(ConfigurableApplicationContext.class);
         ConfigProtoService service = new ConfigProtoService(
-            config.build(), null, null, null, new MonEnums(protoConfig));
+            config.build(), null, null, new MonEnums(protoConfig));
         PatientConfig patientConfig = new PatientConfig(
             context, service);
 
@@ -164,8 +163,7 @@ class ConfigProtoServiceDeviceTests {
 
     private DeviceEnumsPB publicDeviceEnums(ProtoConfig protoConfig) {
         ConfigProtoService service = new ConfigProtoService(protoConfig.getConfig(), null,
-            mock(IntakeTypeRepository.class), new PatientEnums(protoConfig),
-            new MonEnums(protoConfig));
+            new PatientEnums(protoConfig), new MonEnums(protoConfig));
         return service.getWebApiConfig().getDeviceEnums();
     }
 

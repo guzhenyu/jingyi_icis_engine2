@@ -17,6 +17,7 @@ import lombok.extern.slf4j.Slf4j;
 import com.jingyicare.jingyi_icis_engine.entity.settings.DeptSystemSettings;
 import com.jingyicare.jingyi_icis_engine.entity.settings.DeptSystemSettingsId;
 import com.jingyicare.jingyi_icis_engine.entity.settings.SystemSettings;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.DeptMonitoringSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingRecord.NursingRecordSettingsPB;
@@ -32,11 +33,13 @@ import com.jingyicare.jingyi_icis_engine.repository.settings.SystemSettingsRepos
 import com.jingyicare.jingyi_icis_engine.service.ProtoConfig;
 import com.jingyicare.jingyi_icis_engine.utils.LogUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
+import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 /**
  * 提供类型化的设置存取。读取患者显示配置时生成并校验列名。
- * 患者显示配置和班次配置读取包含默认回退。调用方负责其他设置的默认值及写入编排。
+ * 患者显示配置、班次配置和医嘱分组配置读取包含默认回退。
+ * 调用方负责其他设置的默认值及写入编排。
  */
 @Component
 @Slf4j
@@ -151,15 +154,27 @@ public class SettingsStore {
     }
 
     public MedOrderGroupSettingsPB getMedOrderGroupSettingsPB(String deptId) {
-        return getDeptSettings(deptId, GET_MEDICAL_ORDER_SETTINGS,
-            ProtoUtils::decodeMedOrderGroupSettings);
+        try {
+            MedOrderGroupSettingsPB settings = getDeptSettings(deptId, GET_MEDICAL_ORDER_SETTINGS,
+                ProtoUtils::decodeMedOrderGroupSettings);
+            if (settings != null) return settings;
+        } catch (DecodeException e) {
+            // 科室医嘱分组配置无法解码时，使用系统默认配置。
+        }
+        return protoConfig.getConfig().getMedication().getOrderGroupSettings();
     }
 
-    public void saveMedOrderGroupSettingsPB(
+    public StatusCode saveMedOrderGroupSettingsPB(
         String deptId, MedOrderGroupSettingsPB settings, String modifiedBy
     ) {
+        String canceledStatus = settings.getStatusCanceledTxt();
+        if (!StrUtils.isBlank(canceledStatus)
+            && settings.getDenyStatusList().contains(canceledStatus)) {
+            return StatusCode.MED_ORDER_CANCEL_STATUS_CONFLICT;
+        }
         saveDeptSettings(deptId, GET_MEDICAL_ORDER_SETTINGS, settings, modifiedBy,
             ProtoUtils::encodeMedOrderGroupSettings);
+        return StatusCode.OK;
     }
 
     public DeptMonitoringSettingsPB getDeptMonitoringSettingsPB(String deptId) {

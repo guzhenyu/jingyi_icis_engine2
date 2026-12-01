@@ -13,17 +13,13 @@ import lombok.extern.slf4j.Slf4j;
 
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB.*;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisSettings.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 
 import com.jingyicare.jingyi_icis_engine.entity.medications.*;
 import com.jingyicare.jingyi_icis_engine.entity.nursingorders.*;
-import com.jingyicare.jingyi_icis_engine.entity.settings.*;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.nursingorders.*;
-import com.jingyicare.jingyi_icis_engine.repository.settings.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaReader;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
 @Service
@@ -32,60 +28,30 @@ public class MedicationConfig {
     public MedicationConfig(
         @Autowired ConfigurableApplicationContext context,
         @Autowired ConfigProtoService protoService,
-        @Autowired MedicationTypeRepository medicationTypeRepo,
-        @Autowired MedicationFrequencyRepository medicationFrequencyRepo,
-        @Autowired AdministrationRouteGroupRepository administrationRouteGroupRepo,
-        @Autowired IntakeTypeRepository intakeTypeRepo,
         @Autowired OrderDurationTypeRepository orderDurationTypeRepo,
         @Autowired MedicationOrderValidityTypeRepository medOrdValidityTypeRepo,
-        @Autowired MedicationChannelRepository medicationChannelRepo,
-        @Autowired MedicationExecutionActionTypeRepository medicationExecutionActionTypeRepo,
-        @Autowired DeptSystemSettingsRepository deptSystemSettingsRepo,
-        @Autowired MonMetaReader monMetaReader
+        @Autowired MedicationExecutionActionTypeRepository medicationExecutionActionTypeRepo
     ) {
         this.context = context;
         this.medProto  = protoService.getConfig().getMedication();
         this.enums = medProto.getEnums();
 
-        this.medicationTypeRepo = medicationTypeRepo;
-        this.medicationFrequencyRepo = medicationFrequencyRepo;
-        this.administrationRouteGroupRepo = administrationRouteGroupRepo;
-        this.intakeTypeRepo = intakeTypeRepo;
         this.orderDurationTypeRepo = orderDurationTypeRepo;
         this.medOrdValidityTypeRepo = medOrdValidityTypeRepo;
-        this.medicationChannelRepo = medicationChannelRepo;
         this.medicationExecutionActionTypeRepo = medicationExecutionActionTypeRepo;
-        this.deptSystemSettingsRepo = deptSystemSettingsRepo;
-        this.defaultOgSettings = medProto.getOrderGroupSettings();
-        this.monMetaReader = monMetaReader;
     }
 
     @Transactional
     public void initialize() {
-        if (medicationTypeRepo.count() == 0) initializeMedicationType();
-
-        if (medicationFrequencyRepo.count() == 0) {
-            initializeMedicationFrequency();
-        }
-        refreshMedicationFrequency();
-
-        if (administrationRouteGroupRepo.count() == 0) initializeAdministrationRouteGroup();
-        if (intakeTypeRepo.count() == 0) initializeIntakeType();
         if (orderDurationTypeRepo.count() == 0) initializeOrderDurationType();
         if (medOrdValidityTypeRepo.count() == 0) initializeMedicationOrderValidityType();
-        if (medicationChannelRepo.count() == 0) initializeMedicationChannel();
         if (medicationExecutionActionTypeRepo.count() == 0) initializeMedicationExecutionActionType();
     }
 
     @Transactional
     public void checkIntegrity() {
-        if (!checkMedicationType() ||
-            !checkMedicationFrequency() ||
-            !checkAdministrationRouteGroup() ||
-            // !checkIntakeType() ||
-            !checkOrderDurationType() ||
+        if (!checkOrderDurationType() ||
             !checkMedicationOrderValidityType() ||
-            !checkMedicationChannel() ||
             !checkMedicationExecutionActionType()
         ) {
             log.error("Medication tables are inconsistent. Please check the logs.");
@@ -95,22 +61,9 @@ public class MedicationConfig {
 
     @Transactional
     public void refresh() {
-        refreshMedicationType();
-        refreshMedicationFrequency();
         refreshOrderDurationType();
         refreshMedicationOrderValidityType();
-        refreshMedicationChannel();
         refreshMedicationExecutionActionType();
-    }
-
-    public String getMedicationTypeStr(Integer id) {
-        if (id == null || !medicationTypeMap.containsKey(id)) return null;
-        return medicationTypeMap.get(id);
-    }
-
-    public MedicationFrequencySpec getMedicationFrequencySpec(String code) {
-        MedicationFrequency freq = medicationFrequencyRepo.findByCodeAndIsDeletedFalse(code).orElse(null);
-        return freq == null ? null : freqEntityToPB(freq);
     }
 
     public String getOrderDurationTypeStr(Integer id) {
@@ -123,51 +76,9 @@ public class MedicationConfig {
         return medOrdValidityTypeMap.get(id);
     }
 
-    public String getMedicationChannelStr(Integer id) {
-        if (id == null || !medicationChannelMap.containsKey(id)) return null;
-        return medicationChannelMap.get(id);
-    }
-
     public String getMedicationExecutionActionTypeStr(Integer id) {
         if (id == null || !medicationExecutionActionTypeMap.containsKey(id)) return null;
         return medicationExecutionActionTypeMap.get(id);
-    }
-
-    public MedOrderGroupSettingsPB getMedOrderGroupSettings(String deptId) {
-        DeptSystemSettingsId deptSettingsId = DeptSystemSettingsId.builder()
-            .deptId(deptId)
-            .functionId(SystemSettingFunctionId.GET_MEDICAL_ORDER_SETTINGS.getNumber())
-            .build();
-        DeptSystemSettings deptSettings = deptSystemSettingsRepo.findById(deptSettingsId).orElse(null);
-
-        MedOrderGroupSettingsPB medOgSettingPb = null;
-        if (deptSettings != null) {
-            medOgSettingPb = ProtoUtils.decodeMedOrderGroupSettings(deptSettings.getSettingsPb());
-        }
-
-        return medOgSettingPb == null ? defaultOgSettings : medOgSettingPb;
-    }
-
-    public void setMedOrderGroupSettings(String deptId, MedOrderGroupSettingsPB settingsPb, String accountId) {
-        DeptSystemSettingsId deptSettingsId = DeptSystemSettingsId.builder()
-            .deptId(deptId)
-            .functionId(SystemSettingFunctionId.GET_MEDICAL_ORDER_SETTINGS.getNumber())
-            .build();
-        DeptSystemSettings deptSettings = deptSystemSettingsRepo.findById(deptSettingsId).orElse(null);
-
-        if (deptSettings == null) {
-            deptSettings = DeptSystemSettings.builder()
-                .id(deptSettingsId)
-                .settingsPb(ProtoUtils.encodeMedOrderGroupSettings(settingsPb))
-                .modifiedAt(TimeUtils.getNowUtc())
-                .modifiedBy(accountId)
-                .build();
-        } else {
-            deptSettings.setSettingsPb(ProtoUtils.encodeMedOrderGroupSettings(settingsPb));
-            deptSettings.setModifiedAt(TimeUtils.getNowUtc());
-            deptSettings.setModifiedBy(accountId);
-        }
-        deptSystemSettingsRepo.save(deptSettings);
     }
 
     public Boolean isOrderTypeValid(MedOrderGroupSettingsPB settingsPb, String orderType, String orderName) {
@@ -233,258 +144,6 @@ public class MedicationConfig {
         });
 
         return nameWithPriority.stream().map(entry -> entry.getKey()).collect(Collectors.joining(" + "));
-    }
-
-    private void initializeMedicationType() {
-        MedicationType medicationType = new MedicationType();
-
-        medicationType.setId(enums.getMedicationTypePendingConfirmation().getId());
-        medicationType.setName(enums.getMedicationTypePendingConfirmation().getName());
-        medicationTypeRepo.save(medicationType);
-
-        medicationType.setId(enums.getMedicationTypeAntibiotics().getId());
-        medicationType.setName(enums.getMedicationTypeAntibiotics().getName());
-        medicationTypeRepo.save(medicationType);
-
-        medicationType.setId(enums.getMedicationTypeAntiInflammatory().getId());
-        medicationType.setName(enums.getMedicationTypeAntiInflammatory().getName());
-        medicationTypeRepo.save(medicationType);
-
-        medicationType.setId(enums.getMedicationTypeAnalgesics().getId());
-        medicationType.setName(enums.getMedicationTypeAnalgesics().getName());
-        medicationTypeRepo.save(medicationType);
-    }
-
-    // Return true if medication_types table is consistent.
-    private Boolean checkMedicationType() {
-        List<Integer> medicationTypeIds = medicationTypeRepo.findAll().stream()
-            .map(type -> type.getId())
-            .collect(Collectors.toList());
-
-        if (medicationTypeIds.size() != 4) { 
-            log.error("medicationType count mismatch: " + medicationTypeIds.size());
-            return false;
-        }
-
-        if (!medicationTypeIds.contains(enums.getMedicationTypePendingConfirmation().getId())) {
-            log.error("medicationType " + enums.getMedicationTypePendingConfirmation().getId() + " not found");
-            return false;
-        }
-        if (!medicationTypeIds.contains(enums.getMedicationTypeAntibiotics().getId())) {
-            log.error("medicationType " + enums.getMedicationTypeAntibiotics().getId() + " not found");
-            return false;
-        }
-        if (!medicationTypeIds.contains(enums.getMedicationTypeAntiInflammatory().getId())) {
-            log.error("medicationType " + enums.getMedicationTypeAntiInflammatory().getId() + " not found");
-            return false;
-        }
-        if (!medicationTypeIds.contains(enums.getMedicationTypeAnalgesics().getId())) {
-            log.error("medicationType " + enums.getMedicationTypeAnalgesics().getId() + " not found");
-            return false;
-        }
-        return true;
-    }
-
-    private void refreshMedicationType() {
-        medicationTypeList = new ArrayList<>();
-        medicationTypeMap = new HashMap<>();
-        for (MedicationType type : medicationTypeRepo.findAll()) {
-            EnumValue.Builder enumBuilder = EnumValue.newBuilder();
-            enumBuilder.setId(type.getId());
-            enumBuilder.setName(type.getName());
-            medicationTypeList.add(enumBuilder.build());
-            medicationTypeMap.put(type.getId(), type.getName());
-        }
-    }
-
-    private void initializeMedicationFrequency() {
-        try {
-            medProto.getFreqSpec().getSpecList().stream().forEach(spec -> {
-                MedicationFrequency  medFreq = MedicationFrequency.builder()
-                    .code(spec.getCode())
-                    .name(spec.getName())
-                    .freqSpec(Base64.getEncoder().encodeToString(spec.toByteArray()))
-                    .supportNursingOrder(spec.getSupportNursingOrder() > 0)
-                    .isDeleted(false)
-                    .build();
-                medicationFrequencyRepo.save(medFreq);
-            });
-        } catch (Exception e) {
-            log.error("Failed to initialize medication_frequencies", e);
-            LogUtils.flushAndQuit(context);
-        }
-    }
-
-    private Boolean checkMedicationFrequency() {
-        if (medicationFrequencySpecList == null) {
-            log.error("medicationFrequencySpecList is null");
-            return false;
-        }
-
-        for (MedicationFrequencySpec spec : medicationFrequencySpecList) {
-            // check by_week or by_interval
-            if (spec.hasByWeek() && spec.hasByInterval()) {
-                log.error("Both by_week and by_interval are set in medication_frequencies: " + spec.getCode());
-                return false;
-            }
-            if (!spec.hasByWeek() && !spec.hasByInterval()) {
-                log.error("Neither by_week nor by_interval is set in medication_frequencies: " + spec.getCode());
-                return false;
-            }
-            if (spec.hasByWeek()) {
-                if (spec.getByWeek().getDayOfWeekCount() == 0) {
-                    log.error("Empty day_of_week in medication_frequencies: " + spec.getCode());
-                    return false;
-                }
-                Integer prevDay = -1;
-                for (Integer day : spec.getByWeek().getDayOfWeekList()) {
-                    if (!TimeUtils.isValidWeekDay(day)) {
-                        log.error("Invalid day_of_week in medication_frequencies: " + day);
-                        return false;
-                    }
-                    if (day <= prevDay) {
-                        log.error("Invalid day_of_week in medication_frequencies: " + spec.getCode());
-                        return false;
-                    }
-                    prevDay = day;
-                }
-            }
-
-            // check time
-            Integer hoursCarriedOver = 0;
-            Integer prevHour = -1;
-            for (MedicationFrequencySpec.Time time : spec.getTimeList()) {
-                if (!TimeUtils.isValidHour(time.getHour())) {
-                    log.error("Invalid hour in medication_frequencies: " + time.getHour());
-                    return false;
-                }
-                if (!TimeUtils.isValidMinute(time.getMinute())) {
-                    log.error("Invalid minute in medication_frequencies: " + time.getMinute());
-                    return false;
-                }
-                if (time.getHour() < prevHour) {
-                    hoursCarriedOver += 24;
-                }
-                prevHour = time.getHour();
-            }
-            if (spec.getTimeCount() <= 1) continue;
-            if (hoursCarriedOver + spec.getTime(spec.getTimeCount() - 1).getHour() -
-                spec.getTime(0).getHour() >= 24
-            ) {
-                log.error("Invalid time range in medication_frequencies: {}", spec.getCode());
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private void refreshMedicationFrequency() {
-        medicationFrequencySpecList = new ArrayList<>();
-        for (MedicationFrequency medFreq : medicationFrequencyRepo.findAll()) {
-            MedicationFrequencySpec spec = freqEntityToPB(medFreq);
-            medicationFrequencySpecList.add(spec);
-        }
-    }
-
-    private MedicationFrequencySpec freqEntityToPB(MedicationFrequency freqEntity) {
-        MedicationFrequencySpec.Builder specBuilder = MedicationFrequencySpec.newBuilder();
-        specBuilder.setCode(freqEntity.getCode());
-        specBuilder.setName(freqEntity.getName());
-        try {
-            byte[] decodedData = Base64.getDecoder().decode(freqEntity.getFreqSpec());
-            specBuilder.mergeFrom(decodedData);
-        } catch (Exception e) {
-            log.error("Failed to parse freqSpec", e, "(code={})", freqEntity.getCode());
-            LogUtils.flushAndQuit(context);
-        }
-        MedicationFrequencySpec spec = specBuilder.build();
-        return spec;
-    }
-
-    private void initializeAdministrationRouteGroup() {
-        AdministrationRouteGroup routeGroup = new AdministrationRouteGroup();
-
-        routeGroup.setId(enums.getAdministrationRouteGroupInfusionPump().getId());
-        routeGroup.setName(enums.getAdministrationRouteGroupInfusionPump().getName());
-        administrationRouteGroupRepo.save(routeGroup);
-
-        routeGroup.setId(enums.getAdministrationRouteGroupIntravenousDrip().getId());
-        routeGroup.setName(enums.getAdministrationRouteGroupIntravenousDrip().getName());
-        administrationRouteGroupRepo.save(routeGroup);
-
-        routeGroup.setId(enums.getAdministrationRouteGroupIntravenousPush().getId());
-        routeGroup.setName(enums.getAdministrationRouteGroupIntravenousPush().getName());
-        administrationRouteGroupRepo.save(routeGroup);
-
-        routeGroup.setId(enums.getAdministrationRouteGroupEnteral().getId());
-        routeGroup.setName(enums.getAdministrationRouteGroupEnteral().getName());
-        administrationRouteGroupRepo.save(routeGroup);
-
-        routeGroup.setId(enums.getAdministrationRouteGroupOthers().getId());
-        routeGroup.setName(enums.getAdministrationRouteGroupOthers().getName());
-        administrationRouteGroupRepo.save(routeGroup);
-    }
-
-    private Boolean checkAdministrationRouteGroup() {
-        List<Integer> routeGroupIds = administrationRouteGroupRepo.findAll().stream()
-            .map(group -> group.getId())
-            .collect(Collectors.toList());
-
-        if (routeGroupIds.size() != 5) {
-            log.error("AdministrationRouteGroup count mismatch: " + routeGroupIds.size());
-            return false;
-        }
-
-        if (!routeGroupIds.contains(enums.getAdministrationRouteGroupInfusionPump().getId())) {
-            log.error("AdministrationRouteGroup " + enums.getAdministrationRouteGroupInfusionPump().getId() + " not found");
-            return false;
-        }
-        if (!routeGroupIds.contains(enums.getAdministrationRouteGroupIntravenousDrip().getId())) {
-            log.error("AdministrationRouteGroup " + enums.getAdministrationRouteGroupIntravenousDrip().getId() + " not found");
-            return false;
-        }
-        if (!routeGroupIds.contains(enums.getAdministrationRouteGroupIntravenousPush().getId())) {
-            log.error("AdministrationRouteGroup " + enums.getAdministrationRouteGroupIntravenousPush().getId() + " not found");
-            return false;
-        }
-        if (!routeGroupIds.contains(enums.getAdministrationRouteGroupEnteral().getId())) {
-            log.error("AdministrationRouteGroup " + enums.getAdministrationRouteGroupEnteral().getId() + " not found");
-            return false;
-        }
-        if (!routeGroupIds.contains(enums.getAdministrationRouteGroupOthers().getId())) {
-            log.error("AdministrationRouteGroup " + enums.getAdministrationRouteGroupOthers().getId() + " not found");
-            return false;
-        }
-
-        return true;
-    }
-
-    private void initializeIntakeType() {
-        List<IntakeType> intakeTypes = new ArrayList<>();
-        for (IntakeTypePB intakeTypePb : medProto.getIntakeTypes().getIntakeTypeList()) {
-            IntakeType intakeType = IntakeType.builder()
-                .id(intakeTypePb.getId())
-                .name(intakeTypePb.getName())
-                .monitoringParamCode(intakeTypePb.getMonitoringParamCode())
-                .build();
-            intakeTypes.add(intakeType);
-        }
-        intakeTypeRepo.saveAll(intakeTypes);
-    }
-
-    private Boolean checkIntakeType() {
-        Set<String> allCodes = monMetaReader.listGlobalParams().stream()
-            .map(param -> param.getCode()).collect(Collectors.toSet());
-
-        for (IntakeType type : intakeTypeRepo.findAll()) {
-            if (StrUtils.isBlank(type.getMonitoringParamCode())) continue;
-            if (!allCodes.contains(type.getMonitoringParamCode())) {
-                log.error("MonitoringParamCode " + type.getMonitoringParamCode() + " not found");
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private void initializeOrderDurationType() {
@@ -619,61 +278,6 @@ public class MedicationConfig {
         }
     }
 
-    private void initializeMedicationChannel() {
-        MedicationChannel medicationChannel = new MedicationChannel();
-
-        medicationChannel.setId(enums.getMedicationChannelPendingConfirmation().getId());
-        medicationChannel.setName(enums.getMedicationChannelPendingConfirmation().getName());
-        medicationChannelRepo.save(medicationChannel);
-
-        medicationChannel.setId(enums.getMedicationChannelIntravenous().getId());
-        medicationChannel.setName(enums.getMedicationChannelIntravenous().getName());
-        medicationChannelRepo.save(medicationChannel);
-
-        medicationChannel.setId(enums.getMedicationChannelNasointestinal().getId());
-        medicationChannel.setName(enums.getMedicationChannelNasointestinal().getName());
-        medicationChannelRepo.save(medicationChannel);
-    }
-
-    // Return true if medication_channels table is consistent.
-    private Boolean checkMedicationChannel() {
-        List<Integer> medicationChannelIds = medicationChannelRepo.findAll().stream()
-            .map(channel -> channel.getId())
-            .collect(Collectors.toList());
-
-        if (medicationChannelIds.size() != 3) { 
-            log.error("medicationChannel count mismatch: " + medicationChannelIds.size());
-            log.error("medicationChannelIds: " + medicationChannelIds);
-            return false;
-        }
-
-        if (!medicationChannelIds.contains(enums.getMedicationChannelPendingConfirmation().getId())) {
-            log.error("medicationChannel " + enums.getMedicationChannelPendingConfirmation().getId() + " not found");
-            return false;
-        }
-        if (!medicationChannelIds.contains(enums.getMedicationChannelIntravenous().getId())) {
-            log.error("medicationChannel " + enums.getMedicationChannelIntravenous().getId() + " not found");
-            return false;
-        }
-        if (!medicationChannelIds.contains(enums.getMedicationChannelNasointestinal().getId())) {
-            log.error("medicationChannel " + enums.getMedicationChannelNasointestinal().getId() + " not found");
-            return false;
-        }
-        return true;
-    }
-
-    private void refreshMedicationChannel() {
-        medicationChannelList = new ArrayList<>();
-        medicationChannelMap = new HashMap<>();
-        for (MedicationChannel channel : medicationChannelRepo.findAll()) {
-            EnumValue.Builder enumBuilder = EnumValue.newBuilder();
-            enumBuilder.setId(channel.getId());
-            enumBuilder.setName(channel.getName());
-            medicationChannelList.add(enumBuilder.build());
-            medicationChannelMap.put(channel.getId(), channel.getName());
-        }
-    }
-
     private void initializeMedicationExecutionActionType() {
         MedicationExecutionActionType actionType = new MedicationExecutionActionType();
 
@@ -756,18 +360,6 @@ public class MedicationConfig {
     private MedicationConfigPB medProto;
     private MEnums enums;
 
-    private MedicationTypeRepository medicationTypeRepo;
-    @Getter
-    private List<EnumValue> medicationTypeList;
-    private Map<Integer, String> medicationTypeMap;
-
-    private MedicationFrequencyRepository medicationFrequencyRepo;
-    private List<MedicationFrequencySpec> medicationFrequencySpecList;
-
-    private AdministrationRouteGroupRepository administrationRouteGroupRepo;
-
-    private IntakeTypeRepository intakeTypeRepo;
-
     private OrderDurationTypeRepository orderDurationTypeRepo;
     @Getter
     private List<EnumValue> orderDurationTypeList;
@@ -778,18 +370,9 @@ public class MedicationConfig {
     private List<EnumValue> medOrdValidityTypeList;
     private Map<Integer, String> medOrdValidityTypeMap;
 
-    private MedicationChannelRepository medicationChannelRepo;
-    @Getter
-    private List<EnumValue> medicationChannelList;
-    private Map<Integer, String> medicationChannelMap;
-
     private MedicationExecutionActionTypeRepository medicationExecutionActionTypeRepo;
     @Getter
     private List<EnumValue> medicationExecutionActionTypeList;
     private Map<Integer, String> medicationExecutionActionTypeMap;
 
-    private DeptSystemSettingsRepository deptSystemSettingsRepo;
-    private MedOrderGroupSettingsPB defaultOgSettings;
-
-    private final MonMetaReader monMetaReader;
 }

@@ -49,6 +49,7 @@ import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.JfkPdfUtils;
+import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.shifts.ConfigShiftUtils;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientTubeImpl;
 import com.jingyicare.jingyi_icis_engine.utils.*;
@@ -84,12 +85,12 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         @Autowired MedMonitoringService medMonitoringService,
         @Autowired PatientBgaRecordRepository pbgarRepo,
         @Autowired PatientBgaRecordDetailRepository pbgardRepo,
+        @Autowired SettingsStore settingsStore,
         @Autowired MedicationConfig medConfig,
         @Autowired PatientSettingsRepository patientSettingsRepository
     ) {
         this.ZONE_ID = protoService.getConfig().getZoneId();
         this.statusCodeMsgs = protoService.getConfig().getText().getStatusCodeMsgList();
-        this.medOrderGroupSettingsPb = protoService.getConfig().getMedication().getOrderGroupSettings();
         this.configShiftUtils = configShiftUtils;
         this.patientReader = patientReader;
         this.monitoringConfig = monitoringConfig;
@@ -114,6 +115,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         this.medMonitoringService = medMonitoringService;
         this.pbgarRepo = pbgarRepo;
         this.pbgardRepo = pbgardRepo;
+        this.settingsStore = settingsStore;
         this.medConfig = medConfig;
         this.patientSettingsRepository = patientSettingsRepository;
     }
@@ -171,6 +173,8 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         Map<String, String> routeNameMap = routeMap.entrySet().stream()
             .filter(e -> e.getValue() != null)
             .collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().getName()));
+        MedOrderGroupSettingsPB medOrderGroupSettings =
+            settingsStore.getMedOrderGroupSettingsPB(deptId);
 
         LocalDateTime pageBaseStartUtc = admissionTimeUtc == null ? queryStartUtc : admissionTimeUtc;
         List<LocalDateTime> balanceStatTimeUtcHistory = configShiftUtils.getBalanceStatTimeUtcHistory(deptId);
@@ -189,7 +193,8 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
             dailyData.pageStartTs = shiftStartUtc;
             dailyData.pageEndTs = shiftEndUtc;
             dailyData.rowBlocks.addAll(collectRows(
-                ctx, pid, deptId, shiftStartUtc, dataEndUtc, accountId, routeIntakeTypeMap, routeNameMap
+                ctx, pid, deptId, shiftStartUtc, dataEndUtc, accountId,
+                routeIntakeTypeMap, routeNameMap, medOrderGroupSettings
             ));
             addBalanceSummaryRows(ctx, dailyData.rowBlocks, pid, deptId, shiftStartUtc, dataEndUtc, shiftEndUtc, accountId);
             dailyData.rowBlocks.sort(this::compareRows);
@@ -332,7 +337,8 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
 
     private List<Ah2PageData.RowBlock> collectRows(
         Ah2PdfContext ctx, Long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
-        String accountId, Map<String, Integer> routeIntakeTypeMap, Map<String, String> routeNameMap
+        String accountId, Map<String, Integer> routeIntakeTypeMap, Map<String, String> routeNameMap,
+        MedOrderGroupSettingsPB medOrderGroupSettings
     ) {
         Map<LocalDateTime, MinuteBucket> buckets = new TreeMap<>();
 
@@ -357,7 +363,8 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
             buckets.computeIfAbsent(entry.minute, MinuteBucket::new).tubeEntries.add(entry);
         }
         collectBalanceRows(ctx, buckets, pmrs, tubeCtx, endUtc);
-        collectMedicationIntakeRows(buckets, pid, startUtc, endUtc, routeIntakeTypeMap, routeNameMap);
+        collectMedicationIntakeRows(
+            buckets, pid, startUtc, endUtc, routeIntakeTypeMap, routeNameMap, medOrderGroupSettings);
 
         List<NursingRecord> nursingRecords = nrRepo.findReportNursingRecords(pid, startUtc, endUtc);
         for (NursingRecord record : nursingRecords) {
@@ -1086,8 +1093,10 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     }
 
     private void collectMedicationIntakeRows(
-        Map<LocalDateTime, MinuteBucket> buckets, Long pid, LocalDateTime startUtc, LocalDateTime endUtc,
-        Map<String, Integer> routeIntakeTypeMap, Map<String, String> routeNameMap
+        Map<LocalDateTime, MinuteBucket> buckets, Long pid,
+        LocalDateTime startUtc, LocalDateTime endUtc,
+        Map<String, Integer> routeIntakeTypeMap, Map<String, String> routeNameMap,
+        MedOrderGroupSettingsPB medOrderGroupSettings
     ) {
         List<MedicationExecutionRecord> records = medExeRecordRepo.findStartedRecordsByPatientId(pid, startUtc, endUtc);
         if (records == null || records.isEmpty()) return;
@@ -1124,7 +1133,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
                 orderGroup.getAdministrationRouteCode() : record.getAdministrationRouteCode();
             String usage = mapIntakeUsage(routeIntakeTypeMap == null ? null : routeIntakeTypeMap.get(routeCode));
             String routeName = routeNameMap == null ? null : routeNameMap.get(routeCode);
-            String item = buildIntakeItemText(dosageGroup, routeName);
+            String item = buildIntakeItemText(dosageGroup, routeName, medOrderGroupSettings);
             if (StrUtils.isBlank(item)) continue;
 
             IntakeEntry intakeEntry = new IntakeEntry();
@@ -1146,8 +1155,11 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         return result;
     }
 
-    private String buildIntakeItemText(MedicationDosageGroupPB dosageGroup, String routeName) {
-        String displayName = medConfig.getDosageGroupDisplayName(medOrderGroupSettingsPb, dosageGroup);
+    private String buildIntakeItemText(
+        MedicationDosageGroupPB dosageGroup, String routeName,
+        MedOrderGroupSettingsPB medOrderGroupSettings
+    ) {
+        String displayName = medConfig.getDosageGroupDisplayName(medOrderGroupSettings, dosageGroup);
         if (StrUtils.isBlank(displayName)) return "";
         double intakeVolMl = dosageGroup.getMdList().stream()
             .mapToDouble(MedicationDosagePB::getIntakeVolMl)
@@ -1700,8 +1712,8 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     private final MedMonitoringService medMonitoringService;
     private final PatientBgaRecordRepository pbgarRepo;
     private final PatientBgaRecordDetailRepository pbgardRepo;
+    private final SettingsStore settingsStore;
     private final MedicationConfig medConfig;
-    private final MedOrderGroupSettingsPB medOrderGroupSettingsPb;
     private final PatientSettingsRepository patientSettingsRepository;
     private Map<String, Long> accountIdToPk;
 

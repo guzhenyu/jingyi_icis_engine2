@@ -1,0 +1,122 @@
+package com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies;
+
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import lombok.extern.slf4j.Slf4j;
+
+import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationFrequency;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationFrequencySpec;
+import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationFrequencyRepository;
+import com.jingyicare.jingyi_icis_engine.service.search.SearchField;
+import com.jingyicare.jingyi_icis_engine.service.search.SearchMatch;
+import com.jingyicare.jingyi_icis_engine.service.search.SearchOptions;
+import com.jingyicare.jingyi_icis_engine.service.search.TextSearchService;
+
+@Service
+@Transactional(readOnly = true)
+@Slf4j
+public class MedicationFrequencyReader {
+    public MedicationFrequencyReader(
+        MedicationFrequencyRepository repository, TextSearchService textSearchService
+    ) {
+        this.repository = repository;
+        this.textSearchService = textSearchService;
+    }
+
+    public Optional<MedicationFrequencySpec> findActiveByCode(String code) {
+        return repository.findByCodeAndIsDeletedFalse(code)
+            .map(this::decodeStoredFrequency);
+    }
+
+    public void checkIntegrity() {
+        for (MedicationFrequency frequency : repository.findAll()) {
+            MedicationFrequencySpec spec = decodeStoredFrequency(frequency);
+            Optional<String> violation = MedicationFrequencyValidator.findViolation(spec);
+            if (violation.isPresent()) {
+                throw new IllegalStateException(
+                    "无效的频次配置，" + describeFrequency(frequency) + "，" + violation.get());
+            }
+        }
+    }
+
+    public Map<String, MedicationFrequencySpec> findActiveByCodes(Set<String> codes) {
+        if (codes.isEmpty()) return Map.of();
+
+        Map<String, MedicationFrequencySpec> result = new HashMap<>();
+        for (MedicationFrequency frequency : repository.findByCodeIn(codes)) {
+            if (!Boolean.FALSE.equals(frequency.getIsDeleted())) continue;
+            MedicationFrequencyMapper.toMedicationFrequencySpecPB(frequency)
+                .ifPresent(spec -> result.put(frequency.getCode(), spec));
+        }
+        return Map.copyOf(result);
+    }
+
+    public List<MedicationFrequencySpec> lookupFreq(boolean onlyNursingOrder) {
+        return listActive(onlyNursingOrder).stream()
+            .sorted(Comparator.comparing(MedicationFrequencySpec::getCode))
+            .toList();
+    }
+
+    public List<MedicationFrequencySpec> listActive(boolean onlyNursingOrder) {
+        return listActiveRows(onlyNursingOrder).stream()
+            .map(MedicationFrequencyMapper::toMedicationFrequencySpecPB)
+            .flatMap(Optional::stream)
+            .toList();
+    }
+
+    public List<MedicationFrequencySpec> searchFrequencies(
+        String keyword, boolean onlyNursingOrder, int limit
+    ) {
+        if (limit <= 0) return List.of();
+
+        return listActive(onlyNursingOrder).stream()
+            .map(spec -> {
+                List<SearchField> fields = List.of(
+                    SearchField.literal(spec.getCode()), SearchField.pinyin(spec.getName()));
+                SearchMatch match = textSearchService.match(
+                    keyword, fields, SearchOptions.standard());
+                return new MatchedFrequency(spec, match);
+            })
+            .filter(result -> result.match().matched())
+            .sorted(Comparator.comparingInt((MatchedFrequency result) ->
+                    result.match().type().priority())
+                .thenComparingInt(result -> result.match().fieldIndex())
+                .thenComparing(result -> result.spec().getCode())
+                .thenComparingInt(result -> result.spec().getId()))
+            .limit(limit)
+            .map(MatchedFrequency::spec)
+            .toList();
+    }
+
+    private List<MedicationFrequency> listActiveRows(boolean onlyNursingOrder) {
+        List<MedicationFrequency> frequencies = repository.findByIsDeletedFalse();
+        return onlyNursingOrder ? frequencies.stream()
+            .filter(frequency -> Boolean.TRUE.equals(frequency.getSupportNursingOrder()))
+            .toList() : frequencies;
+    }
+
+    private MedicationFrequencySpec decodeStoredFrequency(MedicationFrequency frequency) {
+        return MedicationFrequencyMapper.toMedicationFrequencySpecPB(frequency).orElseThrow(() -> {
+            String message = "频次 PB 解码失败，" + describeFrequency(frequency);
+            log.error(message);
+            return new IllegalStateException(message);
+        });
+    }
+
+    private static String describeFrequency(MedicationFrequency frequency) {
+        return "id=" + frequency.getId() + ", code=" + frequency.getCode();
+    }
+
+    private record MatchedFrequency(MedicationFrequencySpec spec, SearchMatch match) {}
+
+    private final MedicationFrequencyRepository repository;
+    private final TextSearchService textSearchService;
+}

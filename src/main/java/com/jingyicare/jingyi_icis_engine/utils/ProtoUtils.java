@@ -599,6 +599,10 @@ public class ProtoUtils {
         //    .medication = 2
         fields.add(LookupMedicationResp.getDescriptor().findFieldByNumber(2));
 
+        // LookupMedCatalogResp
+        //    .medication = 2
+        fields.add(LookupMedCatalogResp.getDescriptor().findFieldByNumber(2));
+
         // LookupRouteResp
         //    .route = 2
         fields.add(LookupRouteResp.getDescriptor().findFieldByNumber(2));
@@ -690,6 +694,9 @@ public class ProtoUtils {
         fields.add(IntakeTypePB.getDescriptor().findFieldByNumber(1));
         fields.add(IntakeTypePB.getDescriptor().findFieldByNumber(2));
         fields.add(IntakeTypePB.getDescriptor().findFieldByNumber(3));
+
+        fields.add(GetAdministrationRouteGroupsResp.getDescriptor().findFieldByNumber(2));
+        fields.add(GetIntakeTypesResp.getDescriptor().findFieldByNumber(2));
 
         // MenuItem
         //    .type = 6

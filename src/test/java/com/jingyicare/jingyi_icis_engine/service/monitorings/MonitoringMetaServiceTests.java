@@ -64,6 +64,7 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaSer
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaReader;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
@@ -679,7 +680,8 @@ class MonitoringMetaServiceTests extends TestsBase {
             protoService.getConfig().getMonitoring().toBuilder()
                 .clearMonitoringParam().addAllMonitoringParam(params)).build();
         return new MonMetaService(configured, userQuery, new MonMetaReader(paramRepository),
-            deptMonMetaReader, paramRepository, historyRepository, serviceExecutor);
+            deptMonMetaReader, administrationReader, paramRepository, historyRepository,
+            serviceExecutor);
     }
 
     private DeptMonMetaService configuredDeleteService(DeptMonitoringParamRepository params) {
@@ -837,6 +839,7 @@ class MonitoringMetaServiceTests extends TestsBase {
     @Autowired private WebApiService webApiService;
     @Autowired private MonMetaService monMetaService;
     @Autowired private DeptMonMetaReader deptMonMetaReader;
+    @Autowired private AdministrationReader administrationReader;
     @Autowired private ConfigProtoService protoService;
     @Autowired private MonitoringParamRepository repository;
     @Autowired private DeptMonitoringParamRepository deptRepository;

@@ -23,6 +23,8 @@ import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
+import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.testutils.MedicationTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
@@ -32,8 +34,9 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 public class MedicationServiceTests extends TestsBase {
     public MedicationServiceTests(
         @Autowired ConfigProtoService protoService,
+        @Autowired SettingsStore settingsStore,
         @Autowired MedicationConfig medConfig,
-        @Autowired MedicationDictionary medDict,
+        @Autowired AdministrationReader administrationReader,
         @Autowired MedicationService medService,
         @Autowired OrderExecutor ordExecutor,
         @Autowired PatientRecordRepository patientRepo,
@@ -78,8 +81,9 @@ public class MedicationServiceTests extends TestsBase {
         this.ORDER_GROUP_STATUS_IN_PROGRESS_TXT = protoService.getConfig().getMedication().getOrderGroupInProgressTxt();
         this.ORDER_GROUP_STATUS_COMPLETED_TXT = protoService.getConfig().getMedication().getOrderGroupCompletedTxt();
 
+        this.settingsStore = settingsStore;
         this.medConfig = medConfig;
-        this.medDict = medDict;
+        this.administrationReader = administrationReader;
         this.medService = medService;
         this.ordExecutor = ordExecutor;
         this.patientRepo = patientRepo;
@@ -98,11 +102,16 @@ public class MedicationServiceTests extends TestsBase {
 
     @Test
     public void testGetOrderGroups() {
-        assertThat(medDict.getAdministrationRouteGroupId(deptId, ROUTE1)).isEqualTo(ROUTE_GROUP_PUMP);
-        assertThat(medDict.getAdministrationRouteGroupId(deptId, ROUTE2)).isEqualTo(ROUTE_GROUP_OTHERS);
-        assertThat(medDict.getAdministrationRouteGroupId(deptId, ROUTE3)).isEqualTo(ROUTE_GROUP_PUMP);
-        assertThat(medDict.getAdministrationRouteGroupId(deptId, ROUTE4)).isEqualTo(ROUTE_GROUP_OTHERS);
-        assertThat(medDict.getAdministrationRouteGroupId(deptId, ROUTE5)).isEqualTo(ROUTE_GROUP_OTHERS);
+        assertThat(administrationReader.resolveRouteGroupId(deptId, ROUTE1))
+            .isEqualTo(ROUTE_GROUP_PUMP);
+        assertThat(administrationReader.resolveRouteGroupId(deptId, ROUTE2))
+            .isEqualTo(ROUTE_GROUP_OTHERS);
+        assertThat(administrationReader.resolveRouteGroupId(deptId, ROUTE3))
+            .isEqualTo(ROUTE_GROUP_PUMP);
+        assertThat(administrationReader.resolveRouteGroupId(deptId, ROUTE4))
+            .isEqualTo(ROUTE_GROUP_OTHERS);
+        assertThat(administrationReader.resolveRouteGroupId(deptId, ROUTE5))
+            .isEqualTo(ROUTE_GROUP_OTHERS);
 
         List<GrantedAuthority> authorities = AuthorityUtils.createAuthorityList("ROLE_1");
         UsernamePasswordAuthenticationToken authentication = 
@@ -1958,10 +1967,12 @@ public class MedicationServiceTests extends TestsBase {
     public void testStoppedOneTimeOrdersWithMissingFrequency() {
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
             accountId, null, AuthorityUtils.createAuthorityList("ROLE_1")));
-        medConfig.setMedOrderGroupSettings(deptId, medConfig.getMedOrderGroupSettings(deptId).toBuilder()
+        MedOrderGroupSettingsPB settings = settingsStore.getMedOrderGroupSettingsPB(deptId)
+            .toBuilder()
             .addAllowOrderType("西成药")
             .setNotStartedExeRecAdvanceHours(24)
-            .build(), accountId);
+            .build();
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, settings, accountId);
 
         LocalDateTime orderTime = LocalDateTime.of(2024, 9, 13, 9, 38);
         LocalDateTime planTime = orderTime.minusMinutes(1);
@@ -2089,7 +2100,7 @@ public class MedicationServiceTests extends TestsBase {
             "已取消" /* status_canceled_txt */,
             new ArrayList<>(List.of("氯化钠")) /*deprioritizedMedNames*/
         );
-        medConfig.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
     }
 
     private final String accountId;
@@ -2119,8 +2130,9 @@ public class MedicationServiceTests extends TestsBase {
     private final String ORDER_GROUP_STATUS_IN_PROGRESS_TXT;
     private final String ORDER_GROUP_STATUS_COMPLETED_TXT;
 
+    private final SettingsStore settingsStore;
     private MedicationConfig medConfig;
-    private MedicationDictionary medDict;
+    private final AdministrationReader administrationReader;
     private MedicationService medService;
     private OrderExecutor ordExecutor;
 

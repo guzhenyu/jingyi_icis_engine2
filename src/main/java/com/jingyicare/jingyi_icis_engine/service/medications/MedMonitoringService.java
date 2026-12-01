@@ -30,6 +30,7 @@ import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientService;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
@@ -38,7 +39,7 @@ import com.jingyicare.jingyi_icis_engine.utils.*;
 public class MedMonitoringService {
     public MedMonitoringService(
         @Autowired ConfigProtoService protoService,
-        @Autowired MedicationDictionary medDict,
+        @Autowired AdministrationReader administrationReader,
         @Autowired MonitoringRecordUtils monitoringRecordUtils,
         @Autowired MedicationExecutionRecordRepository exeRecordRepo,
         @Autowired MedicationExecutionRecordStatRepository exeRecordStatRepo,
@@ -65,7 +66,7 @@ public class MedMonitoringService {
             .map(String::trim)
             .collect(Collectors.toSet());
 
-        this.medDict = medDict;
+        this.administrationReader = administrationReader;
         this.monitoringRecordUtils = monitoringRecordUtils;
         this.exeRecordRepo = exeRecordRepo;
         this.exeRecordStatRepo = exeRecordStatRepo;
@@ -260,7 +261,7 @@ public class MedMonitoringService {
     public void deleteIntakeRecords(
         Long pid, String deptId, String routeCode, LocalDateTime startUtc, String accountId
     ) {
-        AdministrationRoute route = medDict.findRouteByCode(deptId, routeCode);
+        AdministrationRoute route = administrationReader.findRouteOrDefault(deptId, routeCode);
         if (route == null) return;
         IntakeType intakeType = intakeTypeRepo.findById(route.getIntakeTypeId()).orElse(null);
         if (intakeType == null) return;
@@ -274,7 +275,7 @@ public class MedMonitoringService {
     }
 
     public Boolean isRouteContinuous(String deptId, String routeCode) {
-        AdministrationRoute route = medDict.findRouteByCode(deptId, routeCode);
+        AdministrationRoute route = administrationReader.findRouteOrDefault(deptId, routeCode);
         if (route == null) {
             log.error("Route not found for code: {}", routeCode);
             return false;
@@ -325,7 +326,7 @@ public class MedMonitoringService {
         String routeCode = (exeRec != null && !StrUtils.isBlank(exeRec.getAdministrationRouteCode())) ?
             exeRec.getAdministrationRouteCode() :
             (orderGroup != null ? orderGroup.getAdministrationRouteCode() : "");
-        return medDict.findRouteByCode(orderGroup.getDeptId(), routeCode);
+        return administrationReader.findRouteOrDefault(orderGroup.getDeptId(), routeCode);
     }
 
     public RouteDetails getRouteDetails(Map<String, RouteDetails> routeDetailsMap, MedicationOrderGroup orderGroup, MedicationExecutionRecord exeRec) {
@@ -558,7 +559,7 @@ public class MedMonitoringService {
     private final Set<String> medicationNamesExcludedFromBalanceIn;
 
     private final ConfigProtoService protoService;
-    private final MedicationDictionary medDict;
+    private final AdministrationReader administrationReader;
     private final MonitoringRecordUtils monitoringRecordUtils;
     private final MedicationExecutionRecordRepository exeRecordRepo;
     private final MedicationExecutionRecordStatRepository exeRecordStatRepo;

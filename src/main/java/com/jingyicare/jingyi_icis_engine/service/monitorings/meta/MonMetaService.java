@@ -38,6 +38,7 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonMapper;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ReturnCodeUtils;
@@ -52,6 +53,7 @@ public class MonMetaService {
         UserQuery userQuery,
         MonMetaReader monMetaReader,
         DeptMonMetaReader deptMonMetaReader,
+        AdministrationReader administrationReader,
         MonitoringParamRepository monitoringParamRepository,
         MonitoringParamHistoryRepository monitoringParamHistoryRepository,
         LockExecutor lockExecutor
@@ -59,6 +61,7 @@ public class MonMetaService {
         this.userQuery = userQuery;
         this.monMetaReader = monMetaReader;
         this.deptMonMetaReader = deptMonMetaReader;
+        this.administrationReader = administrationReader;
         this.monitoringParamRepository = monitoringParamRepository;
         this.monitoringParamHistoryRepository = monitoringParamHistoryRepository;
         this.lockExecutor = lockExecutor;
@@ -290,6 +293,9 @@ public class MonMetaService {
                 if (deptMonMetaReader.hasDeptOverride(paramCode)) {
                     return StatusCode.MONITORING_PARAM_HAS_DEPT_CONFIG;
                 }
+                if (administrationReader.hasIntakeTypeForMonitoringParam(paramCode)) {
+                    return StatusCode.MONITORING_PARAM_HAS_INTAKE_TYPE;
+                }
                 monitoringParamHistoryRepository.save(MonMapper.toMonitoringParamHistoryEntity(
                     param, account.autoAcctId(), true, TimeUtils.getNowUtc()));
                 monitoringParamRepository.delete(param);
@@ -352,6 +358,7 @@ public class MonMetaService {
     private final UserQuery userQuery;
     private final MonMetaReader monMetaReader;
     private final DeptMonMetaReader deptMonMetaReader;
+    private final AdministrationReader administrationReader;
     private final MonitoringParamRepository monitoringParamRepository;
     private final MonitoringParamHistoryRepository monitoringParamHistoryRepository;
     private final LockExecutor lockExecutor;

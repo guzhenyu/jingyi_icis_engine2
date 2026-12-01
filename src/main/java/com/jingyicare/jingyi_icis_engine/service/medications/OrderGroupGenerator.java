@@ -38,9 +38,6 @@ public class OrderGroupGenerator {
         @Autowired MedicalOrderRepository medOrdRepo,
         @Autowired MedicationOrderGroupRepository medOrdGroupRepo
     ) {
-        final String canceledTxt = protoService.getConfig().getMedication()
-            .getOrderGroupSettings().getStatusCanceledTxt();
-        this.STATUS_CANCELED_TXT = StrUtils.isBlank(canceledTxt) ? null : canceledTxt;
         this.enums = protoService.getConfig().getMedication().getEnums();
         this.FREQ_CODE_ONCE = protoService.getConfig().getMedication().getFreqSpec().getOnceCode();
         this.config = config;
@@ -255,7 +252,7 @@ public class OrderGroupGenerator {
             }
             ++qualifiedOrderCnt;
 
-            medDict.updateIfNecessary(patient.getDeptId(), order);
+            boolean shouldCalculateRate = medDict.updateIfNecessary(patient.getDeptId(), order);
             orderIdsBuilder.addId(order.getOrderId());
 
             doctorSet.add(order.getOrderingDoctor());
@@ -274,7 +271,7 @@ public class OrderGroupGenerator {
                 .setDoseUnit(order.getDoseUnit())
                 .setIntakeVolMl(medDict.calculateLiquidVolume(order.getSpec(), order.getDose(), order.getDoseUnit()))
                 .setRecommendSpeed(order.getRecommendSpeed())
-                .setShouldCalculateRate(order.getShouldCalculateRate() != null ? order.getShouldCalculateRate() : false);
+                .setShouldCalculateRate(shouldCalculateRate);
             if (!StrUtils.isBlank(order.getMedicationNote())) dosageBuilder.setNote(order.getMedicationNote());
             if (!StrUtils.isBlank(order.getMedicationType())) dosageBuilder.setType(order.getMedicationType());
             if (!StrUtils.isBlank(order.getPaymentType())) dosageBuilder.setPaymentType(order.getPaymentType());
@@ -312,9 +309,10 @@ public class OrderGroupGenerator {
         checkAndSet("status", statusSet, inconsistentFields, group::setStatus);
         checkAndSet("order_time", orderTimeSet, inconsistentFields, group::setOrderTime);
 
+        String statusCanceledTxt = medOgSettings.getStatusCanceledTxt();
         boolean canceled = false;
         if (cancelTimeSet.size() > 0 ||
-            (STATUS_CANCELED_TXT != null && statusSet.contains(STATUS_CANCELED_TXT))
+            (!StrUtils.isBlank(statusCanceledTxt) && statusSet.contains(statusCanceledTxt))
         ) {
             if (cancelTimeSet.size() > 0) {
                 final LocalDateTime cancelTime = cancelTimeSet.iterator().next();
@@ -371,6 +369,9 @@ public class OrderGroupGenerator {
         }
 
         MedicationOrderGroup curMog = optMog.get();
+        String currentDosageGroup = curMog.getMedicationDosageGroup();
+        String nextDosageGroup = orderGroup.getMedicationDosageGroup();
+        boolean dosageGroupChanged = !Objects.equals(currentDosageGroup, nextDosageGroup);
         if (!Objects.equals(curMog.getHisPatientId(), orderGroup.getHisPatientId()) ||
             !Objects.equals(curMog.getMedicalOrderIds(), orderGroup.getMedicalOrderIds()) ||
             !Objects.equals(curMog.getOrderingDoctor(), orderGroup.getOrderingDoctor()) ||
@@ -378,7 +379,8 @@ public class OrderGroupGenerator {
             !Objects.equals(curMog.getStatus(), orderGroup.getStatus()) ||
             !Objects.equals(curMog.getOrderTime(), orderGroup.getOrderTime()) ||
             !Objects.equals(curMog.getInconsistencyExplanation(), orderGroup.getInconsistencyExplanation()) ||
-            !Objects.equals(curMog.getMedicationDosageGroup(), orderGroup.getMedicationDosageGroup()) ||
+            (dosageGroupChanged &&
+                !sameDosageGroupIgnoringDisplayName(currentDosageGroup, nextDosageGroup)) ||
             !Objects.equals(curMog.getOrderDurationType(), orderGroup.getOrderDurationType()) ||
             !Objects.equals(curMog.getPlanTime(), orderGroup.getPlanTime()) ||
             !Objects.equals(curMog.getFreqCode(), orderGroup.getFreqCode()) ||
@@ -395,6 +397,10 @@ public class OrderGroupGenerator {
             return orderGroup;
         }
         boolean update = false;
+        if (dosageGroupChanged) {
+            curMog.setMedicationDosageGroup(nextDosageGroup);
+            update = true;
+        }
         if (!Objects.equals(curMog.getStopTime(), orderGroup.getStopTime())) {
             update = true;
             curMog.setStopTime(orderGroup.getStopTime());
@@ -412,7 +418,14 @@ public class OrderGroupGenerator {
         return curMog;
     }
 
-    private final String STATUS_CANCELED_TXT;
+    private static boolean sameDosageGroupIgnoringDisplayName(String current, String next) {
+        MedicationDosageGroupPB currentGroup = ProtoUtils.decodeDosageGroup(current);
+        MedicationDosageGroupPB nextGroup = ProtoUtils.decodeDosageGroup(next);
+        return currentGroup != null && nextGroup != null
+            && currentGroup.toBuilder().clearDisplayName().build()
+                .equals(nextGroup.toBuilder().clearDisplayName().build());
+    }
+
     private final String FREQ_CODE_ONCE;
     private MEnums enums;
     private MedicationConfig config;

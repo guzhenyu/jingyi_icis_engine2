@@ -1,6 +1,6 @@
     admin_account_id: "admin"
     admin_role_id: 1
-    # next function_id: 52
+    # next function_id: 53
     menu {
         group {
             group_id: 1
@@ -212,6 +212,10 @@
             items {
                 function_id: 29
                 name: "基础功能配置"
+            }
+            items {
+                function_id: 52
+                name: "医嘱配置"
             }
             items {
                 function_id: 30

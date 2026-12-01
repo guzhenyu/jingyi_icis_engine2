@@ -43,8 +43,6 @@ public class SettingService {
         @Autowired LockExecutor lockExecutor
     ) {
         this.statusCodeMsgList = protoConfig.getConfig().getText().getStatusCodeMsgList();
-        this.defaultMedOrderGroupSettings = protoConfig.getConfig()
-            .getMedication().getOrderGroupSettings();
         this.userQuery = userQuery;
         this.settingsStore = settingsStore;
         this.jfkTemplateReader = jfkTemplateReader;
@@ -235,14 +233,14 @@ public class SettingService {
 
     @Transactional(readOnly = true)
     public AppSettingsPB getAppSettingsForService(String deptId) {
-        MedOrderGroupSettingsPB medSettingsPb = loadMedOrderGroupSettings(deptId);
+        MedOrderGroupSettingsPB medSettingsPb = settingsStore.getMedOrderGroupSettingsPB(deptId);
         DeptMonitoringSettingsPB monitoringSettingsPb = getDeptMonitoringSettings(deptId);
         NursingRecordSettingsPB nursingRecordSettingsPb = getNursingRecordSettings(deptId);
         ScoreSettingsPB scoreSettingsPb = getDeptScoreSettings(deptId);
         AppGeneralSettingsPB generalSettingsPb = loadGeneralSettings(deptId);
 
         return AppSettingsPB.newBuilder()
-            .setEnableMedicationSpeed(medSettingsPb != null && medSettingsPb.getEnableMedicationSpeed())
+            .setEnableMedicationSpeed(medSettingsPb.getEnableMedicationSpeed())
             .setHeadCustomTimeGraceMinutes(
                 monitoringSettingsPb.getHeadCustomTimePointGraceMinutes())
             .setTailCustomTimeGraceMinutes(
@@ -284,11 +282,13 @@ public class SettingService {
 
         // 获取请求参数
         String deptId = req.getDeptId();
+        if (req.getChangedTypeValueList().contains(RETIRED_MEDICATION_SPEED_SETTING_TYPE)) {
+            return ReturnCodeUtils.genericResponse(
+                statusCodeMsgList, StatusCode.MED_ORDER_SPEED_SETTING_MOVED);
+        }
         Set<AppSettingTypeEnum> settingTypes = new HashSet<>(req.getChangedTypeList());
         AppSettingsPB appSettingsPb = req.getSettings();
         Set<Integer> functionIds = settingTypes.stream().map(type -> switch (type) {
-            case AST_ENABLE_MEDICATION_SPEED ->
-                SettingsStore.GET_MEDICAL_ORDER_SETTINGS;
             case AST_HEAD_CUSTOM_TIME_GRACE_MINUTES, AST_TAIL_CUSTOM_TIME_GRACE_MINUTES,
                 AST_KEEP_INPUT_PRECISION, AST_HOURLY_APPROX_SECONDS, AST_PARAM_APPROX_SECONDS,
                 AST_PARAM_CODE_TO_APPROX ->
@@ -319,20 +319,6 @@ public class SettingService {
         String deptId, Set<AppSettingTypeEnum> settingTypes, AppSettingsPB appSettingsPb,
         String accountId
     ) {
-        // 设置医嘱信息
-        if (settingTypes.contains(AppSettingTypeEnum.AST_ENABLE_MEDICATION_SPEED)) {
-            MedOrderGroupSettingsPB medSettingsPb = loadMedOrderGroupSettings(deptId);
-            if (medSettingsPb == null) {
-                log.error("MedOrderGroupSettings not found for deptId {}", deptId);
-                medSettingsPb = MedOrderGroupSettingsPB.newBuilder()
-                    .setEnableMedicationSpeed(appSettingsPb.getEnableMedicationSpeed()).build();
-            } else {
-                medSettingsPb = medSettingsPb.toBuilder()
-                    .setEnableMedicationSpeed(appSettingsPb.getEnableMedicationSpeed()).build();
-            }
-            settingsStore.saveMedOrderGroupSettingsPB(deptId, medSettingsPb, accountId);
-        }
-
         // 设置观察项信息
         if (settingTypes.contains(AppSettingTypeEnum.AST_HEAD_CUSTOM_TIME_GRACE_MINUTES)
             || settingTypes.contains(AppSettingTypeEnum.AST_TAIL_CUSTOM_TIME_GRACE_MINUTES)
@@ -473,11 +459,6 @@ public class SettingService {
                 .build());
     }
 
-    private MedOrderGroupSettingsPB loadMedOrderGroupSettings(String deptId) {
-        return loadSettingsOrDefault(() -> settingsStore.getMedOrderGroupSettingsPB(deptId),
-            defaultMedOrderGroupSettings);
-    }
-
     private <T> T loadSettingsOrDefault(Supplier<T> reader, T fallback) {
         try {
             T settings = reader.get();
@@ -540,11 +521,12 @@ public class SettingService {
             .build();
     }
 
+    private static final int RETIRED_MEDICATION_SPEED_SETTING_TYPE = 1;
+
     private final List<String> statusCodeMsgList;
 
     private final UserQuery userQuery;
     private final SettingsStore settingsStore;
-    private final MedOrderGroupSettingsPB defaultMedOrderGroupSettings;
     private final JfkTemplateReader jfkTemplateReader;
     private final LockExecutor lockExecutor;
 }

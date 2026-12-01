@@ -14,6 +14,8 @@ public interface MedicationOrderGroupRepository extends JpaRepository<Medication
 
     Optional<MedicationOrderGroup> findById(Long Id);
 
+    boolean existsByFreqCode(String freqCode);
+
     @Query("SELECT mog FROM MedicationOrderGroup mog " +
        "WHERE mog.patientId = :patientId " +
        "AND mog.groupId = :groupId " +

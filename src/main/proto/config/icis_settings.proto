@@ -30,10 +30,10 @@ message DeptArchiveSettings {
 
 // next id: 12
 enum AppSettingTypeEnum {
-    AST_UNUSED = 0;
+    reserved 1;
+    reserved "AST_ENABLE_MEDICATION_SPEED";
 
-    // 执行用药
-    AST_ENABLE_MEDICATION_SPEED = 1;  // 是否启用'药速'
+    AST_UNUSED = 0;
 
     // 观察项
     AST_HEAD_CUSTOM_TIME_GRACE_MINUTES = 2;  // 给定观察项时间范围，新增自定义时间，相对于时间范围起始时间的宽限分钟数

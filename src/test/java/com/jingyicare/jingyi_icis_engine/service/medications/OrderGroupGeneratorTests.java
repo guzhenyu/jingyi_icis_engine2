@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.time.LocalDateTime;
 import java.util.*;
 
+import jakarta.persistence.EntityManager;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
@@ -20,6 +22,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGro
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.testutils.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
@@ -31,6 +34,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
         @Autowired MedicationOrderGroupRepository medOrdGroupRepo,
         @Autowired MedicationFrequencyRepository freqRepo,
         @Autowired ConfigProtoService configProtoService,
+        @Autowired SettingsStore settingsStore,
         @Autowired MedicationConfig medCfg,
         @Autowired MedicationDictionary medDict
     ) {
@@ -41,6 +45,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
         this.medOrdRepo = medOrdRepo;
         this.medOrdGroupRepo = medOrdGroupRepo;
         this.configProtoService = configProtoService;
+        this.settingsStore = settingsStore;
         this.medCfg = medCfg;
         this.medDict = medDict;
         this.patientTestUtils = new PatientTestUtils();
@@ -418,16 +423,17 @@ public class OrderGroupGeneratorTests extends TestsBase {
     }
 
     @Test
-    public void testOrderGroupCanceledWithoutTimestamp() {
+    public void testOrderGroupCanceledByDepartmentStatusWithoutTimestamp() {
         // Patient: hisPatientId105, inIcu, 2024-9-10(admissionTime)
         PatientRecord patient = patientTestUtils.newPatientRecord(
             111L, ADMISSION_STATUS_ADMITTED, deptId);
         patient.setAdmissionTime(TimeUtils.getLocalTime(2024, 9, 10));
         patient = patientRecordRepo.save(patient);
 
+        String canceledStatus = "科室取消";
         MedicalOrder medOrd = medTestUtils.newMedicalOrder(
             "order_id_28", patient.getHisPatientId(), "group_id_10", "doctor_1",
-            deptId, "西药", "已取消", TimeUtils.getLocalTime(2024, 9, 11) /*order_time*/,
+            deptId, "西药", canceledStatus, TimeUtils.getLocalTime(2024, 9, 11) /*order_time*/,
             "med_code_3", "med_name_3", "spec_1", 1.0, "mg",
             0 /*长期医嘱*/, TimeUtils.getLocalTime(2024, 9, 11) /*plan_time*/, "freq_code_1",
             0 /* 首日分解次数 */, "route_code_1", "route_name_1",
@@ -436,7 +442,9 @@ public class OrderGroupGeneratorTests extends TestsBase {
         medOrd.setCancelTime(null);
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupGenerator.generate(patient, medOgSettings);
+        MedOrderGroupSettingsPB settings = medOgSettings.toBuilder()
+            .setStatusCanceledTxt(canceledStatus).build();
+        List<MedicationOrderGroup> orderGroups = orderGroupGenerator.generate(patient, settings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getCancelTime()).isNull();
         assertThat(orderGroups.get(0).getOrderValidity()).isEqualTo(2);  // medication_order_validity_type_canceled
@@ -751,6 +759,70 @@ public class OrderGroupGeneratorTests extends TestsBase {
         assertThat(medDosageGroup.getDisplayName()).isEqualTo("med_name_1(1mg) + med_name_3(1mg) + med_name_2_氯化钠(1mg)");
     }
 
+    @Test
+    @Transactional
+    public void updatesDisplayNameInPlaceButStillVersionsAnActualDoseChange() {
+        PatientRecord patient = patientTestUtils.newPatientRecord(
+            1103L, ADMISSION_STATUS_ADMITTED, deptId);
+        patient.setAdmissionTime(TimeUtils.getLocalTime(2024, 9, 10));
+        patient = patientRecordRepo.save(patient);
+
+        String groupId = "group_dose_display";
+        String medicationName = "剂量显示测试药品";
+        LocalDateTime orderTime = TimeUtils.getLocalTime(2024, 9, 11);
+        MEnums enums = configProtoService.getConfig().getMedication().getEnums();
+        MedicalOrder order = medOrdRepo.save(medTestUtils.newMedicalOrder(
+            "order_dose_display", patient.getHisPatientId(), groupId, "doctor_1",
+            deptId, "西药", "已审核", orderTime,
+            "med_dose_display", medicationName, "spec_1", 1.21, "mg",
+            enums.getOrderDurationTypeLongTerm().getId(), orderTime, "freq_code_1",
+            0, "route_dose_display", "剂量显示测试途径", "reviewer_1", orderTime, orderTime));
+        settingsStore.saveMedOrderGroupSettingsPB(
+            deptId, medOgSettings.toBuilder().setDoseDecimalPlaces(2).build(), "admin");
+        MedicationOrderGroup original = orderGroupGenerator.generate(
+            patient, settingsStore.getMedOrderGroupSettingsPB(deptId)).getFirst();
+        Long originalId = original.getId();
+        int valid = enums.getMedicationOrderValidityTypeValid().getId();
+        assertThat(original.getOrderValidity()).isEqualTo(valid);
+        MedicationDosageGroupPB originalDosage =
+            ProtoUtils.decodeDosageGroup(original.getMedicationDosageGroup());
+        assertThat(originalDosage.getDisplayName())
+            .isEqualTo(medicationName + "(" + StrUtils.formatDouble(1.21, 2) + "mg)");
+
+        settingsStore.saveMedOrderGroupSettingsPB(
+            deptId, medOgSettings.toBuilder().setDoseDecimalPlaces(1).build(), "admin");
+        MedicationOrderGroup renamed = orderGroupGenerator.generate(
+            patient, settingsStore.getMedOrderGroupSettingsPB(deptId)).getFirst();
+        assertThat(renamed.getId()).isEqualTo(originalId);
+        assertThat(renamed.getOrderValidity()).isEqualTo(valid);
+
+        entityManager.flush();
+        entityManager.clear();
+        assertThat(medOrdGroupRepo.findByPatientIdAndGroupId(patient.getId(), groupId))
+            .extracting(MedicationOrderGroup::getId).containsExactly(originalId);
+        MedicationDosageGroupPB stored = ProtoUtils.decodeDosageGroup(
+            medOrdGroupRepo.findById(originalId).orElseThrow().getMedicationDosageGroup());
+        assertThat(stored.getDisplayName())
+            .isEqualTo(medicationName + "(" + StrUtils.formatDouble(1.21, 1) + "mg)");
+        assertThat(stored.getMd(0).getDose()).isEqualTo(1.21);
+
+        order.setDose(1.24);
+        medOrdRepo.saveAndFlush(order);
+        MedicationOrderGroup updated = orderGroupGenerator.generate(
+            patient, settingsStore.getMedOrderGroupSettingsPB(deptId)).getFirst();
+        assertThat(updated.getId()).isNotEqualTo(originalId);
+        assertThat(updated.getOrderValidity()).isEqualTo(valid);
+        assertThat(updated.getMedicalOrderIds()).isEqualTo(original.getMedicalOrderIds());
+        MedicationDosageGroupPB updatedDosage =
+            ProtoUtils.decodeDosageGroup(updated.getMedicationDosageGroup());
+        assertThat(updatedDosage.getDisplayName()).isEqualTo(stored.getDisplayName());
+        assertThat(updatedDosage.getMd(0).getDose()).isEqualTo(1.24);
+        assertThat(medOrdGroupRepo.findByPatientIdAndGroupId(patient.getId(), groupId))
+            .extracting(MedicationOrderGroup::getId).containsExactly(updated.getId(), originalId);
+        assertThat(medOrdGroupRepo.findById(originalId).orElseThrow().getOrderValidity())
+            .isEqualTo(enums.getMedicationOrderValidityTypeOverwritten().getId());
+    }
+
     private void initMedOrderGroupSettings() {
         this.medOgSettings = medTestUtils.newMedOrderGroupSettings(
             new ArrayList<>(List.of("西药", "中药")) /*allowedOrderTypes*/,
@@ -774,7 +846,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
                     .build()
             )
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, "admin");
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, "admin");
     }
 
     @Test
@@ -830,8 +902,10 @@ public class OrderGroupGeneratorTests extends TestsBase {
     private MedicalOrderRepository medOrdRepo;
     private MedicationOrderGroupRepository medOrdGroupRepo;
     private ConfigProtoService configProtoService;
+    private final SettingsStore settingsStore;
     private MedicationConfig medCfg;
     private MedicationDictionary medDict;
     private PatientTestUtils patientTestUtils;
     private MedicationTestUtils medTestUtils;
+    @Autowired private EntityManager entityManager;
 }

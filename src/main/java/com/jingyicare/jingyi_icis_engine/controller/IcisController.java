@@ -553,11 +553,6 @@ public class IcisController {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.lookupMedication(lookupMedicationReqJson)));
     }
 
-    @PostMapping("/medication/lookupmedicationv2")
-    public ResponseEntity<String> lookupMedicationV2(@RequestBody String lookupMedicationReqJson) {
-        return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.lookupMedicationV2(lookupMedicationReqJson)));
-    }
-
     @PostMapping("/medication/addmedication")
     public ResponseEntity<String> addMedication(@RequestBody String addMedicationReqJson) {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.addMedication(addMedicationReqJson)));
@@ -571,6 +566,26 @@ public class IcisController {
     @PostMapping("/medication/deletemedication")
     public ResponseEntity<String> deleteMedication(@RequestBody String deleteMedicationReqJson) {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.deleteMedication(deleteMedicationReqJson)));
+    }
+
+    @PostMapping("/medication/lookupmedcatalog")
+    public ResponseEntity<String> lookupMedCatalog(@RequestBody String requestJson) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.lookupMedCatalog(requestJson)));
+    }
+
+    @PostMapping("/medication/addmedcatalog")
+    public ResponseEntity<String> addMedCatalog(@RequestBody String requestJson) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.addMedCatalog(requestJson)));
+    }
+
+    @PostMapping("/medication/updatemedcatalog")
+    public ResponseEntity<String> updateMedCatalog(@RequestBody String requestJson) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.updateMedCatalog(requestJson)));
+    }
+
+    @PostMapping("/medication/deletemedcatalog")
+    public ResponseEntity<String> deleteMedCatalog(@RequestBody String requestJson) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.deleteMedCatalog(requestJson)));
     }
 
     @PostMapping("/medication/lookuproute")
@@ -598,11 +613,6 @@ public class IcisController {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.lookupFreq(lookupFreqReqJson)));
     }
 
-    @PostMapping("/medication/lookupfreqv2")
-    public ResponseEntity<String> lookupFreqV2(@RequestBody String lookupFreqReqJson) {
-        return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.lookupFreqV2(lookupFreqReqJson)));
-    }
-
     @PostMapping("/medication/addfreq")
     public ResponseEntity<String> addFreq(@RequestBody String addFreqReqJson) {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.addFreq(addFreqReqJson)));
@@ -616,6 +626,116 @@ public class IcisController {
     @PostMapping("/medication/deletefreq")
     public ResponseEntity<String> deleteFreq(@RequestBody String deleteFreqReqJson) {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.deleteFreq(deleteFreqReqJson)));
+    }
+
+    @GetMapping("/medication/getadministrationroutegroups")
+    public ResponseEntity<String> getAdministrationRouteGroups() {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.getAdministrationRouteGroups()));
+    }
+
+    @GetMapping("/medication/getintaketypes")
+    public ResponseEntity<String> getIntakeTypes() {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.getIntakeTypes()));
+    }
+
+    @PostMapping("/medication/addadministrationroutegroup")
+    public ResponseEntity<String> addAdministrationRouteGroup(@RequestBody String requestJson) {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.addAdministrationRouteGroup(requestJson)));
+    }
+
+    @PostMapping("/medication/updateadministrationroutegroup")
+    public ResponseEntity<String> updateAdministrationRouteGroup(@RequestBody String requestJson) {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.updateAdministrationRouteGroup(requestJson)));
+    }
+
+    @PostMapping("/medication/deleteadministrationroutegroup")
+    public ResponseEntity<String> deleteAdministrationRouteGroup(@RequestBody String requestJson) {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.deleteAdministrationRouteGroup(requestJson)));
+    }
+
+    @PostMapping("/medication/addintaketype")
+    public ResponseEntity<String> addIntakeType(@RequestBody String requestJson) {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.addIntakeType(requestJson)));
+    }
+
+    @PostMapping("/medication/updateintaketype")
+    public ResponseEntity<String> updateIntakeType(@RequestBody String requestJson) {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.updateIntakeType(requestJson)));
+    }
+
+    @PostMapping("/medication/deleteintaketype")
+    public ResponseEntity<String> deleteIntakeType(@RequestBody String requestJson) {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.deleteIntakeType(requestJson)));
+    }
+
+    @GetMapping("/medication/getmedicationtypes")
+    public ResponseEntity<String> getMedicationTypes() {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.getMedicationTypes()));
+    }
+
+    @PostMapping("/medication/addmedicationtype")
+    public ResponseEntity<String> addMedicationType(@RequestBody String requestJson) {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.addMedicationType(requestJson)));
+    }
+
+    @PostMapping("/medication/updatemedicationtype")
+    public ResponseEntity<String> updateMedicationType(@RequestBody String requestJson) {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.updateMedicationType(requestJson)));
+    }
+
+    @PostMapping("/medication/deletemedicationtype")
+    public ResponseEntity<String> deleteMedicationType(@RequestBody String requestJson) {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.deleteMedicationType(requestJson)));
+    }
+
+    @GetMapping("/medication/getmedicationchannels")
+    public ResponseEntity<String> getMedicationChannels() {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.getMedicationChannels()));
+    }
+
+    @PostMapping("/medication/addmedicationchannel")
+    public ResponseEntity<String> addMedicationChannel(@RequestBody String requestJson) {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.addMedicationChannel(requestJson)));
+    }
+
+    @PostMapping("/medication/updatemedicationchannel")
+    public ResponseEntity<String> updateMedicationChannel(@RequestBody String requestJson) {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.updateMedicationChannel(requestJson)));
+    }
+
+    @PostMapping("/medication/deletemedicationchannel")
+    public ResponseEntity<String> deleteMedicationChannel(@RequestBody String requestJson) {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.deleteMedicationChannel(requestJson)));
+    }
+
+    @PostMapping(
+        value = "/medication/getmedordergroupsettings", produces = MediaType.APPLICATION_JSON_VALUE
+    )
+    public ResponseEntity<String> getMedOrderGroupSettings(@RequestBody String requestJson) {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.getMedOrderGroupSettings(requestJson)));
+    }
+
+    @PostMapping(
+        value = "/medication/updatemedordergroupsettings", produces = MediaType.APPLICATION_JSON_VALUE
+    )
+    public ResponseEntity<String> updateMedOrderGroupSettings(@RequestBody String requestJson) {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.updateMedOrderGroupSettings(requestJson)));
     }
 
     @PostMapping("/medication/getdosagegroupext")

@@ -48,11 +48,12 @@ import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecut
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionRecordStatRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationOrderGroupRepository;
-import com.jingyicare.jingyi_icis_engine.service.medications.MedicationConfig;
 import com.jingyicare.jingyi_icis_engine.service.medications.MedMonitoringService;
+import com.jingyicare.jingyi_icis_engine.service.medications.MedicationConfig;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
+import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayConfigReader;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
@@ -492,6 +493,7 @@ public class MedexeRecordsDataSourceHandlerTests {
         private final MedicationExecutionActionRepository actionRepo = mock(MedicationExecutionActionRepository.class);
         private final AdministrationRouteRepository routeRepo = mock(AdministrationRouteRepository.class);
         private final MedicationConfig medConfig = mock(MedicationConfig.class);
+        private final SettingsStore settingsStore = mock(SettingsStore.class);
         private final MedMonitoringService medMonitoringService = mock(MedMonitoringService.class);
         private LocalDateTime startUtc = START_UTC;
         private LocalDateTime endUtc = END_UTC;
@@ -515,7 +517,7 @@ public class MedexeRecordsDataSourceHandlerTests {
                     .setMetaId(input.getMetaId())
                     .addAllInputData(input.getInputDataList());
             });
-            when(medConfig.getMedOrderGroupSettings(any()))
+            when(settingsStore.getMedOrderGroupSettingsPB(any()))
                 .thenReturn(MedOrderGroupSettingsPB.getDefaultInstance());
             when(medConfig.getDosageGroupDisplayName(
                 any(MedOrderGroupSettingsPB.class), any(MedicationDosageGroupPB.class)))
@@ -534,6 +536,7 @@ public class MedexeRecordsDataSourceHandlerTests {
                 actionRepo,
                 routeRepo,
                 medConfig,
+                settingsStore,
                 medMonitoringService,
                 properties,
                 new DefaultResourceLoader()

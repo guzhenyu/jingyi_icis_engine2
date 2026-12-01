@@ -22,6 +22,7 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaRea
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.reports.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.PatientNursingReportInvalidationService;
+import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.tubes.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
@@ -43,6 +44,7 @@ public class MedReportUtils {
         @Autowired MedicationExecutionActionRepository actionRepo,
         @Autowired AdministrationRouteRepository routeRepo,
         @Autowired AdministrationRouteGroupRepository routeGroupRepo,
+        @Autowired SettingsStore settingsStore,
         @Autowired MedicationConfig medConfig
     ) {
         this.ZONE_ID = protoService.getConfig().getZoneId();
@@ -59,9 +61,7 @@ public class MedReportUtils {
         this.recRepo = recRepo;
         this.routeRepo = routeRepo;
         this.routeGroupRepo = routeGroupRepo;
-
-        // todo(guzhenyu): 通过默认医嘱设置，重置剂量组名称
-        this.medOrderGroupSettingsPb = protoService.getConfig().getMedication().getOrderGroupSettings();
+        this.settingsStore = settingsStore;
         this.medConfig = medConfig;
     }
 
@@ -126,6 +126,9 @@ public class MedReportUtils {
             routeGroupMap.put(group.getId(), group.getName());
         }
 
+        MedOrderGroupSettingsPB medOrderGroupSettings =
+            settingsStore.getMedOrderGroupSettingsPB(deptId);
+
         // 获取液体量使用数据
         List<MedExeRecordSummaryPB> summaries = new ArrayList<>();
         for (MedicationExecutionRecord rec : exeRecords) {
@@ -174,7 +177,7 @@ public class MedReportUtils {
             );
             // 医嘱名称
             String dosageGroupDisplayName = medConfig.getDosageGroupDisplayName(
-                medOrderGroupSettingsPb, dosageGroupPb
+                medOrderGroupSettings, dosageGroupPb
             );
             // 首个执行动作的速度/药速
             MedicationExecutionAction firstAction = actions.get(0);
@@ -353,6 +356,6 @@ public class MedReportUtils {
     private final AdministrationRouteRepository routeRepo;
     private final AdministrationRouteGroupRepository routeGroupRepo;
 
-    private final MedOrderGroupSettingsPB medOrderGroupSettingsPb;
+    private final SettingsStore settingsStore;
     private final MedicationConfig medConfig;
 }

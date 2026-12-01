@@ -30,7 +30,8 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.nursingorders.*;
 import com.jingyicare.jingyi_icis_engine.service.*;
-import com.jingyicare.jingyi_icis_engine.service.medications.*;
+import com.jingyicare.jingyi_icis_engine.service.medications.MedUtils;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.MedicationFrequencyReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
@@ -49,7 +50,7 @@ public class NursingOrderService {
         @Autowired SettingsStore settingsStore,
         @Autowired PatientService patientService,
         @Autowired PatientReader patientReader,
-        @Autowired MedicationConfig medConfig,
+        @Autowired MedicationFrequencyReader frequencyReader,
         @Autowired NursingOrderConfig orderConfig,
         @Autowired NursingOrderSyncService nursingOrderSyncService,
         @Autowired NursingOrderTemplateGroupRepository templateGroupRepo,
@@ -66,7 +67,7 @@ public class NursingOrderService {
         this.settingsStore = settingsStore;
         this.patientService = patientService;
         this.patientReader = patientReader;
-        this.medConfig = medConfig;
+        this.frequencyReader = frequencyReader;
         this.orderConfig = orderConfig;
         this.nursingOrderSyncService = nursingOrderSyncService;
         this.templateGroupRepo = templateGroupRepo;
@@ -1270,8 +1271,10 @@ public class NursingOrderService {
         Map<Long, List<NursingExecutionRecord>> recordMap = new HashMap<>();
         for (NursingOrder order : orders) {
             List<NursingExecutionRecord> records = new ArrayList<>();
+            MedicationFrequencySpec frequency =
+                frequencyReader.findActiveByCode(order.getMedicationFreqCode()).orElse(null);
             List<LocalDateTime> planTimes = getPlanTimes(
-                inIcu, shiftSettings, medConfig.getMedicationFrequencySpec(order.getMedicationFreqCode()),
+                inIcu, shiftSettings, frequency,
                 order.getId(), order.getDurationType() == 1, order.getOrderTime(), order.getStopTime(),
                 startUtc, endUtc
             );
@@ -1535,7 +1538,7 @@ public class NursingOrderService {
     private final SettingsStore settingsStore;
     private final PatientService patientService;
     private final PatientReader patientReader;
-    private final MedicationConfig medConfig;
+    private final MedicationFrequencyReader frequencyReader;
     private final NursingOrderConfig orderConfig;
     private final NursingOrderSyncService nursingOrderSyncService;
 

@@ -2,6 +2,7 @@ package com.jingyicare.jingyi_icis_engine.service.medications;
 
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -9,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.interceptor.TransactionAspectSupport;
 
+import com.google.protobuf.Message;
 import com.google.protobuf.util.JsonFormat;
 import lombok.*;
 import lombok.extern.slf4j.Slf4j;
@@ -26,9 +28,12 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisShift.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.nursingorders.*;
-import com.jingyicare.jingyi_icis_engine.repository.settings.*;
 import com.jingyicare.jingyi_icis_engine.repository.users.*;
 import com.jingyicare.jingyi_icis_engine.service.*;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.OrderMetaService;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientService;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
@@ -53,10 +58,12 @@ public class MedicationService {
         @Autowired MedReportUtils medReportUtils,
         @Autowired MedicationExecutionRecordRepository medExeRecordRepo,
         @Autowired MedicationRepository medRepo,
+        @Autowired LockExecutor lockExecutor,
+        @Autowired OrderMetaService orderMetaService,
+        @Autowired AdministrationReader administrationReader,
         @Autowired AdministrationRouteRepository routeRepo,
         @Autowired MedicationFrequencyRepository medFreqRepo,
         @Autowired MedicationExecutionRecordStatRepository exeRecordStatRepo,
-        @Autowired DeptSystemSettingsRepository deptSystemSettingsRepo,
         @Autowired AccountRepository accountRepo
     ) {
         this.protoService = protoService;
@@ -87,10 +94,12 @@ public class MedicationService {
 
         this.medExeRecordRepo = medExeRecordRepo;
         this.medRepo = medRepo;
+        this.lockExecutor = lockExecutor;
+        this.orderMetaService = orderMetaService;
+        this.administrationReader = administrationReader;
         this.routeRepo = routeRepo;
         this.medFreqRepo = medFreqRepo;
         this.exeRecordStatRepo = exeRecordStatRepo;
-        this.deptSystemSettingsRepo = deptSystemSettingsRepo;
         this.accountRepo = accountRepo;
     }
 
@@ -133,7 +142,8 @@ public class MedicationService {
         );
         final String deptId = patientRecord.getDeptId();
         final ShiftSettingsPB shiftSettings = settingsStore.getShiftSettingsPB(deptId);
-        final MedOrderGroupSettingsPB medOgSettings = medConfig.getMedOrderGroupSettings(deptId);
+        final MedOrderGroupSettingsPB medOgSettings =
+            settingsStore.getMedOrderGroupSettingsPB(deptId);
         final Boolean expandExeRecord = req.getExpandExeRecord();  // 是否分解医嘱
 
         // 获取HIS医嘱，补录医嘱
@@ -220,7 +230,8 @@ public class MedicationService {
             (patientRecord.getAdmissionStatus() == PatientEnums.ADMISSION_STATUS_ADMITTED);
         final String deptId = patientRecord.getDeptId();
         final ShiftSettingsPB shiftSettings = settingsStore.getShiftSettingsPB(deptId);
-        final MedOrderGroupSettingsPB medOgSettings = medConfig.getMedOrderGroupSettings(deptId);
+        final MedOrderGroupSettingsPB medOgSettings =
+            settingsStore.getMedOrderGroupSettingsPB(deptId);
 
         // 生成执行记录和过程
         final LocalDateTime queryStartUtc = TimeUtils.fromIso8601String(req.getQueryStartIso8601(), "UTC");
@@ -300,7 +311,8 @@ public class MedicationService {
         // 获取部门配置
         final String deptId = patientRecord.getDeptId();
         ShiftSettingsPB shiftSettings = settingsStore.getShiftSettingsPB(deptId);
-        final MedOrderGroupSettingsPB medOgSettings = medConfig.getMedOrderGroupSettings(deptId);
+        final MedOrderGroupSettingsPB medOgSettings =
+            settingsStore.getMedOrderGroupSettingsPB(deptId);
 
         // 检查病人是否在ICU
         if (patientRecord.getAdmissionStatus() == PatientEnums.ADMISSION_STATUS_DISCHARGED ||
@@ -1033,624 +1045,113 @@ public class MedicationService {
             .build();
     }
 
-    public LookupMedicationResp lookupMedication(String lookupMedicationReqJson) {
-        final LookupMedicationReq req;
-        try {
-            LookupMedicationReq.Builder builder = LookupMedicationReq.newBuilder();
-            JsonFormat.parser().merge(lookupMedicationReqJson, builder);
-            req = builder.build();
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: ", e, "\n", e.getStackTrace());
-            return LookupMedicationResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
+    public LookupFreqResp lookupFreq(String requestJson) {
+        return orderMetaService.lookupFreq(requestJson);
+    }
 
-        List<MedicationDosagePB> dosages = medDict.lookupMedication(req.getQuery());
+    @Transactional(readOnly = true)
+    public LookupMedicationResp lookupMedication(String requestJson) {
+        LookupMedicationReq request;
+        try {
+            request = ProtoUtils.parseJsonToProto(requestJson, LookupMedicationReq.newBuilder());
+        } catch (Exception e) {
+            log.error("Failed to parse lookup medication request", e);
+            return LookupMedicationResp.newBuilder()
+                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED)).build();
+        }
         return LookupMedicationResp.newBuilder()
             .setRt(protoService.getReturnCode(StatusCode.OK))
-            .addAllMedication(dosages)
+            .addAllMedication(medDict.lookupMedicationPB(request.getQuery()))
             .build();
     }
 
-    @Transactional
-    public LookupMedicationV2Resp lookupMedicationV2(String lookupMedicationReqJson) {
-        final LookupMedicationReq req;
-        try {
-            LookupMedicationReq.Builder builder = LookupMedicationReq.newBuilder();
-            JsonFormat.parser().merge(lookupMedicationReqJson, builder);
-            req = builder.build();
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: ", e, "\n", e.getStackTrace());
-            return LookupMedicationV2Resp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        return LookupMedicationV2Resp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
-            .addAllMedication(medDict.lookupMedicationPB(req.getQuery()))
-            .build();
-    }
-
-    @Transactional
-    public GenericResp addMedication(String addMedicationReqJson) {
-        final AddMedicationReq req;
-        try {
-            AddMedicationReq.Builder builder = AddMedicationReq.newBuilder();
-            JsonFormat.parser().merge(addMedicationReqJson, builder);
-            req = builder.build();
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: ", e, "\n", e.getStackTrace());
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        // 查找当前用户
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-
-        // 检查药物信息
-        MedicationPB medPb = req.getMedication();
-        if (StrUtils.isBlank(medPb.getCode()) && StrUtils.isBlank(medPb.getName())) {
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.MEDICATION_CODE_AND_NAME_ARE_BLANK))
-                .build();
-        }
-
-        // 检查是否已存在相同的药物
-        String medicationCode = StrUtils.isBlank(medPb.getCode()) ? medPb.getName() : medPb.getCode();
-        Medication med = medRepo.findByCode(medicationCode).orElse(null);
-        if (med != null) {
-            log.warn("Medication already exists: code={}, name={}", medPb.getCode(), medPb.getName());
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.MEDICATION_ALREADY_EXISTS))
-                .build();
-        }
-
-        // 创建新的药物
-        med = fromProto(medPb, account.autoAcctId());
-        med = medRepo.save(med);
-        log.info("New medication added: code={}, name={}", med.getCode(), med.getName());
-
-        return GenericResp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
-            .build();
-    }
-
-    private Medication fromProto(MedicationPB medPb, String accountId) {
-        if (medPb == null) return null;
-        String medicationCode = medPb.getCode();
-        String medicationName = medPb.getName();
-        if (StrUtils.isBlank(medicationCode)) medicationCode = medicationName;
-        if (StrUtils.isBlank(medicationName)) medicationName = medicationCode;
-
-        return Medication.builder()
-            .code(medicationCode)
-            .name(medicationName)
-            .spec(medPb.getSpec())
-            .dose(medPb.getDose())
-            .doseUnit(medPb.getDoseUnit())
-            .packageCount(medPb.getPackageCount())
-            .packageUnit(medPb.getPackageUnit())
-            .shouldCalculateRate(medPb.getShouldCalculateRate())
-            .type(medPb.getMedicationType())
-            .company(medPb.getCompany())
-            .price(medPb.getPrice())
-            .createdAt(TimeUtils.getNowUtc())
-            .createdBy(accountId)
-            .confirmed(false)
-            .build();
-    }
-
-    @Transactional
-    public GenericResp updateMedication(String updateMedicationReqJson) {
-        final UpdateMedicationReq req;
-        try {
-            UpdateMedicationReq.Builder builder = UpdateMedicationReq.newBuilder();
-            JsonFormat.parser().merge(updateMedicationReqJson, builder);
-            req = builder.build();
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: ", e, "\n", e.getStackTrace());
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        // 查找当前用户
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-
-        // 检查药物信息
-        MedicationPB medPb = req.getMedication();
-        if (StrUtils.isBlank(medPb.getCode()) && StrUtils.isBlank(medPb.getName())) {
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.MEDICATION_CODE_AND_NAME_ARE_BLANK))
-                .build();
-        }
-
-        // 查找药物
-        Medication origMedication = medRepo.findByCode(req.getOrigCode()).orElse(null);
-        if (origMedication == null) {
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.MEDICATION_NOT_FOUND))
-                .build();
-        }
-
-        // 如果原药物代码和更新的药物代码相同，直接更新
-        if (req.getOrigCode().equals(medPb.getCode())) {
-            medRepo.save(fromProto(medPb, account.autoAcctId()));
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.OK))
-                .build();
-        }
-
-        // 检查是否已存在相同的药物
-        Medication dupMed = medRepo.findByCode(medPb.getCode()).orElse(null);
-        if (dupMed != null) {
-            log.warn("Medication already exists: code={}, name={}", medPb.getCode(), medPb.getName());
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.MEDICATION_ALREADY_EXISTS))
-                .build();
-        }
-
-        // 更新药物信息(删除原来药物，新增新药物)
-        medRepo.delete(origMedication);
-        medRepo.save(fromProto(medPb, account.autoAcctId()));
-        log.info("Medication updated: code={}, name={}", medPb.getCode(), medPb.getName());
-
-        return GenericResp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
-            .build();
-    }
-
-    @Transactional
-    public GenericResp deleteMedication(String deleteMedicationReqJson) {
-        final DeleteMedicationReq req;
-        try {
-            DeleteMedicationReq.Builder builder = DeleteMedicationReq.newBuilder();
-            JsonFormat.parser().merge(deleteMedicationReqJson, builder);
-            req = builder.build();
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: ", e, "\n", e.getStackTrace());
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-
-        // 查找药物
-        Medication medication = medRepo.findByCode(req.getCode()).orElse(null);
-        if (medication == null) {
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.OK))
-                .build();
-        }
-
-        medRepo.delete(medication);
-        log.info("Medication deleted: code={}, name={}", medication.getCode(), medication.getName());
-
-        return GenericResp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
-            .build();
-    }
-
-    @Transactional
-    public LookupRouteResp lookupRoute(String lookupRouteReqJson) {
-        final LookupRouteReq req;
-        try {
-            LookupRouteReq.Builder builder = LookupRouteReq.newBuilder();
-            JsonFormat.parser().merge(lookupRouteReqJson, builder);
-            req = builder.build();
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: ", e, "\n", e.getStackTrace());
-            return LookupRouteResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        List<AdministrationRoutePB> routes = medDict.lookupAdministrationRoute(
-            req.getDeptId(), req.getQuery()
-        );
-        routes.sort(Comparator
-            .comparingInt((AdministrationRoutePB route) -> {
-                int intakeTypeId = route.getIntakeTypeId();
-                return intakeTypeId == 0 ? Integer.MAX_VALUE : intakeTypeId;
-            })
-            .thenComparing(AdministrationRoutePB::getCode));
-        return LookupRouteResp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
-            .addAllRoute(routes)
-            .build();
-    }
-
-    @Transactional
-    public AddRouteResp addRoute(String addRouteReqJson) {
-        final AddRouteReq req;
-        try {
-            AddRouteReq.Builder builder = AddRouteReq.newBuilder();
-            JsonFormat.parser().merge(addRouteReqJson, builder);
-            req = builder.build();
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: ", e, "\n", e.getStackTrace());
-            return AddRouteResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return AddRouteResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-
-        // 检查用药途径信息
-        AdministrationRoutePB routePb = req.getRoute();
-        if (StrUtils.isBlank(routePb.getCode()) || StrUtils.isBlank(routePb.getName())) {
-            return AddRouteResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ROUTE_CODE_OR_NAME_ARE_BLANK))
-                .build();
-        }
-        String deptId = req.getDeptId();
-
-        // 检查是否已存在相同的用药途径
-        AdministrationRoute route = routeRepo.findByDeptIdAndCode(deptId, routePb.getCode()).orElse(null);
-        if (route != null) {
-            log.warn("AdministrationRoute already exists: code={}, name={}", routePb.getCode(), routePb.getName());
-            return AddRouteResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ROUTE_ALREADY_EXISTS))
-                .build();
-        }
-
-        // 创建新的用药途径
-        route = AdministrationRoute.builder()
-            .deptId(deptId)
-            .code(routePb.getCode())
-            .name(routePb.getName())
-            .isContinuous(routePb.getIsContinuous() > 0)
-            .groupId(routePb.getGroupId())
-            .intakeTypeId(routePb.getIntakeTypeId())
-            .isValid(true)
-            .build();
-        route = routeRepo.save(route);
-        log.info("New administration route added: code={}, name={}, by {}",
-            route.getCode(), route.getName(), account.autoAcctId());
-
-        return AddRouteResp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
-            .setId(0)
-            .build();
-    }
-
-    @Transactional
-    public GenericResp updateRoute(String updateRouteReqJson) {
-        final UpdateRouteReq req;
-        try {
-            UpdateRouteReq.Builder builder = UpdateRouteReq.newBuilder();
-            JsonFormat.parser().merge(updateRouteReqJson, builder);
-            req = builder.build();
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: ", e, "\n", e.getStackTrace());
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-
-        // 检查用药途径信息
-        AdministrationRoutePB routePb = req.getRoute();
-        if (StrUtils.isBlank(routePb.getCode()) || StrUtils.isBlank(routePb.getName())) {
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ROUTE_CODE_OR_NAME_ARE_BLANK))
-                .build();
-        }
-        Integer routeId = req.getId();
-
-        // 查找用药途径
-        AdministrationRoute route = routeRepo.findById(routeId).orElse(null);
-        if (route == null) {
-            log.error("AdministrationRoute not found: id={}", routeId);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ROUTE_NOT_FOUND))
-                .build();
-        } else if (!route.getCode().equals(routePb.getCode())) {
-            // 如果用药途径代码发生变化，检查是否已存在相同的用药途径
-            AdministrationRoute dupRoute = routeRepo.findByDeptIdAndCode(route.getDeptId(), routePb.getCode()).orElse(null);
-            if (dupRoute != null) {
-                log.warn("AdministrationRoute already exists: code={}, name={}", routePb.getCode(), routePb.getName());
-                return GenericResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.ROUTE_ALREADY_EXISTS))
-                    .build();
-            }
-        }
-
-        // 更新用药途径信息
-        route.setCode(routePb.getCode());
-        route.setName(routePb.getName());
-        route.setIsContinuous(routePb.getIsContinuous() > 0);
-        route.setGroupId(routePb.getGroupId());
-        route.setIntakeTypeId(routePb.getIntakeTypeId());
-        route.setIsValid(true);
-        routeRepo.save(route);
-        log.info("AdministrationRoute updated: id={}, code={}, name={}, by {}",
-            route.getId(), route.getCode(), route.getName(), account.autoAcctId());
-
-        return GenericResp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
-            .build();
-    }
-
-    @Transactional
-    public GenericResp deleteRoute(String deleteRouteReqJson) {
-        final DeleteRouteReq req;
-        try {
-            DeleteRouteReq.Builder builder = DeleteRouteReq.newBuilder();
-            JsonFormat.parser().merge(deleteRouteReqJson, builder);
-            req = builder.build();
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: ", e, "\n", e.getStackTrace());
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-
-        // 查找用药途径
-        Integer routeId = req.getId();
-        AdministrationRoute route = routeRepo.findById(routeId).orElse(null);
-        if (route == null) {
-            log.error("AdministrationRoute not found: id={}", routeId);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.OK))
-                .build();
-        }
-        routeRepo.delete(route);
-
-        return GenericResp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
-            .build();
-    }
-
-    @Transactional
-    public LookupFreqResp lookupFreq(String lookupFreqReqJson) {
-        LookupFreqReq req;
-        try {
-            req = ProtoUtils.parseJsonToProto(lookupFreqReqJson, LookupFreqReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to convert JSON to proto: {}", e.getMessage(), e);
-            return LookupFreqResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-        final Boolean onlyNursingOrderFreq = (req.getOnlyNursingOrderFreq() > 0);
-        List<StringIdEntityPB> freqList = new ArrayList<>();
-        for (MedicationFrequency freq : medFreqRepo.findByIsDeletedFalse()) {
-            if (!onlyNursingOrderFreq || freq.getSupportNursingOrder()) {
-                freqList.add(StringIdEntityPB.newBuilder()
-                    .setId(freq.getCode())
-                    .setName(freq.getName())
-                    .build());
-            }
-        }
-
-        return LookupFreqResp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
-            .addAllFreq(freqList)
-            .build();
-    }
-
-    @Transactional
-    public LookupFreqV2Resp lookupFreqV2(String lookupFreqReqJson) {
-        LookupFreqReq req;
-        try {
-            req = ProtoUtils.parseJsonToProto(lookupFreqReqJson, LookupFreqReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to convert JSON to proto: {}", e.getMessage(), e);
-            return LookupFreqV2Resp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-        final Boolean onlyNursingOrderFreq = (req.getOnlyNursingOrderFreq() > 0);
-        List<MedicationFrequencySpec> freqList = new ArrayList<>();
-        for (MedicationFrequency freq : medFreqRepo.findByIsDeletedFalse()) {
-            if (!onlyNursingOrderFreq || freq.getSupportNursingOrder()) {
-                MedicationFrequencySpec specPb = ProtoUtils.decodeFreqSpec(freq.getFreqSpec());
-                if (specPb == null) {
-                    log.error("Failed to decode frequency spec for freq: {}", freq.getCode());
-                    continue;
+    public GenericResp addMedication(String requestJson) {
+        return writeMedication(requestJson, AddMedicationReq.newBuilder(),
+            (AddMedicationReq request, String actor) -> {
+                Medication medication = toMedication(request.getMedication(), actor);
+                if (medication == null) return StatusCode.MEDICATION_CODE_AND_NAME_ARE_BLANK;
+                if (medRepo.existsById(medication.getCode())) {
+                    return StatusCode.MEDICATION_ALREADY_EXISTS;
                 }
-                specPb = specPb.toBuilder().setId(freq.getId()).build();
-                freqList.add(specPb);
-            }
-        }
-        freqList.sort(Comparator.comparing(MedicationFrequencySpec::getCode));
-
-        return LookupFreqV2Resp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
-            .addAllFreq(freqList)
-            .build();
+                medRepo.save(medication);
+                log.info("New medication added: code={}, name={}", medication.getCode(),
+                    medication.getName());
+                return StatusCode.OK;
+            });
     }
 
-    @Transactional
-    public AddFreqResp addFreq(String addFreqReqJson) {
-        final AddFreqReq req;
-        try {
-            AddFreqReq.Builder builder = AddFreqReq.newBuilder();
-            JsonFormat.parser().merge(addFreqReqJson, builder);
-            req = builder.build();
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: ", e, "\n", e.getStackTrace());
-            return AddFreqResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return AddFreqResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-
-        MedicationFrequencySpec freqPb = req.getFreq();
-        // 检查频率信息
-        MedicationFrequency freq = medFreqRepo.findByCodeAndIsDeletedFalse(freqPb.getCode()).orElse(null);
-        if (freq != null) {
-            log.warn("MedicationFrequency already exists: code={}, name={}", freq.getCode(), freq.getName());
-            return AddFreqResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.FREQUENCY_ALREADY_EXISTS))
-                .build();
-        }
-
-        // 创建新的频率
-        freq = MedicationFrequency.builder()
-            .code(freqPb.getCode())
-            .name(freqPb.getName())
-            .freqSpec(ProtoUtils.encodeFreqSpec(freqPb))
-            .supportNursingOrder(freqPb.getSupportNursingOrder() > 0)
-            .isDeleted(false)
-            .build();
-        freq = medFreqRepo.save(freq);
-        log.info("New medication frequency added: code={}, name={}, by {}",
-            freq.getCode(), freq.getName(), account.autoAcctId());
-
-        return AddFreqResp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
-            .setId(freq.getId())
-            .build();
+    public GenericResp updateMedication(String requestJson) {
+        return writeMedication(requestJson, UpdateMedicationReq.newBuilder(),
+            (UpdateMedicationReq request, String actor) -> {
+                Medication updated = toMedication(request.getMedication(), actor);
+                if (updated == null) return StatusCode.MEDICATION_CODE_AND_NAME_ARE_BLANK;
+                Medication original = medRepo.findById(request.getOrigCode()).orElse(null);
+                if (original == null) return StatusCode.MEDICATION_NOT_FOUND;
+                if (!original.getCode().equals(updated.getCode())) {
+                    if (medRepo.existsById(updated.getCode())) {
+                        return StatusCode.MEDICATION_ALREADY_EXISTS;
+                    }
+                    medRepo.delete(original);
+                }
+                medRepo.save(updated);
+                log.info("Medication updated: code={}, name={}",
+                    updated.getCode(), updated.getName());
+                return StatusCode.OK;
+            });
     }
 
-    @Transactional
-    public GenericResp updateFreq(String updateFreqReqJson) {
-        final UpdateFreqReq req;
-        try {
-            UpdateFreqReq.Builder builder = UpdateFreqReq.newBuilder();
-            JsonFormat.parser().merge(updateFreqReqJson, builder);
-            req = builder.build();
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: ", e, "\n", e.getStackTrace());
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-
-        MedicationFrequencySpec freqPb = req.getFreq();
-        // 检查频率信息
-        MedicationFrequency freq = medFreqRepo.findByIdAndIsDeletedFalse(freqPb.getId()).orElse(null);
-        if (freq == null) {
-            log.error("MedicationFrequency not found: id={}", freqPb.getId());
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.FREQUENCY_NOT_FOUND))
-                .build();
-        } else if (!freq.getCode().equals(freqPb.getCode())) {
-            // 如果频率代码发生变化，检查是否已存在相同的频率
-            MedicationFrequency dupFreq = medFreqRepo.findByCodeAndIsDeletedFalse(freqPb.getCode()).orElse(null);
-            if (dupFreq != null && dupFreq.getId() != freq.getId()) {
-                log.warn("MedicationFrequency already exists: code={}, name={}", freqPb.getCode(), freqPb.getName());
-                return GenericResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.FREQUENCY_ALREADY_EXISTS))
-                    .build();
-            }
-        }
-
-        // 更新频率信息
-        freq.setCode(freqPb.getCode());
-        freq.setName(freqPb.getName());
-        freq.setFreqSpec(ProtoUtils.encodeFreqSpec(freqPb));
-        freq.setSupportNursingOrder(freqPb.getSupportNursingOrder() > 0);
-        medFreqRepo.save(freq);
-        log.info("MedicationFrequency updated: id={}, code={}, name={}, by {}",
-            freq.getId(), freq.getCode(), freq.getName(), account.autoAcctId());
-
-        return GenericResp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
-            .build();
+    public GenericResp deleteMedication(String requestJson) {
+        return writeMedication(requestJson, DeleteMedicationReq.newBuilder(),
+            (DeleteMedicationReq request, String actor) -> {
+                Medication medication = medRepo.findById(request.getCode()).orElse(null);
+                if (medication != null) {
+                    medRepo.delete(medication);
+                    log.info("Medication deleted: code={}, name={}, by {}", medication.getCode(),
+                        medication.getName(), actor);
+                }
+                return StatusCode.OK;
+            });
     }
 
-    @Transactional
-    public GenericResp deleteFreq(String deleteFreqReqJson) {
-        final DeleteFreqReq req;
+    private <T extends Message> GenericResp writeMedication(
+        String requestJson, Message.Builder builder, BiFunction<T, String, StatusCode> writeAction
+    ) {
+        T request;
         try {
-            DeleteFreqReq.Builder builder = DeleteFreqReq.newBuilder();
-            JsonFormat.parser().merge(deleteFreqReqJson, builder);
-            req = builder.build();
+            request = ProtoUtils.parseJsonToProto(requestJson, builder);
         } catch (Exception e) {
-            log.error("Failed to convert string to proto: ", e, "\n", e.getStackTrace());
+            log.error("Failed to parse medication write request", e);
             return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
+                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED)).build();
         }
-
-        final CurrentAccount account = userQuery.getCurrentAccount();
+        CurrentAccount account = userQuery.getCurrentAccount();
         if (account == null) {
-            log.error("accountId is empty.");
             return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
+                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND)).build();
         }
+        StatusCode result = lockExecutor.execute(List.of(LockKeys.medications()),
+            () -> writeAction.apply(request, account.autoAcctId()));
+        return GenericResp.newBuilder().setRt(protoService.getReturnCode(result)).build();
+    }
 
-        // 检查频率信息
-        MedicationFrequency freq = medFreqRepo.findByIdAndIsDeletedFalse(req.getId()).orElse(null);
-        if (freq == null) {
-            log.error("MedicationFrequency not found: id={}", req.getId());
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.FREQUENCY_NOT_FOUND))
-                .build();
-        }
-
-        // 删除频率
-        freq.setIsDeleted(true);
-        freq.setDeletedBy(account.autoAcctId());
-        freq.setDeletedAt(TimeUtils.getNowUtc());
-        medFreqRepo.save(freq);
-        log.info("MedicationFrequency deleted: id={}, code={}, name={}, by {}",
-            freq.getId(), freq.getCode(), freq.getName(), account.autoAcctId());
-
-        return GenericResp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
+    private Medication toMedication(MedicationPB input, String actor) {
+        String code = StrUtils.getStringOrDefault(input.getCode(), input.getName());
+        if (StrUtils.isBlank(code)) return null;
+        return Medication.builder()
+            .code(code)
+            .name(StrUtils.getStringOrDefault(input.getName(), code))
+            .spec(input.getSpec())
+            .dose(input.getDose())
+            .doseUnit(input.getDoseUnit())
+            .packageCount(input.getPackageCount())
+            .packageUnit(input.getPackageUnit())
+            .shouldCalculateRate(input.getShouldCalculateRate())
+            .type(input.getMedicationType())
+            .company(input.getCompany())
+            .price(input.getPrice())
+            .createdAt(TimeUtils.getNowUtc())
+            .createdBy(actor)
+            .confirmed(false)
             .build();
     }
 
@@ -1805,7 +1306,7 @@ public class MedicationService {
         Map<Long, List<MedicationExecutionAction>> exeActionMap
     ) {
         OrderGroupPB.Builder orderGroupBuilder = OrderGroupPB.newBuilder();
-        orderGroupBuilder.setRouteGroupId(medDict.getAdministrationRouteGroupId(
+        orderGroupBuilder.setRouteGroupId(administrationReader.resolveRouteGroupId(
             orderGroup.getDeptId(), orderGroup.getAdministrationRouteCode()));
         final MedicationOrderGroupPB medOrderGroupPb = convert(orderGroup);
         orderGroupBuilder.setMedOrderGroup(medOrderGroupPb);
@@ -2125,10 +1626,12 @@ public class MedicationService {
     private MedReportUtils medReportUtils;
 
     private MedicationExecutionRecordRepository medExeRecordRepo;
-    private MedicationRepository medRepo;
+    private final MedicationRepository medRepo;
+    private final LockExecutor lockExecutor;
+    private final OrderMetaService orderMetaService;
+    private final AdministrationReader administrationReader;
     private AdministrationRouteRepository routeRepo;
     private MedicationFrequencyRepository medFreqRepo;
     private MedicationExecutionRecordStatRepository exeRecordStatRepo;
-    private DeptSystemSettingsRepository deptSystemSettingsRepo;
     private AccountRepository accountRepo;
 }

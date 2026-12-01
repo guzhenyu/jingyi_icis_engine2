@@ -25,6 +25,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisShift.*;
 import com.jingyicare.jingyi_icis_engine.entity.medications.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.*;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.MedicationFrequencyReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.settings.ShiftDayResolver;
 import com.jingyicare.jingyi_icis_engine.service.*;
@@ -38,6 +39,7 @@ public class OrderExecutor {
         @Autowired ConfigProtoService protoService,
         @Autowired SettingsStore settingsStore,
         @Autowired MedicationConfig medCfg,
+        @Autowired MedicationFrequencyReader frequencyReader,
         @Autowired MedMonitoringService medMonitoringService,
         @Autowired MedicationOrderGroupRepository medOrdGroupRepo,
         @Autowired MedicationExecutionRecordRepository medExeRecordRepo,
@@ -62,6 +64,7 @@ public class OrderExecutor {
         this.ADMINISTRATION_ROUTE_GROUP_INFUSION_PUMP = medicationPb.getEnums().getAdministrationRouteGroupInfusionPump().getId();
         this.settingsStore = settingsStore;
         this.medCfg = medCfg;
+        this.frequencyReader = frequencyReader;
         this.medMonitoringService = medMonitoringService;
         this.medOrdGroupRepo = medOrdGroupRepo;
         this.medExeRecordRepo = medExeRecordRepo;
@@ -143,7 +146,7 @@ public class OrderExecutor {
 
         // 生成执行记录
         final MedicationFrequencySpec freqSpec = medOrdGroup.getFreqCode() == FREQ_CODE_ONCE ?
-            null : medCfg.getMedicationFrequencySpec(medOrdGroup.getFreqCode());
+            null : frequencyReader.findActiveByCode(medOrdGroup.getFreqCode()).orElse(null);
         final LocalDateTime cancelShiftTime = ShiftDayResolver.getShiftDayStartLocal(
             shiftSettings, medOrdGroup.getCancelTime(), ZONE_ID);
         final LocalDateTime orderUtcTime = medOrdGroup.getOrderTime();
@@ -689,6 +692,7 @@ public class OrderExecutor {
 
     private final SettingsStore settingsStore;
     private MedicationConfig medCfg;
+    private final MedicationFrequencyReader frequencyReader;
     private MedMonitoringService medMonitoringService;
     private MedicationOrderGroupRepository medOrdGroupRepo;
     private MedicationExecutionRecordRepository medExeRecordRepo;

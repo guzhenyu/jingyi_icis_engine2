@@ -133,6 +133,19 @@ public final class LockKeys {
         return "patient_monitoring_groups:" + pid;
     }
 
+    public static String medications() {
+        return "medications";
+    }
+
+    public static String medicationFrequencies() {
+        return "medication_frequencies";
+    }
+
+    // 给药途径及其两个引用字典共用一个锁。
+    public static String administrationMetadata() {
+        return "administration_metadata";
+    }
+
     public static String bgaParam(String deptId) {
         StrUtils.requireNonBlank(deptId, "deptId");
         return "bga_params:" + deptId;

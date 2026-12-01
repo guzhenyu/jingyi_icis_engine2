@@ -19,6 +19,7 @@ import com.jingyicare.jingyi_icis_engine.service.lis.LisConfig;
 import com.jingyicare.jingyi_icis_engine.service.medications.MedicationConfig;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonitoringConfig;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.OrderMetaInitializer;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientConfig;
 import com.jingyicare.jingyi_icis_engine.service.users.DepartmentCommand;
 import com.jingyicare.jingyi_icis_engine.service.users.UserConfig;
@@ -35,6 +36,7 @@ public class SystemInitializer {
         @Autowired UserQuery userQuery,
         @Autowired DepartmentCommand departmentCommand,
         @Autowired PatientConfig patientConfig,
+        @Autowired OrderMetaInitializer orderMetaInitializer,
         @Autowired MedicationConfig medicationConfig,
         @Autowired MonitoringConfig monitoringConfig,
         @Autowired MonMetaService monMetaService,
@@ -48,6 +50,7 @@ public class SystemInitializer {
         this.userQuery = userQuery;
         this.departmentCommand = departmentCommand;
         this.patientConfig = patientConfig;
+        this.orderMetaInitializer = orderMetaInitializer;
         this.medicationConfig = medicationConfig;
         this.monitoringConfig = monitoringConfig;
         this.monMetaService = monMetaService;
@@ -63,6 +66,7 @@ public class SystemInitializer {
 
         monMetaService.initMonitoringParams();
         userConfig.initialize();
+        orderMetaInitializer.initialize();
         medicationConfig.initialize();
         doctorConfig.initialize();
         lisConfig.initialize();
@@ -117,6 +121,7 @@ public class SystemInitializer {
     private UserQuery userQuery;
     private DepartmentCommand departmentCommand;
     private PatientConfig patientConfig;
+    private final OrderMetaInitializer orderMetaInitializer;
     private MedicationConfig medicationConfig;
     private MonitoringConfig monitoringConfig;
     private final MonMetaService monMetaService;

@@ -24,6 +24,7 @@ import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 
 import com.jingyicare.jingyi_icis_engine.testutils.MedicationTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
@@ -40,6 +41,7 @@ public class OrderExecutorTests extends TestsBase {
         @Autowired MedicationFrequencyRepository freqRepo,
         @Autowired PatientRecordRepository patientRepo,
         @Autowired ConfigProtoService protoService,
+        @Autowired SettingsStore settingsStore,
         @Autowired MedicationConfig medCfg
     ) {
         this.deptId = "10004";
@@ -76,6 +78,7 @@ public class OrderExecutorTests extends TestsBase {
         this.exeActionRepo = exeActionRepo;
         this.patientRepo = patientRepo;
 
+        this.settingsStore = settingsStore;
         this.medCfg = medCfg;
         this.medTestUtils = new MedicationTestUtils(protoService.getConfig().getMedication(), freqRepo);
 
@@ -92,7 +95,7 @@ public class OrderExecutorTests extends TestsBase {
             STATUS_CANCELED_TXT /* status_canceled_txt */,
             new ArrayList<>() /*deprioritizedMedNames*/
         );
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, "accountId");
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, "accountId");
         medTestUtils.initFreqRepo();
         medCfg.refresh();
 
@@ -394,7 +397,7 @@ public class OrderExecutorTests extends TestsBase {
             .setOmitFirstDayOrderExecution(false)  // 检查一次性医嘱是否按下嘱时间执行
             .setCheckOrderTimeForLongTermExecution(false)  // 一次性医嘱停止策略
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         // 创建一个长期医嘱
         String hisPatientId = "hisPatientId205";
@@ -440,7 +443,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).hasSize(1);
         assertThat(exeRecords.get(0).getIsDeleted()).isTrue();
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -452,7 +455,7 @@ public class OrderExecutorTests extends TestsBase {
             .setOmitFirstDayOrderExecution(false)  // 检查一次性医嘱是否按下嘱时间执行
             .setCheckOrderTimeForLongTermExecution(false)  // 一次性医嘱停止策略
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         // 创建一个长期医嘱
         String hisPatientId = "hisPatientId206";
@@ -497,7 +500,7 @@ public class OrderExecutorTests extends TestsBase {
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
         assertThat(exeRecords).hasSize(0);
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -508,7 +511,7 @@ public class OrderExecutorTests extends TestsBase {
             .setOmitFirstDayOrderExecution(false)  // 检查一次性医嘱是否按下嘱时间执行
             .setCheckOrderTimeForLongTermExecution(false)  // 一次性医嘱停止策略
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         // 创建一个长期医嘱
         String hisPatientId = "hisPatientId207";
@@ -575,7 +578,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).hasSize(1);
         assertThat(exeRecords.get(0).getIsDeleted()).isTrue();
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -586,7 +589,7 @@ public class OrderExecutorTests extends TestsBase {
             .setOmitFirstDayOrderExecution(false)  // 检查一次性医嘱是否按下嘱时间执行
             .setCheckOrderTimeForLongTermExecution(false)  // 一次性医嘱停止策略
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         // 创建一个长期医嘱
         String hisPatientId = "hisPatientId208";
@@ -629,7 +632,7 @@ public class OrderExecutorTests extends TestsBase {
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
         assertThat(exeRecords).isEmpty();
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -640,7 +643,7 @@ public class OrderExecutorTests extends TestsBase {
             .setOmitFirstDayOrderExecution(false)  // 检查一次性医嘱是否按下嘱时间执行
             .setCheckOrderTimeForLongTermExecution(false)  // 一次性医嘱停止策略
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         // 创建一个长期医嘱
         String hisPatientId = "hisPatientId209";
@@ -687,7 +690,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords.get(0).getHisOrderGroupId()).isEqualTo(ordGroup.getGroupId());
         assertThat(exeRecords.get(0).getIsDeleted()).isFalse();
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -698,7 +701,7 @@ public class OrderExecutorTests extends TestsBase {
             .setOmitFirstDayOrderExecution(false)  // 检查一次性医嘱是否按下嘱时间执行
             .setCheckOrderTimeForLongTermExecution(false)  // 一次性医嘱停止策略
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId210";
         Long patientId = 210L;
@@ -765,7 +768,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords.get(0).getIsDeleted()).isTrue();
         assertThat(exeRecords.get(0).getDeleteReason()).isEqualTo(DELETE_REASON_STOPPED);
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -775,7 +778,7 @@ public class OrderExecutorTests extends TestsBase {
         MedOrderGroupSettingsPB localMedOgSettings = medOgSettings.toBuilder()
             .setOneTimeExecutionStopStrategy(ONE_TIME_EXECUTION_STOP_STRATEGY_DELETE_ALL)  // 一次性医嘱停止策略
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId211";
         Long patientId = 211L;
@@ -821,7 +824,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).hasSize(1);
         assertThat(exeRecords.get(0).getIsDeleted()).isTrue();
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -831,7 +834,7 @@ public class OrderExecutorTests extends TestsBase {
         MedOrderGroupSettingsPB localMedOgSettings = medOgSettings.toBuilder()
             .setOneTimeExecutionStopStrategy(ONE_TIME_EXECUTION_STOP_STRATEGY_DELETE_AFTER)  // 一次性医嘱停止策略
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId212";
         Long patientId = 212L;
@@ -883,7 +886,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords.get(2).getDeleteReason()).isEqualTo(DELETE_REASON_STOPPED);
         assertThat(exeRecords.get(2).getPlanTime().getHour()).isEqualTo(14);  // Shanghai 22:00 (after 17:08) -> UTC 8:00
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -893,7 +896,7 @@ public class OrderExecutorTests extends TestsBase {
         MedOrderGroupSettingsPB localMedOgSettings = medOgSettings.toBuilder()
             .setOneTimeExecutionStopStrategy(ONE_TIME_EXECUTION_STOP_STRATEGY_IGNORE)  // 一次性医嘱停止策略
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId213";
         Long patientId = 213L;
@@ -939,7 +942,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).hasSize(1);
         assertThat(exeRecords.get(0).getIsDeleted()).isFalse();
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -1026,7 +1029,7 @@ public class OrderExecutorTests extends TestsBase {
         MedOrderGroupSettingsPB localMedOgSettings = medOgSettings.toBuilder()
             .setOneTimeExecutionStopStrategy(ONE_TIME_EXECUTION_STOP_STRATEGY_IGNORE)  // 一次性医嘱停止策略
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId214";
         Long patientId = 214L;
@@ -1069,7 +1072,7 @@ public class OrderExecutorTests extends TestsBase {
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
         assertThat(exeRecords).hasSize(0);
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -1127,7 +1130,7 @@ public class OrderExecutorTests extends TestsBase {
         MedOrderGroupSettingsPB localMedOgSettings = medOgSettings.toBuilder()
             .setOmitFirstDayOrderExecution(true)  // 是否忽略首日医嘱执行
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId216";
         Long patientId = 216L;
@@ -1184,7 +1187,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords.get(1).getIsDeleted()).isFalse();
         assertThat(exeRecords.get(1).getPlanTime().getDayOfMonth()).isEqualTo(4);
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -1194,7 +1197,7 @@ public class OrderExecutorTests extends TestsBase {
         MedOrderGroupSettingsPB localMedOgSettings = medOgSettings.toBuilder()
             .setOmitFirstDayOrderExecution(false)  // 是否忽略首日医嘱执行
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId217";
         Long patientId = 217L;
@@ -1264,7 +1267,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords.get(1).getPlanTime().getHour()).isEqualTo(8);  // UTC 8:00 -> Shanghai 16:00
         assertThat(exeRecords.get(2).getPlanTime().getHour()).isEqualTo(14);  // UTC 14:00 -> Shanghai 22:00
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -1274,7 +1277,7 @@ public class OrderExecutorTests extends TestsBase {
         MedOrderGroupSettingsPB localMedOgSettings = medOgSettings.toBuilder()
             .setCheckOrderTimeForOneTimeExecution(true)
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId219";
         Long patientId = 219L;
@@ -1326,7 +1329,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords.get(2).getPlanTime().getHour()).isEqualTo(14);  // UTC 14:00 -> Shanghai 22:00
         assertThat(exeRecords.get(2).getIsDeleted()).isFalse();
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -1336,7 +1339,7 @@ public class OrderExecutorTests extends TestsBase {
         MedOrderGroupSettingsPB localMedOgSettings = medOgSettings.toBuilder()
             .setCheckOrderTimeForOneTimeExecution(false)
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId220";
         Long patientId = 220L;
@@ -1386,7 +1389,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords.get(2).getPlanTime().getHour()).isEqualTo(14);  // UTC 14:00 -> Shanghai 22:00
         assertThat(exeRecords.get(2).getIsDeleted()).isFalse();
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -1396,7 +1399,7 @@ public class OrderExecutorTests extends TestsBase {
         MedOrderGroupSettingsPB localMedOgSettings = medOgSettings.toBuilder()
             .setCheckOrderTimeForLongTermExecution(true)
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId221";
         Long patientId = 221L;
@@ -1448,7 +1451,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords.get(2).getPlanTime().getHour()).isEqualTo(14);  // UTC 14:00 -> Shanghai 22:00
         assertThat(exeRecords.get(2).getIsDeleted()).isFalse();
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -1458,7 +1461,7 @@ public class OrderExecutorTests extends TestsBase {
         MedOrderGroupSettingsPB localMedOgSettings = medOgSettings.toBuilder()
             .setCheckOrderTimeForLongTermExecution(false)
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId222";
         Long patientId = 222L;
@@ -1508,7 +1511,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords.get(2).getPlanTime().getHour()).isEqualTo(14);  // UTC 14:00 -> Shanghai 22:00
         assertThat(exeRecords.get(2).getIsDeleted()).isFalse();
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -1519,7 +1522,7 @@ public class OrderExecutorTests extends TestsBase {
             .setCheckOrderTimeForLongTermExecution(true)
             .setForceGenerateExecutionOrderDay1(true)
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId223";
         Long patientId = 223L;
@@ -1569,7 +1572,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords.get(2).getPlanTime().getHour()).isEqualTo(14);  // UTC 14:00 -> Shanghai 22:00
         assertThat(exeRecords.get(2).getIsDeleted()).isFalse();
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -1580,7 +1583,7 @@ public class OrderExecutorTests extends TestsBase {
             .setCheckOrderTimeForLongTermExecution(true)
             .setForceGenerateExecutionOrderDay1(false)
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId224";
         Long patientId = 224L;
@@ -1630,7 +1633,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords.get(2).getPlanTime().getHour()).isEqualTo(14);  // UTC 14:00 -> Shanghai 22:00
         assertThat(exeRecords.get(2).getIsDeleted()).isTrue();
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -1640,7 +1643,7 @@ public class OrderExecutorTests extends TestsBase {
         MedOrderGroupSettingsPB localMedOgSettings = medOgSettings.toBuilder()
             .setCheckOrderTimeForLongTermExecution(false)
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId225";
         Long patientId = 225L;
@@ -1691,7 +1694,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords.get(2).getPlanTime().getHour()).isEqualTo(14);  // UTC 14:00 -> Shanghai 22:00
         assertThat(exeRecords.get(2).getIsDeleted()).isTrue();
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -1701,7 +1704,7 @@ public class OrderExecutorTests extends TestsBase {
         MedOrderGroupSettingsPB localMedOgSettings = medOgSettings.toBuilder()
             .setCheckOrderTimeForLongTermExecution(false) 
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId226";
         Long patientId = 226L;
@@ -1752,7 +1755,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords.get(2).getPlanTime().getHour()).isEqualTo(14);  // UTC 14:00 -> Shanghai 22:00
         assertThat(exeRecords.get(2).getIsDeleted()).isFalse();
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -1762,7 +1765,7 @@ public class OrderExecutorTests extends TestsBase {
         MedOrderGroupSettingsPB localMedOgSettings = medOgSettings.toBuilder()
             .setCheckOrderTimeForLongTermExecution(false)
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId227";
         Long patientId = 227L;
@@ -1806,7 +1809,7 @@ public class OrderExecutorTests extends TestsBase {
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
         assertThat(exeRecords).hasSize(0);
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -1816,7 +1819,7 @@ public class OrderExecutorTests extends TestsBase {
         MedOrderGroupSettingsPB localMedOgSettings = medOgSettings.toBuilder()
             .setCheckOrderTimeForLongTermExecution(false)
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId228";
         Long patientId = 228L;
@@ -1859,7 +1862,7 @@ public class OrderExecutorTests extends TestsBase {
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
         assertThat(exeRecords).hasSize(3);
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -1869,7 +1872,7 @@ public class OrderExecutorTests extends TestsBase {
         MedOrderGroupSettingsPB localMedOgSettings = medOgSettings.toBuilder()
             .setCheckOrderTimeForLongTermExecution(false)
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId229";
         Long patientId = 229L;
@@ -1939,7 +1942,7 @@ public class OrderExecutorTests extends TestsBase {
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
         assertThat(exeRecords).hasSize(6);
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -1949,7 +1952,7 @@ public class OrderExecutorTests extends TestsBase {
         MedOrderGroupSettingsPB localMedOgSettings = medOgSettings.toBuilder()
             .setCheckOrderTimeForLongTermExecution(false)
             .build();
-        medCfg.setMedOrderGroupSettings(deptId, localMedOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
         String hisPatientId = "hisPatientId230";
         Long patientId = 230L;
@@ -2019,7 +2022,7 @@ public class OrderExecutorTests extends TestsBase {
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
         assertThat(exeRecords).hasSize(6);
 
-        medCfg.setMedOrderGroupSettings(deptId, medOgSettings, accountId);
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, accountId);
         lock.unlock();
     }
 
@@ -2058,6 +2061,7 @@ public class OrderExecutorTests extends TestsBase {
     private MedicationExecutionRecordRepository exeRecordRepo;
     private MedicationExecutionActionRepository exeActionRepo;
     private PatientRecordRepository patientRepo;
+    private final SettingsStore settingsStore;
     private MedicationConfig medCfg;
     private MedicationTestUtils medTestUtils;
     private PatientTestUtils patientTestUtils;
