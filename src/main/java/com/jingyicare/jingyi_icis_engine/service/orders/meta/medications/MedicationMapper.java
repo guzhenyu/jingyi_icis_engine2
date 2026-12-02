@@ -3,6 +3,7 @@ package com.jingyicare.jingyi_icis_engine.service.orders.meta.medications;
 import java.util.Locale;
 import java.util.Objects;
 
+import com.jingyicare.jingyi_icis_engine.entity.medications.MedicalOrder;
 import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationCatalog;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.MedicationCatalogEntryPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosagePB;
@@ -45,7 +46,6 @@ public final class MedicationMapper {
 
     public static MedicationCatalog toMedicationCatalogEntity(MedicationPB medication) {
         String code = StrUtils.getStringOrDefault(medication.getCode(), medication.getName());
-        String company = medication.getCompany().strip();
 
         MedicationCatalog entry = new MedicationCatalog();
         entry.setCode(code);
@@ -57,8 +57,25 @@ public final class MedicationMapper {
         entry.setPackageUnit(medication.getPackageUnit());
         entry.setShouldCalculateRate(medication.getShouldCalculateRate());
         entry.setType(medication.getMedicationType());
-        entry.setCompany(company.isEmpty() ? null : company);
+        entry.setCompany(normalizeCompany(medication.getCompany()));
         entry.setPrice(medication.getPrice());
         return entry;
+    }
+
+    static MedicationCatalog toMedicationCatalogEntity(MedicalOrder order) {
+        MedicationCatalog entry = new MedicationCatalog();
+        entry.setCode(order.getOrderCode());
+        entry.setName(order.getOrderName());
+        entry.setSpec(order.getSpec());
+        entry.setDose(order.getDose());
+        entry.setDoseUnit(order.getDoseUnit());
+        entry.setPackageUnit("");
+        return entry;
+    }
+
+    static String normalizeCompany(String company) {
+        if (company == null) return null;
+        String stripped = company.strip();
+        return stripped.isEmpty() ? null : stripped;
     }
 }

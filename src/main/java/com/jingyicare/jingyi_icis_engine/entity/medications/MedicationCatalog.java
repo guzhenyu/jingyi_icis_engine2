@@ -64,4 +64,13 @@ public class MedicationCatalog {
 
     @Column(name = "confirmed_by")
     private String confirmedBy;
+
+    @Column(name = "is_deleted", nullable = false)
+    private boolean deleted;
+
+    @Column(name = "deleted_by")
+    private String deletedBy;
+
+    @Column(name = "deleted_at")
+    private LocalDateTime deletedAt;
 }

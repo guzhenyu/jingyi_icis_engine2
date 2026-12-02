@@ -16,6 +16,7 @@ import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import lombok.*;
 import lombok.extern.slf4j.Slf4j;
@@ -26,6 +27,9 @@ import com.jingyicare.jingyi_icis_engine.entity.medications.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationCommand;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.MedicationFrequencyCommand;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.medications.MedicationCommand;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
 @Service
@@ -34,18 +38,23 @@ public class OrderGroupGenerator {
     public OrderGroupGenerator(
         @Autowired ConfigProtoService protoService,
         @Autowired MedicationConfig config,
-        @Autowired MedicationDictionary medDict,
+        @Autowired MedicationCommand medications,
+        @Autowired MedicationFrequencyCommand frequencies,
+        @Autowired AdministrationCommand administration,
         @Autowired MedicalOrderRepository medOrdRepo,
         @Autowired MedicationOrderGroupRepository medOrdGroupRepo
     ) {
         this.enums = protoService.getConfig().getMedication().getEnums();
         this.FREQ_CODE_ONCE = protoService.getConfig().getMedication().getFreqSpec().getOnceCode();
         this.config = config;
-        this.medDict = medDict;
+        this.medications = medications;
+        this.frequencies = frequencies;
+        this.administration = administration;
         this.medOrdRepo = medOrdRepo;
         this.medOrdGroupRepo = medOrdGroupRepo;
     }
 
+    @Transactional
     public MedicationOrderGroup generateNonHisOrderGroup(
         PatientRecord patient, MedOrderGroupSettingsPB medOgSettings,
         String accountId/*ordering doctor*/, String accountName,
@@ -73,7 +82,9 @@ public class OrderGroupGenerator {
             .setDisplayName(config.getDosageGroupDisplayName(medOgSettings, dosageGroup))
             .build();
         group.setMedicationDosageGroup(Base64.getEncoder().encodeToString(dosageGroup.toByteArray()));
-        medDict.updateIfNecessary(patient.getDeptId(), dosageGroup, routeCode, routeName);
+        if (!StrUtils.isBlank(routeCode) && !StrUtils.isBlank(routeName)) {
+            administration.ensureRouteExists(patient.getDeptId(), routeCode, routeName);
+        }
 
         // 药物执行参数
         group.setOrderDurationType(enums.getOrderDurationTypeManualEntry().getId());
@@ -99,17 +110,20 @@ public class OrderGroupGenerator {
     //    *<orderGroupId, List<MedicalOrder>> entry
     //         => (mergeOrders, 将his医嘱合并到 重症医嘱) => MedicationOrderGroup group
     //         => (updateOrderGroups, 如果根据his生成的医嘱和数据库中的不一致，则更新数据库中的医嘱) => MedicationOrderGroup group
+    @Transactional
     public List<MedicationOrderGroup> generate(PatientRecord patient, MedOrderGroupSettingsPB medOgSettings) {
         List<MedicationOrderGroup> resultGroups = new ArrayList<>();
         for (Map.Entry<String, List<MedicalOrder>> entry : 
             getMedicalOrdersByGroupId(patient.getHisPatientId(), patient.getAdmissionTime()).entrySet()
         ) {
             String groupId = entry.getKey();
-            List<MedicalOrder> orders = entry.getValue();
-            MedicationOrderGroup group = mergeOrders(patient, medOgSettings, entry.getKey(), entry.getValue());
+            MedicationOrderGroup current = medOrdGroupRepo
+                .findLatestByPatientIdAndGroupId(patient.getId(), groupId).orElse(null);
+            MedicationOrderGroup group = mergeOrders(
+                patient, medOgSettings, groupId, entry.getValue(), current);
             if (group == null) continue;
 
-            resultGroups.add(updateOrderGroups(group));
+            resultGroups.add(updateOrderGroups(group, current));
         }
 
         resultGroups.sort(Comparator.comparing(MedicationOrderGroup::getGroupId));
@@ -169,7 +183,8 @@ public class OrderGroupGenerator {
 
         if (order.getOrderTime() == null ||
             StrUtils.isBlank(order.getOrderCode()) ||
-            StrUtils.isBlank(order.getOrderName())
+            StrUtils.isBlank(order.getOrderName()) ||
+            order.getSpec() == null || order.getDose() == null || order.getDoseUnit() == null
         ) {
             log.warn("some dosage info is missed.");
             return false;
@@ -217,13 +232,15 @@ public class OrderGroupGenerator {
 
     private MedicationOrderGroup mergeOrders(
         PatientRecord patient, MedOrderGroupSettingsPB medOgSettings,
-        String groupId, List<MedicalOrder> orders
+        String groupId, List<MedicalOrder> orders, MedicationOrderGroup current
     ) {
         if (StrUtils.isBlank(groupId) || patient == null || orders == null || orders.isEmpty()) {
             log.error("invalid parameters to merge orders");
             return null;
         }
 
+        MedicationDosageGroupPB previousDosage = current == null ? null
+            : ProtoUtils.decodeDosageGroup(current.getMedicationDosageGroup());
         // 收集字段
         int qualifiedOrderCnt = 0;
         MedicalOrderIdsPB.Builder orderIdsBuilder = MedicalOrderIdsPB.newBuilder();
@@ -252,7 +269,17 @@ public class OrderGroupGenerator {
             }
             ++qualifiedOrderCnt;
 
-            boolean shouldCalculateRate = medDict.updateIfNecessary(patient.getDeptId(), order);
+            boolean shouldCalculateRate = medications.ensureHisMedication(order).orElseGet(() ->
+                previousDosage != null && previousDosage.getMdList().stream()
+                    .filter(dosage -> dosage.getCode().equals(order.getOrderCode())
+                        && dosage.getName().equals(order.getOrderName())
+                        && dosage.getSpec().equals(order.getSpec()))
+                    .findFirst().map(MedicationDosagePB::getShouldCalculateRate).orElse(false));
+            administration.ensureRouteExists(patient.getDeptId(),
+                order.getAdministrationRouteCode(), order.getAdministrationRouteName());
+            if (!Objects.equals(FREQ_CODE_ONCE, order.getFreqCode())) {
+                frequencies.ensureHisFrequency(order.getFreqCode());
+            }
             orderIdsBuilder.addId(order.getOrderId());
 
             doctorSet.add(order.getOrderingDoctor());
@@ -269,7 +296,8 @@ public class OrderGroupGenerator {
                 .setSpec(order.getSpec())
                 .setDose(order.getDose())
                 .setDoseUnit(order.getDoseUnit())
-                .setIntakeVolMl(medDict.calculateLiquidVolume(order.getSpec(), order.getDose(), order.getDoseUnit()))
+                .setIntakeVolMl(MedicationDictionary.calculateLiquidVolume(
+                    order.getSpec(), order.getDose(), order.getDoseUnit()))
                 .setRecommendSpeed(order.getRecommendSpeed())
                 .setShouldCalculateRate(shouldCalculateRate);
             if (!StrUtils.isBlank(order.getMedicationNote())) dosageBuilder.setNote(order.getMedicationNote());
@@ -360,15 +388,14 @@ public class OrderGroupGenerator {
         return group;
     }
 
-    private MedicationOrderGroup updateOrderGroups(MedicationOrderGroup orderGroup) {
-        Optional<MedicationOrderGroup> optMog = medOrdGroupRepo.findLatestByPatientIdAndGroupId(
-            orderGroup.getPatientId(), orderGroup.getGroupId());
-        if (!optMog.isPresent()) {
+    private MedicationOrderGroup updateOrderGroups(
+        MedicationOrderGroup orderGroup, MedicationOrderGroup curMog
+    ) {
+        if (curMog == null) {
             medOrdGroupRepo.save(orderGroup);
             return orderGroup;
         }
 
-        MedicationOrderGroup curMog = optMog.get();
         String currentDosageGroup = curMog.getMedicationDosageGroup();
         String nextDosageGroup = orderGroup.getMedicationDosageGroup();
         boolean dosageGroupChanged = !Objects.equals(currentDosageGroup, nextDosageGroup);
@@ -429,7 +456,9 @@ public class OrderGroupGenerator {
     private final String FREQ_CODE_ONCE;
     private MEnums enums;
     private MedicationConfig config;
-    private MedicationDictionary medDict;
+    private final MedicationCommand medications;
+    private final MedicationFrequencyCommand frequencies;
+    private final AdministrationCommand administration;
     private MedicalOrderRepository medOrdRepo;
     private MedicationOrderGroupRepository medOrdGroupRepo;
 }

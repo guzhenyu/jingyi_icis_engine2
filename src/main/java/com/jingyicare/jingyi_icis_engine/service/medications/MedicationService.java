@@ -2,15 +2,12 @@ package com.jingyicare.jingyi_icis_engine.service.medications;
 
 import java.time.LocalDateTime;
 import java.util.*;
-import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.interceptor.TransactionAspectSupport;
 
-import com.google.protobuf.Message;
 import com.google.protobuf.util.JsonFormat;
 import lombok.*;
 import lombok.extern.slf4j.Slf4j;
@@ -34,8 +31,8 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.OrderMetaService;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.medications.MedicationSelection;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
-import com.jingyicare.jingyi_icis_engine.service.patients.PatientService;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.settings.ShiftDayResolver;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
@@ -49,15 +46,14 @@ public class MedicationService {
         @Autowired SettingsStore settingsStore,
         @Autowired MedicationConfig medConfig,
         @Autowired UserQuery userQuery,
-        @Autowired PatientService patientService,
         @Autowired PatientReader patientReader,
         @Autowired OrderGroupGenerator ordGroupGenerator,
         @Autowired OrderExecutor ordExecutor,
         @Autowired MedicationDictionary medDict,
+        @Autowired MedicationSelection medicationSelection,
         @Autowired MedMonitoringService medMonitoringService,
         @Autowired MedReportUtils medReportUtils,
         @Autowired MedicationExecutionRecordRepository medExeRecordRepo,
-        @Autowired MedicationRepository medRepo,
         @Autowired LockExecutor lockExecutor,
         @Autowired OrderMetaService orderMetaService,
         @Autowired AdministrationReader administrationReader,
@@ -84,16 +80,15 @@ public class MedicationService {
 
         this.medConfig = medConfig;
         this.userQuery = userQuery;
-        this.patientService = patientService;
         this.patientReader = patientReader;
         this.ordGroupGenerator = ordGroupGenerator;
         this.ordExecutor = ordExecutor;
         this.medDict = medDict;
+        this.medicationSelection = medicationSelection;
         this.medMonitoringService = medMonitoringService;
         this.medReportUtils = medReportUtils;
 
         this.medExeRecordRepo = medExeRecordRepo;
-        this.medRepo = medRepo;
         this.lockExecutor = lockExecutor;
         this.orderMetaService = orderMetaService;
         this.administrationReader = administrationReader;
@@ -103,7 +98,6 @@ public class MedicationService {
         this.accountRepo = accountRepo;
     }
 
-    @Transactional
     public GetOrderGroupsResp getOrderGroups(String getOrderGroupsReqJson) {
         final GetOrderGroupsReq req;
         try {
@@ -126,6 +120,12 @@ public class MedicationService {
                 .build();
         }
 
+        return lockExecutor.execute(List.of(LockKeys.medications(),
+            LockKeys.administrationMetadata(), LockKeys.medicationFrequencies()),
+            () -> getOrderGroups(req, account));
+    }
+
+    private GetOrderGroupsResp getOrderGroups(GetOrderGroupsReq req, CurrentAccount account) {
         // 获取当前病人
         final Long patientId = req.getPatientId();
         final PatientRecord patientRecord = patientReader.findById(patientId).orElse(null);
@@ -335,27 +335,36 @@ public class MedicationService {
         }
 
         
-        final Map<String, RouteDetails> routeDetailsMap = routeRepo.findRouteDetailsByDeptId(deptId).stream()
-            .collect(Collectors.toMap(RouteDetails::getCode, rd -> rd));
-
-        Pair<StatusCode, OrderGroupPB> resPair = newOrderGroupImpl(
-            req, patientRecord, medOgSettings, shiftSettings, routeDetailsMap,
-            account.autoAcctId(), account.acctName(), deptId
-        );
-        StatusCode statusCode = resPair.getFirst();
-        OrderGroupPB orderGroupPB = resPair.getSecond();
-        if (!statusCode.equals(StatusCode.OK)) {
+        try {
+            OrderGroupPB orderGroup = lockExecutor.execute(List.of(
+                LockKeys.medications(), LockKeys.administrationMetadata()), () -> {
+                    Pair<StatusCode, MedicationDosageGroupPB> selection =
+                        medicationSelection.prepare(req.getDosageGroup(), null);
+                    if (selection.getFirst() != StatusCode.OK) {
+                        throw new NewOrderGroupRejected(selection.getFirst());
+                    }
+                    NewOrderGroupReq prepared = req.toBuilder()
+                        .setDosageGroup(selection.getSecond()).build();
+                    Map<String, RouteDetails> routeDetailsMap = routeRepo
+                        .findRouteDetailsByDeptId(deptId).stream()
+                        .collect(Collectors.toMap(RouteDetails::getCode, route -> route));
+                    Pair<StatusCode, OrderGroupPB> result = newOrderGroupImpl(
+                        prepared, patientRecord, medOgSettings, shiftSettings, routeDetailsMap,
+                        account.autoAcctId(), account.acctName(), deptId);
+                    if (result.getFirst() != StatusCode.OK) {
+                        throw new NewOrderGroupRejected(result.getFirst());
+                    }
+                    return result.getSecond();
+                });
             return NewOrderGroupResp.newBuilder()
-                .setRt(protoService.getReturnCode(statusCode))
-                .build();
+                .setRt(protoService.getReturnCode(StatusCode.OK))
+                .setOrderGroup(orderGroup).build();
+        } catch (NewOrderGroupRejected e) {
+            return NewOrderGroupResp.newBuilder()
+                .setRt(protoService.getReturnCode(e.code)).build();
         }
-        return NewOrderGroupResp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
-            .setOrderGroup(orderGroupPB)
-            .build();
     }
 
-    @Transactional
     private Pair<StatusCode, OrderGroupPB> newOrderGroupImpl(
         NewOrderGroupReq req,
         PatientRecord patientRecord,
@@ -407,7 +416,6 @@ public class MedicationService {
             if (administrationRate <= 0 && startTime != null ||
                 administrationRate > 0 && startTime == null
             ) {
-                TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
                 return new Pair<>(StatusCode.INVALID_ADMINISTRATION_RATE_OR_START_TIME, null);
             }
 
@@ -438,7 +446,6 @@ public class MedicationService {
             if ((intakeVolMl <= 0 && finishTime != null) ||
                 (intakeVolMl > 0 && finishTime == null)
             ) {
-                TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
                 return new Pair<>(StatusCode.INVALID_INTAKE_VOL_OR_FINISH_TIME, null);
             }
 
@@ -786,6 +793,10 @@ public class MedicationService {
                 .build();
         }
 
+        return lockExecutor.execute(List.of(LockKeys.medications()), () -> updateExeRecord(req));
+    }
+
+    private GenericResp updateExeRecord(UpdateExeRecordReq req) {
         // 没有对应的执行过程 的执行记录才能被更新
         final Long medExeRecId = req.getMedExeRecId();
         MedicationExecutionRecord exeRec = ordExecutor.getExeRecord(medExeRecId);
@@ -814,11 +825,26 @@ public class MedicationService {
 
         // 如果dosage_group发生变化，或者route有发生变化，才更新；否则，noop
         Boolean updated = false;
-        MedicationDosageGroupPB targetDosageGroup = (
-            req.getDosageGroup().getMdCount() > 0 &&
-            !req.getDosageGroup().equals(ProtoUtils.decodeDosageGroup(orderGroup.getMedicationDosageGroup()))
-        ) ? req.getDosageGroup() : null;
-        MedicationDosageGroupPB curDosageGroup = ProtoUtils.decodeDosageGroup(exeRec.getMedicationDosageGroup());
+        MedicationDosageGroupPB orderDosageGroup =
+            ProtoUtils.decodeDosageGroup(orderGroup.getMedicationDosageGroup());
+        MedicationDosageGroupPB curDosageGroup =
+            ProtoUtils.decodeDosageGroup(exeRec.getMedicationDosageGroup());
+        MedicationDosageGroupPB previous = curDosageGroup != null && curDosageGroup.getMdCount() > 0
+            ? curDosageGroup : orderDosageGroup;
+        MedicationDosageGroupPB requested = req.getDosageGroup().getMdCount() > 0
+            ? req.getDosageGroup() : orderDosageGroup;
+        MedicationDosageGroupPB targetDosageGroup = null;
+        if (requested != null) {
+            Pair<StatusCode, MedicationDosageGroupPB> selection =
+                medicationSelection.prepare(requested, previous);
+            if (selection.getFirst() != StatusCode.OK) {
+                return ReturnCodeUtils.genericResponse(
+                    protoService.getReturnCode(selection.getFirst()));
+            }
+            if (!selection.getSecond().equals(orderDosageGroup)) {
+                targetDosageGroup = selection.getSecond();
+            }
+        }
         if (targetDosageGroup == null) {
             if (!StrUtils.isBlank(exeRec.getMedicationDosageGroup())) {
                 exeRec.setMedicationDosageGroup(null);
@@ -969,7 +995,7 @@ public class MedicationService {
                 .build();
         }
 
-        final PatientRecord patientRecord = patientService.getPatientRecordInIcu(req.getPatientId());
+        final PatientRecord patientRecord = patientReader.getPatientRecordInIcu(req.getPatientId());
         if (patientRecord == null) {
             log.error("PatientRecord not found: ", req.getPatientId());
             return GetDeletedExeRecordsResp.newBuilder()
@@ -1047,112 +1073,6 @@ public class MedicationService {
 
     public LookupFreqResp lookupFreq(String requestJson) {
         return orderMetaService.lookupFreq(requestJson);
-    }
-
-    @Transactional(readOnly = true)
-    public LookupMedicationResp lookupMedication(String requestJson) {
-        LookupMedicationReq request;
-        try {
-            request = ProtoUtils.parseJsonToProto(requestJson, LookupMedicationReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to parse lookup medication request", e);
-            return LookupMedicationResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED)).build();
-        }
-        return LookupMedicationResp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
-            .addAllMedication(medDict.lookupMedicationPB(request.getQuery()))
-            .build();
-    }
-
-    public GenericResp addMedication(String requestJson) {
-        return writeMedication(requestJson, AddMedicationReq.newBuilder(),
-            (AddMedicationReq request, String actor) -> {
-                Medication medication = toMedication(request.getMedication(), actor);
-                if (medication == null) return StatusCode.MEDICATION_CODE_AND_NAME_ARE_BLANK;
-                if (medRepo.existsById(medication.getCode())) {
-                    return StatusCode.MEDICATION_ALREADY_EXISTS;
-                }
-                medRepo.save(medication);
-                log.info("New medication added: code={}, name={}", medication.getCode(),
-                    medication.getName());
-                return StatusCode.OK;
-            });
-    }
-
-    public GenericResp updateMedication(String requestJson) {
-        return writeMedication(requestJson, UpdateMedicationReq.newBuilder(),
-            (UpdateMedicationReq request, String actor) -> {
-                Medication updated = toMedication(request.getMedication(), actor);
-                if (updated == null) return StatusCode.MEDICATION_CODE_AND_NAME_ARE_BLANK;
-                Medication original = medRepo.findById(request.getOrigCode()).orElse(null);
-                if (original == null) return StatusCode.MEDICATION_NOT_FOUND;
-                if (!original.getCode().equals(updated.getCode())) {
-                    if (medRepo.existsById(updated.getCode())) {
-                        return StatusCode.MEDICATION_ALREADY_EXISTS;
-                    }
-                    medRepo.delete(original);
-                }
-                medRepo.save(updated);
-                log.info("Medication updated: code={}, name={}",
-                    updated.getCode(), updated.getName());
-                return StatusCode.OK;
-            });
-    }
-
-    public GenericResp deleteMedication(String requestJson) {
-        return writeMedication(requestJson, DeleteMedicationReq.newBuilder(),
-            (DeleteMedicationReq request, String actor) -> {
-                Medication medication = medRepo.findById(request.getCode()).orElse(null);
-                if (medication != null) {
-                    medRepo.delete(medication);
-                    log.info("Medication deleted: code={}, name={}, by {}", medication.getCode(),
-                        medication.getName(), actor);
-                }
-                return StatusCode.OK;
-            });
-    }
-
-    private <T extends Message> GenericResp writeMedication(
-        String requestJson, Message.Builder builder, BiFunction<T, String, StatusCode> writeAction
-    ) {
-        T request;
-        try {
-            request = ProtoUtils.parseJsonToProto(requestJson, builder);
-        } catch (Exception e) {
-            log.error("Failed to parse medication write request", e);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED)).build();
-        }
-        CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND)).build();
-        }
-        StatusCode result = lockExecutor.execute(List.of(LockKeys.medications()),
-            () -> writeAction.apply(request, account.autoAcctId()));
-        return GenericResp.newBuilder().setRt(protoService.getReturnCode(result)).build();
-    }
-
-    private Medication toMedication(MedicationPB input, String actor) {
-        String code = StrUtils.getStringOrDefault(input.getCode(), input.getName());
-        if (StrUtils.isBlank(code)) return null;
-        return Medication.builder()
-            .code(code)
-            .name(StrUtils.getStringOrDefault(input.getName(), code))
-            .spec(input.getSpec())
-            .dose(input.getDose())
-            .doseUnit(input.getDoseUnit())
-            .packageCount(input.getPackageCount())
-            .packageUnit(input.getPackageUnit())
-            .shouldCalculateRate(input.getShouldCalculateRate())
-            .type(input.getMedicationType())
-            .company(input.getCompany())
-            .price(input.getPrice())
-            .createdAt(TimeUtils.getNowUtc())
-            .createdBy(actor)
-            .confirmed(false)
-            .build();
     }
 
     public GetDosageGroupExtResp getDosageGroupExt(String getDosageGroupExtReqJson) {
@@ -1598,6 +1518,14 @@ public class MedicationService {
         }
     }
 
+    private static final class NewOrderGroupRejected extends RuntimeException {
+        private NewOrderGroupRejected(StatusCode code) {
+            this.code = code;
+        }
+
+        private final StatusCode code;
+    }
+
     private static final double EPSILON = 1e-6;
 
     private final String ZONE_ID;
@@ -1617,16 +1545,15 @@ public class MedicationService {
     private final SettingsStore settingsStore;
     private MedicationConfig medConfig;
     private UserQuery userQuery;
-    private PatientService patientService;
     private final PatientReader patientReader;
     private OrderGroupGenerator ordGroupGenerator;
     private OrderExecutor ordExecutor;
     private MedicationDictionary medDict;
+    private final MedicationSelection medicationSelection;
     private MedMonitoringService medMonitoringService;
     private MedReportUtils medReportUtils;
 
     private MedicationExecutionRecordRepository medExeRecordRepo;
-    private final MedicationRepository medRepo;
     private final LockExecutor lockExecutor;
     private final OrderMetaService orderMetaService;
     private final AdministrationReader administrationReader;

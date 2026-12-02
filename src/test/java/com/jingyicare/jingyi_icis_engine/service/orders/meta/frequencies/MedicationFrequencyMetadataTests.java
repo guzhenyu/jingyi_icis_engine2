@@ -29,6 +29,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationF
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationFrequencyRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationOrderGroupRepository;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.OrderMetaInitializer;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
@@ -166,6 +167,36 @@ class MedicationFrequencyMetadataTests extends TestsBase {
 
         assertThat(protectedCommand.deleteFrequency(original.getId(), "tester"))
             .isEqualTo(StatusCode.OK);
+    }
+
+    @Test
+    void registersHisFrequencyWithoutReplacingKnownOrDeletedCodes() {
+        MedicationFrequencySpec known = createFrequency("known");
+        MedicationFrequencySpec deleted = createFrequency("deleted");
+        assertThat(command.deleteFrequency(deleted.getId(), "tester")).isEqualTo(StatusCode.OK);
+
+        String newCode = "his-unknown";
+        lockExecutor.execute(List.of(LockKeys.medicationFrequencies()), () -> {
+            command.ensureHisFrequency(" ");
+            command.ensureHisFrequency(known.getCode());
+            command.ensureHisFrequency(deleted.getCode());
+            command.ensureHisFrequency(newCode);
+            command.ensureHisFrequency(newCode);
+            return null;
+        });
+
+        MedicationFrequencySpec registered = reader.findActiveByCode(newCode).orElseThrow();
+        assertThat(registered.getName()).isEqualTo(newCode);
+        assertThat(registered.getIsOnce()).isTrue();
+        assertThat(registered.getTimeList()).isEmpty();
+        assertThat(registered.getSupportNursingOrder()).isZero();
+        assertThat(reader.lookupFreq(false)).contains(registered);
+        assertThat(reader.lookupFreq(true)).doesNotContain(registered);
+        assertThat(reader.findSchedulingSpec(newCode)).isEmpty();
+        assertThat(reader.findSchedulingSpec(known.getCode())).contains(known);
+        assertThat(reader.findActiveByCode(deleted.getCode())).isEmpty();
+        assertThat(repository.count()).isEqualTo(3);
+        reader.checkIntegrity();
     }
 
     @Test

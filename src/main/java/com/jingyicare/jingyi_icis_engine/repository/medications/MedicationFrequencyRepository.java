@@ -19,6 +19,8 @@ public interface MedicationFrequencyRepository extends JpaRepository<MedicationF
 
     Optional<MedicationFrequency> findByCode(String code);
 
+    boolean existsByCode(String code);
+
     Optional<MedicationFrequency> findByCodeAndIsDeletedFalse(String code);
 
     List<MedicationFrequency> findByCodeIn(Set<String> codes);

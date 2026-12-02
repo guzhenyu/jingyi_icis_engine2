@@ -1,12 +1,15 @@
--- 药品 medications (demo)
-INSERT INTO medications ("code", "name", "spec", "dose", "dose_unit", "created_at", "confirmed")
+-- 药品目录 medication_catalog (demo)
+INSERT INTO medication_catalog (
+    code, name, spec, dose, dose_unit, created_at, confirmed,
+    package_count, package_unit, should_calculate_rate, type, price
+)
 VALUES
-('med001', '抗凝血药1', '5mg/ml', 5000, 'IU', now(), true),
-('med002', '肺表面活性剂1', '25mg/ml', 100, 'mg', now(), true),
-('med003', '盐水', '0.9%氯化钠', 1000, 'ml', now(), true),
-('med004', '乳酸林格氏液', '平衡盐溶液', 1000, 'ml', now(), true),
-('med005', '镇静剂1', '2mg/ml', 2, 'mg', now(), true),
-('med006', '广谱抗菌药1', '2mg/粒', 1, '粒', now(), true);
+('med001', '抗凝血药1', '5mg/ml', 5000, 'IU', now(), true, 0, '', false, 0, 0.0),
+('med002', '肺表面活性剂1', '25mg/ml', 100, 'mg', now(), true, 0, '', false, 0, 0.0),
+('med003', '盐水', '0.9%氯化钠', 1000, 'ml', now(), true, 0, '', false, 0, 0.0),
+('med004', '乳酸林格氏液', '平衡盐溶液', 1000, 'ml', now(), true, 0, '', false, 0, 0.0),
+('med005', '镇静剂1', '2mg/ml', 2, 'mg', now(), true, 0, '', false, 0, 0.0),
+('med006', '广谱抗菌药1', '2mg/粒', 1, '粒', now(), true, 0, '', false, 0, 0.0);
 
 -- 频次 medication_frequencies (预置)
 

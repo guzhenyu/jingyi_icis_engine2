@@ -6,6 +6,8 @@ import java.util.Optional;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -51,6 +53,20 @@ public class MedicationFrequencyCommand {
                 frequency.getCode(), frequency.getName(), actor);
             return new Pair<>(StatusCode.OK, frequency.getId());
         });
+    }
+
+    // 调用方已持有频次锁，并排除配置中的一次性医嘱编码。
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void ensureHisFrequency(String code) {
+        if (StrUtils.isBlank(code) || repository.existsByCode(code)) return;
+
+        MedicationFrequencySpec spec = MedicationFrequencySpec.newBuilder()
+            .setCode(code)
+            .setName(code)
+            .setIsOnce(true)
+            .build();
+        repository.save(MedicationFrequencyMapper.toMedicationFrequencyEntity(spec));
+        log.info("登记 HIS 未识别频次，编码 {}", code);
     }
 
     public StatusCode updateFrequency(MedicationFrequencySpec spec, String actor) {

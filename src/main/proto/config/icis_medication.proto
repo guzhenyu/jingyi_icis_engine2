@@ -52,6 +52,8 @@ message MedicationDosagePB {
     // 辅助信息
     DosageFormTypeEnum form_type = 14;  // 药物剂型
     double solid_mg = 15;  // 固体药量，单位mg
+    optional int64 catalog_id = 16;  // 临床选药时关联的目录条目
+    optional string company = 17;  // 选药时的厂家快照
 }
 
 message MedicationDosageGroupPB {
@@ -128,6 +130,7 @@ message MedicationFrequencySpec {
     int32 support_nursing_order = 6;  // 是否支持护理计划，0: 不支持，1: 支持
 
     int32 id = 7;  // 数据库主键id
+    bool is_once = 8;  // HIS 未识别频次占位，排程沿用缺少频次配置时的规则
 }
 
 message MedicationFrequencySpecs {

@@ -725,38 +725,14 @@ public class WebApiService {
         return resp;
     }
 
-    public LookupMedicationResp lookupMedication(String lookupMedicationReqJson) {
-        LookupMedicationResp resp = medicationService.lookupMedication(lookupMedicationReqJson);
-        resp = metricService.recordApiMetrics(resp, LookupMedicationResp::getRt);
-        return resp;
-    }
-
-    public GenericResp addMedication(String addMedicationReqJson) {
-        GenericResp resp = medicationService.addMedication(addMedicationReqJson);
-        resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
-        return resp;
-    }
-
-    public GenericResp updateMedication(String updateMedicationReqJson) {
-        GenericResp resp = medicationService.updateMedication(updateMedicationReqJson);
-        resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
-        return resp;
-    }
-
-    public GenericResp deleteMedication(String deleteMedicationReqJson) {
-        GenericResp resp = medicationService.deleteMedication(deleteMedicationReqJson);
-        resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
-        return resp;
-    }
-
     public LookupMedCatalogResp lookupMedCatalog(String requestJson) {
         return metricService.recordApiMetrics(orderMetaService.lookupMedCatalog(requestJson),
             LookupMedCatalogResp::getRt);
     }
 
-    public GenericResp addMedCatalog(String requestJson) {
+    public AddMedCatalogResp addMedCatalog(String requestJson) {
         return metricService.recordApiMetrics(orderMetaService.addMedCatalog(requestJson),
-            GenericResp::getRt);
+            AddMedCatalogResp::getRt);
     }
 
     public GenericResp updateMedCatalog(String requestJson) {

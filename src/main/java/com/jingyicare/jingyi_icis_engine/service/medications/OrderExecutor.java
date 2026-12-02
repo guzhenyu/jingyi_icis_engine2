@@ -7,6 +7,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -145,8 +146,9 @@ public class OrderExecutor {
         }
 
         // 生成执行记录
-        final MedicationFrequencySpec freqSpec = medOrdGroup.getFreqCode() == FREQ_CODE_ONCE ?
-            null : frequencyReader.findActiveByCode(medOrdGroup.getFreqCode()).orElse(null);
+        final MedicationFrequencySpec freqSpec =
+            Objects.equals(medOrdGroup.getFreqCode(), FREQ_CODE_ONCE)
+                ? null : frequencyReader.findSchedulingSpec(medOrdGroup.getFreqCode()).orElse(null);
         final LocalDateTime cancelShiftTime = ShiftDayResolver.getShiftDayStartLocal(
             shiftSettings, medOrdGroup.getCancelTime(), ZONE_ID);
         final LocalDateTime orderUtcTime = medOrdGroup.getOrderTime();

@@ -363,7 +363,8 @@ enum StatusCode {
     MED_ORDER_CANCEL_STATUS_CONFLICT = 324; // HIS 取消状态不能同时出现在排除列表中
     MED_ORDER_SPEED_SETTING_MOVED = 325; // 药速开关已迁移至用药医嘱规则
     FREQUENCY_IN_USE = 326; // 频次已被用药医嘱组引用
-    LAST_CODE = 327;
+    MEDICATION_CATALOG_DELETED = 327; // 药品已停用，需由管理员恢复
+    LAST_CODE = 328;
 }
 
 /*****************************************************************************
@@ -1466,48 +1467,6 @@ message RevertDeletedExeRecordReq {
 }
 
 /*
- * /api/medication/lookupmedication
- *  input: LookupMedicationReq
- *  output: LookupMedicationResp
- */
-message LookupMedicationReq {
-    string query = 1;  // 药品编码，药品名称，或药品首字母的子串
-}
-
-message LookupMedicationResp {
-    shared.ReturnCode rt = 1;
-    repeated config.MedicationPB medication = 2;
-}
-
-/*
- * /api/medication/addmedication
- *  input: AddMedicationReq
- *  output: GenericResp
- */
-message AddMedicationReq {
-    config.MedicationPB medication = 1;  // 药品信息
-}
-
-/*
- * /api/medication/updatemedication
- *  input: UpdateMedicationReq
- *  output: GenericResp
- */
-message UpdateMedicationReq {
-    string orig_code = 1;  // 原药品编码
-    config.MedicationPB medication = 2;  // 药品信息
-}
-
-/*
- * /api/medication/deletemedication
- *  input: DeleteMedicationReq
- *  output: GenericResp
- */
-message DeleteMedicationReq {
-    string code = 1;  // 药品编码
-}
-
-/*
  * POST /api/medication/lookupmedcatalog
  *  input: LookupMedCatalogReq
  *  output: LookupMedCatalogResp
@@ -1530,10 +1489,15 @@ message LookupMedCatalogResp {
 /*
  * POST /api/medication/addmedcatalog
  *  input: AddMedCatalogReq
- *  output: GenericResp
+ *  output: AddMedCatalogResp
  */
 message AddMedCatalogReq {
     config.MedicationPB medication = 1;
+}
+
+message AddMedCatalogResp {
+    shared.ReturnCode rt = 1;
+    MedicationCatalogEntryPB medication = 2;
 }
 
 /*

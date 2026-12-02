@@ -548,42 +548,22 @@ public class IcisController {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.revertDeletedExeRecord(revertDeletedExeRecordReqJson)));
     }
 
-    @PostMapping("/medication/lookupmedication")
-    public ResponseEntity<String> lookupMedication(@RequestBody String lookupMedicationReqJson) {
-        return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.lookupMedication(lookupMedicationReqJson)));
-    }
-
-    @PostMapping("/medication/addmedication")
-    public ResponseEntity<String> addMedication(@RequestBody String addMedicationReqJson) {
-        return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.addMedication(addMedicationReqJson)));
-    }
-
-    @PostMapping("/medication/updatemedication")
-    public ResponseEntity<String> updateMedication(@RequestBody String updateMedicationReqJson) {
-        return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.updateMedication(updateMedicationReqJson)));
-    }
-
-    @PostMapping("/medication/deletemedication")
-    public ResponseEntity<String> deleteMedication(@RequestBody String deleteMedicationReqJson) {
-        return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.deleteMedication(deleteMedicationReqJson)));
-    }
-
-    @PostMapping("/medication/lookupmedcatalog")
+    @PostMapping(value = "/medication/lookupmedcatalog", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> lookupMedCatalog(@RequestBody String requestJson) {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.lookupMedCatalog(requestJson)));
     }
 
-    @PostMapping("/medication/addmedcatalog")
+    @PostMapping(value = "/medication/addmedcatalog", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> addMedCatalog(@RequestBody String requestJson) {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.addMedCatalog(requestJson)));
     }
 
-    @PostMapping("/medication/updatemedcatalog")
+    @PostMapping(value = "/medication/updatemedcatalog", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> updateMedCatalog(@RequestBody String requestJson) {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.updateMedCatalog(requestJson)));
     }
 
-    @PostMapping("/medication/deletemedcatalog")
+    @PostMapping(value = "/medication/deletemedcatalog", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<String> deleteMedCatalog(@RequestBody String requestJson) {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.deleteMedCatalog(requestJson)));
     }

@@ -41,6 +41,14 @@ public class MenuService {
         this.jfkTemplateReader = jfkTemplateReader;
         this.userQuery = userQuery;
         this.lockExecutor = lockExecutor;
+
+        Map<Integer, Integer> itemOrder = new HashMap<>();
+        for (MenuItem item : menuMeta.getConfig().getMenuItemList()) {
+            if (item.getGroupId() == CONFIG_MENU_GROUP_ID) {
+                itemOrder.putIfAbsent(item.getFunctionId(), itemOrder.size());
+            }
+        }
+        this.configMenuItemOrder = Map.copyOf(itemOrder);
     }
 
     public GetDeptMenuConfigResp getDeptMenuConfig(String reqJson) {
@@ -496,8 +504,18 @@ public class MenuService {
     }
 
     public List<MenuGroup> getMenuGroups(String deptId) {
-        MenuConfigPB config = loadAndNormalizeMenuConfig(deptId);
-        return MenuMeta.getMenuGroups(config);
+        List<MenuGroup> groups = MenuMeta.getMenuGroups(loadAndNormalizeMenuConfig(deptId));
+        for (int index = 0; index < groups.size(); index++) {
+            MenuGroup group = groups.get(index);
+            if (group.getGroupId() != CONFIG_MENU_GROUP_ID) continue;
+
+            // 默认配置中的项按配置顺序展示，其余项沿用原顺序排在其后。
+            List<MenuItem> items = new ArrayList<>(group.getItemsList());
+            items.sort(Comparator.comparingInt(item ->
+                configMenuItemOrder.getOrDefault(item.getFunctionId(), Integer.MAX_VALUE)));
+            groups.set(index, group.toBuilder().clearItems().addAllItems(items).build());
+        }
+        return groups;
     }
 
     public MenuConfigPB loadAndNormalizeMenuConfig(String deptId) {
@@ -741,8 +759,10 @@ public class MenuService {
     }
 
     private static final int TEMPLATE_MENU_ITEM_START_ID = 10000;
+    private static final int CONFIG_MENU_GROUP_ID = 16;
 
     private final MenuMeta menuMeta;
+    private final Map<Integer, Integer> configMenuItemOrder;
     private final List<String> statusCodeMsgList;
     private SettingsStore settingsStore;
     private JfkTemplateReader jfkTemplateReader;

@@ -595,10 +595,6 @@ public class ProtoUtils {
         //    .score_group_aggregator = 9
         fields.add(ScoreGroupMetaPB.getDescriptor().findFieldByNumber(9));
 
-        // LookupMedicationResp
-        //    .medication = 2
-        fields.add(LookupMedicationResp.getDescriptor().findFieldByNumber(2));
-
         // LookupMedCatalogResp
         //    .medication = 2
         fields.add(LookupMedCatalogResp.getDescriptor().findFieldByNumber(2));

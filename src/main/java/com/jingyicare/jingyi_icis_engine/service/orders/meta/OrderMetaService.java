@@ -12,6 +12,7 @@ import lombok.extern.slf4j.Slf4j;
 import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.IntakeTypePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.EnumValue;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.GenericResp;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
@@ -78,10 +79,29 @@ public class OrderMetaService {
             .build();
     }
 
-    public GenericResp addMedCatalog(String requestJson) {
-        return writeGeneric(requestJson, AddMedCatalogReq.newBuilder(),
-            (AddMedCatalogReq req, String actor) ->
-                medicationCommand.addMedication(req.getMedication(), actor));
+    public AddMedCatalogResp addMedCatalog(String requestJson) {
+        return authenticatedRequest(requestJson, AddMedCatalogReq.newBuilder(),
+            code -> AddMedCatalogResp.newBuilder().setRt(returnCode(code)).build(),
+            (AddMedCatalogReq req, CurrentAccount account) -> {
+                MedicationPB input = req.getMedication();
+                if (!userQuery.canConfigureOrderMetadata(account.rbacAcctId())) {
+                    input = MedicationPB.newBuilder()
+                        .setCode(input.getCode())
+                        .setName(input.getName())
+                        .setSpec(input.getSpec())
+                        .setDose(input.getDose())
+                        .setDoseUnit(input.getDoseUnit())
+                        .setCompany(input.getCompany())
+                        .build();
+                }
+
+                Pair<StatusCode, MedicationCatalogEntryPB> result =
+                    medicationCommand.addMedication(input, account.autoAcctId());
+                AddMedCatalogResp.Builder resp = AddMedCatalogResp.newBuilder()
+                    .setRt(returnCode(result.getFirst()));
+                if (result.getFirst() == StatusCode.OK) resp.setMedication(result.getSecond());
+                return resp.build();
+            });
     }
 
     public GenericResp updateMedCatalog(String requestJson) {
@@ -93,7 +113,7 @@ public class OrderMetaService {
     public GenericResp deleteMedCatalog(String requestJson) {
         return writeGeneric(requestJson, DeleteMedCatalogReq.newBuilder(),
             (DeleteMedCatalogReq req, String actor) ->
-                medicationCommand.deleteMedication(req.getId()));
+                medicationCommand.deleteMedication(req.getId(), actor));
     }
 
     public LookupRouteResp lookupRoute(String requestJson) {

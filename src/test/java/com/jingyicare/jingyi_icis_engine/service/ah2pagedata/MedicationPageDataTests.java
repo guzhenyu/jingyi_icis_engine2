@@ -17,17 +17,18 @@ import org.springframework.transaction.annotation.Transactional;
 import com.jingyicare.jingyi_icis_engine.entity.medications.AdministrationRoute;
 import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationExecutionAction;
 import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationExecutionRecord;
+import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationCatalog;
 import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationExecutionRecordStat;
 import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationOrderGroup;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.repository.medications.AdministrationRouteRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicalOrderRepository;
+import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationCatalogRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionActionRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionRecordStatRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationFrequencyRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationOrderGroupRepository;
-import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationRepository;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringRecordStatsDailyRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
@@ -62,7 +63,7 @@ public class MedicationPageDataTests extends TestsBase {
         @Autowired DeptMonMetaService deptMonMetaService,
         @Autowired MonMetaService monMetaService,
         @Autowired LockExecutor lockExecutor,
-        @Autowired MedicationRepository medRepo,
+        @Autowired MedicationCatalogRepository catalogRepo,
         @Autowired MedicationOrderGroupRepository medOrdGroupRepo,
         @Autowired MedicationExecutionRecordRepository medExeRecRepo,
         @Autowired MedicationExecutionRecordStatRepository medExeRecStatRepo,
@@ -99,7 +100,7 @@ public class MedicationPageDataTests extends TestsBase {
         this.settingsStore = settingsStore;
         this.medConfig = medConfig;
         this.medService = medService;
-        this.medRepo = medRepo;
+        this.catalogRepo = catalogRepo;
         this.medOrdGroupRepo = medOrdGroupRepo;
         this.medExeRecRepo = medExeRecRepo;
         this.medExeRecStatRepo = medExeRecStatRepo;
@@ -130,6 +131,7 @@ public class MedicationPageDataTests extends TestsBase {
 
         PatientRecord patient = createPatient(9001L);
         String medCode = "med_ah2_manual_1";
+        MedicationCatalog catalog = saveManualMedication(medCode);
 
         String newOrderGroupReqJson = String.format(
             "{\"department_id\":\"%s\", " +
@@ -137,6 +139,7 @@ public class MedicationPageDataTests extends TestsBase {
              "\"dosageGroup\":{" +
                 "\"md\":[{" +
                     "\"code\":\"%s\"," +
+                    "\"catalogId\":\"%d\"," +
                     "\"name\":\"med_ah2_manual_1\"," +
                     "\"spec\":\"100ml:mg\"," +
                     "\"dose\":1.0," +
@@ -150,13 +153,13 @@ public class MedicationPageDataTests extends TestsBase {
              "\"order_time_iso8601\":\"2024-10-10T08:00:00+08:00\"," +
              "\"intake_vol_ml\":120.0," +
              "\"finish_time_iso8601\":\"2024-10-10T09:00:00+08:00\"}",
-            deptId, patient.getId(), medCode, ROUTE_OTHER, ROUTE_OTHER
+            deptId, patient.getId(), medCode, catalog.getId(), ROUTE_OTHER, ROUTE_OTHER
         );
 
         NewOrderGroupResp resp = medService.newOrderGroup(newOrderGroupReqJson);
         assertThat(resp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
 
-        MedicationExecutionRecord exeRecord = assertManualOrderBase(patient.getId(), medCode);
+        MedicationExecutionRecord exeRecord = assertManualOrderBase(patient.getId(), catalog);
         List<MedicationExecutionAction> actions = medExeActRepo.findByMedicationExecutionRecordId(exeRecord.getId());
         actions.sort(Comparator.comparing(MedicationExecutionAction::getId));
         assertThat(actions).hasSize(1);
@@ -169,6 +172,7 @@ public class MedicationPageDataTests extends TestsBase {
 
         PatientRecord patient = createPatient(9002L);
         String medCode = "med_ah2_manual_2";
+        MedicationCatalog catalog = saveManualMedication(medCode);
 
         String newOrderGroupReqJson = String.format(
             "{\"department_id\":\"%s\", " +
@@ -176,6 +180,7 @@ public class MedicationPageDataTests extends TestsBase {
              "\"dosageGroup\":{" +
                 "\"md\":[{" +
                     "\"code\":\"%s\"," +
+                    "\"catalogId\":\"%d\"," +
                     "\"name\":\"med_ah2_manual_2\"," +
                     "\"spec\":\"100ml:mg\"," +
                     "\"dose\":1.0," +
@@ -190,13 +195,13 @@ public class MedicationPageDataTests extends TestsBase {
              "\"administration_rate\":10.0," +
              "\"start_time_iso8601\":\"2024-10-10T09:00:00+08:00\"," +
              "\"finish_time_iso8601\":\"2024-10-10T10:00:00+08:00\"}",
-            deptId, patient.getId(), medCode, ROUTE_PUMP, ROUTE_PUMP
+            deptId, patient.getId(), medCode, catalog.getId(), ROUTE_PUMP, ROUTE_PUMP
         );
 
         NewOrderGroupResp resp = medService.newOrderGroup(newOrderGroupReqJson);
         assertThat(resp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
 
-        MedicationExecutionRecord exeRecord = assertManualOrderBase(patient.getId(), medCode);
+        MedicationExecutionRecord exeRecord = assertManualOrderBase(patient.getId(), catalog);
         List<MedicationExecutionAction> actions = medExeActRepo.findByMedicationExecutionRecordId(exeRecord.getId());
         actions.sort(Comparator.comparing(MedicationExecutionAction::getId));
         assertThat(actions).hasSize(2);
@@ -298,11 +303,16 @@ public class MedicationPageDataTests extends TestsBase {
         assertHisOrderTables(patient.getId(), groupId, medCode, queryStartUtc, queryEndUtc);
     }
 
-    private MedicationExecutionRecord assertManualOrderBase(Long pid, String medCode) {
-        assertThat(medRepo.findByCode(medCode)).isPresent();
+    private MedicationCatalog saveManualMedication(String code) {
+        return catalogRepo.save(MedicationTestUtils.newMedicationCatalog(
+            code, code, "100ml:mg", 1.0, "mg"));
+    }
 
+    private MedicationExecutionRecord assertManualOrderBase(Long pid, MedicationCatalog catalog) {
         List<MedicationOrderGroup> orderGroups = medOrdGroupRepo.findByPatientId(pid);
         assertThat(orderGroups).hasSize(1);
+        assertThat(ProtoUtils.decodeDosageGroup(orderGroups.getFirst().getMedicationDosageGroup())
+            .getMd(0).getCatalogId()).isEqualTo(catalog.getId());
 
         List<MedicationExecutionRecord> exeRecords = medExeRecRepo.findByPatientId(pid);
         assertThat(exeRecords).hasSize(1);
@@ -327,7 +337,8 @@ public class MedicationPageDataTests extends TestsBase {
         LocalDateTime queryStartUtc,
         LocalDateTime queryEndUtc
     ) {
-        assertThat(medRepo.findByCode(medCode)).isPresent();
+        assertThat(catalogRepo.findByCodeAndNameAndSpecAndCompanyAndDeletedFalse(
+            medCode, medCode, "100ml:mg", null)).isPresent();
         assertThat(medOrdGroupRepo.findByPatientIdAndGroupId(pid, groupId)).hasSize(1);
 
         List<MedicationExecutionRecord> exeRecords = medExeRecRepo.findByPatientId(pid);
@@ -418,7 +429,7 @@ public class MedicationPageDataTests extends TestsBase {
     private final SettingsStore settingsStore;
     private final MedicationConfig medConfig;
     private final MedicationService medService;
-    private final MedicationRepository medRepo;
+    private final MedicationCatalogRepository catalogRepo;
     private final MedicationOrderGroupRepository medOrdGroupRepo;
     private final MedicationExecutionRecordRepository medExeRecRepo;
     private final MedicationExecutionRecordStatRepository medExeRecStatRepo;

@@ -2,6 +2,7 @@ package com.jingyicare.jingyi_icis_engine.service.orders.meta.medications;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 
 import org.springframework.stereotype.Service;
 
@@ -24,7 +25,7 @@ public class MedicationReader {
 
     public List<MedicationCatalogEntryPB> searchMedications(String keyword, int limit) {
         SearchOptions options = SearchOptions.standard();
-        return catalogRepo.findAll().stream()
+        return catalogRepo.findAllByDeletedFalse().stream()
             .map(entry -> new SearchResult(entry, textSearchService.match(
                 keyword,
                 List.of(SearchField.literal(entry.getCode()), SearchField.pinyin(entry.getName()),
@@ -43,6 +44,15 @@ public class MedicationReader {
             .limit(limit == 0 ? Long.MAX_VALUE : limit)
             .map(result -> MedicationMapper.toMedicationCatalogEntryPB(result.entry()))
             .toList();
+    }
+
+    public Optional<MedicationCatalog> findById(long id) {
+        return catalogRepo.findById(id);
+    }
+
+    public boolean existsDeleted(String code, String name, String spec, String company) {
+        return catalogRepo.existsByCodeAndNameAndSpecAndCompanyAndDeletedTrue(
+            code, name, spec, MedicationMapper.normalizeCompany(company));
     }
 
     private record SearchResult(MedicationCatalog entry, SearchMatch match) {}

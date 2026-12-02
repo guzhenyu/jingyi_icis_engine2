@@ -9,6 +9,15 @@ final class MedicationFrequencyValidator {
     private MedicationFrequencyValidator() {}
 
     static Optional<String> findViolation(MedicationFrequencySpec spec) {
+        if (spec.getIsOnce()) {
+            if (spec.hasByWeek() || spec.hasByInterval() || spec.getTimeCount() > 0) {
+                return Optional.of("is_once cannot be combined with a schedule");
+            }
+            if (spec.getSupportNursingOrder() > 0) {
+                return Optional.of("is_once cannot be selected for nursing orders");
+            }
+            return Optional.empty();
+        }
         if (spec.hasByWeek() && spec.hasByInterval()) {
             return Optional.of("both by_week and by_interval are set");
         }

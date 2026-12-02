@@ -725,74 +725,6 @@ CREATE TABLE medication_order_validity_types ( --- 药物通道
     name VARCHAR(10)  -- 正常，已停止，已取消
 );
 
-CREATE TABLE medications_history (
-    id BIGSERIAL PRIMARY KEY,
-    code VARCHAR(255) NOT NULL,
-    name VARCHAR(255) NOT NULL,
-    spec VARCHAR(255) NOT NULL,
-    dose DOUBLE PRECISION NOT NULL,
-    dose_unit VARCHAR(255) NOT NULL,
-    package_count INTEGER,
-    package_unit VARCHAR(255),
-    should_calculate_rate BOOLEAN,
-    type INTEGER,
-    company VARCHAR(255),
-    price DOUBLE PRECISION,
-    created_at TIMESTAMP NOT NULL,
-    source VARCHAR(255) NOT NULL,
-    medical_order_id VARCHAR(255)
-);
-COMMENT ON TABLE medications_history IS '药品字典';
-COMMENT ON COLUMN medications_history.code IS '药品编码，对应于order.order_code';
-COMMENT ON COLUMN medications_history.name IS '药品名称，对应于order.order_name';
-COMMENT ON COLUMN medications_history.spec IS '规格 0.5g/支 500ml/瓶 1ml:2g 1ml:2g*10支 10ml:1g(10%)/支';
-COMMENT ON COLUMN medications_history.dose IS '剂量';
-COMMENT ON COLUMN medications_history.dose_unit IS '剂量单位（enum） 支 瓶 g mg';
-COMMENT ON COLUMN medications_history.package_count IS '包装数量';
-COMMENT ON COLUMN medications_history.package_unit IS '包装单位（enum） 支 袋 瓶';
-COMMENT ON COLUMN medications_history.should_calculate_rate IS '是否需要计算药速 ug(药)/kg(体重)/min 实施配置';
-COMMENT ON COLUMN medications_history.type IS '对应于medication_type 抗生素、毒麻药 后期配置';
-COMMENT ON COLUMN medications_history.company IS '生产厂家';
-COMMENT ON COLUMN medications_history.price IS '价格';
-COMMENT ON COLUMN medications_history.created_at IS '创建时间';
-COMMENT ON COLUMN medications_history.source IS '数据来源，如果是medical_orders，则medical_order_id字段需要更新';
-COMMENT ON COLUMN medications_history.medical_order_id IS '医嘱ID，如果由medical_orders表中的记录更新，则更新这个字段';
-CREATE INDEX idx_medications_history_code ON medications_history (code);
-
-CREATE TABLE medications (
-    code VARCHAR(255) NOT NULL PRIMARY KEY,
-    name VARCHAR(255) NOT NULL,
-    spec VARCHAR(255) NOT NULL,
-    dose DOUBLE PRECISION NOT NULL,
-    dose_unit VARCHAR(255) NOT NULL,
-    package_count INTEGER,
-    package_unit VARCHAR(255),
-    should_calculate_rate BOOLEAN,
-    type INTEGER,
-    company VARCHAR(255),
-    price DOUBLE PRECISION,
-    created_at TIMESTAMP NOT NULL,
-    created_by VARCHAR(255),
-    confirmed BOOLEAN NOT NULL,
-    confirmed_by VARCHAR(255)
-);
-COMMENT ON TABLE medications IS '药品字典';
-COMMENT ON COLUMN medications.code IS '药品编码，对应于order.order_code';
-COMMENT ON COLUMN medications.name IS '药品名称，对应于order.order_name';
-COMMENT ON COLUMN medications.spec IS '规格 0.5g/支 500ml/瓶 1ml:2g 1ml:2g*10支 10ml:1g(10%)/支';
-COMMENT ON COLUMN medications.dose IS '剂量';
-COMMENT ON COLUMN medications.dose_unit IS '剂量单位（enum） 支 瓶 g mg';
-COMMENT ON COLUMN medications.package_count IS '包装数量';
-COMMENT ON COLUMN medications.package_unit IS '包装单位（enum） 支 袋 瓶';
-COMMENT ON COLUMN medications.should_calculate_rate IS '是否需要计算药速 ug(药)/kg(体重)/min 实施配置';
-COMMENT ON COLUMN medications.type IS '对应于 medication_type 抗生素、毒麻药 后期配置';
-COMMENT ON COLUMN medications.company IS '生产厂家';
-COMMENT ON COLUMN medications.price IS '价格';
-COMMENT ON COLUMN medications.created_at IS '创建时间，与medications_history.created_at保持一致';
-COMMENT ON COLUMN medications.created_by IS '创建人';
-COMMENT ON COLUMN medications.confirmed IS '本条药品信息是否被医护核准';
-COMMENT ON COLUMN medications.confirmed_by IS '医嘱ID，如果由medical_orders表中的记录更新，则更新这个字段';
-
 CREATE TABLE medication_catalog (
     id BIGSERIAL PRIMARY KEY,
     code VARCHAR(255) NOT NULL,
@@ -810,8 +742,13 @@ CREATE TABLE medication_catalog (
     created_by VARCHAR(255),
     confirmed BOOLEAN NOT NULL DEFAULT false,
     confirmed_by VARCHAR(255),
-    CONSTRAINT uq_medication_catalog_identity UNIQUE NULLS NOT DISTINCT (code, name, spec, company)
+    is_deleted BOOLEAN NOT NULL DEFAULT false,
+    deleted_by VARCHAR(255),
+    deleted_at TIMESTAMP
 );
+CREATE UNIQUE INDEX uq_medication_catalog_active_identity
+    ON medication_catalog (code, name, spec, company) NULLS NOT DISTINCT
+    WHERE is_deleted = false;
 CREATE INDEX idx_medication_catalog_type ON medication_catalog (type);
 COMMENT ON TABLE medication_catalog IS '药品目录';
 COMMENT ON COLUMN medication_catalog.company IS '生产厂家，NULL 表示未知';
@@ -4415,8 +4352,6 @@ COMMENT ON COLUMN patient_settings.modified_by IS '最后修改人';
 -- drop table if exists medical_orders;
 -- drop table if exists administration_routes;
 -- drop table if exists medication_frequencies;
--- drop table if exists medications;
--- drop table if exists medications_history;
 -- drop table if exists medication_order_validity_types;
 -- drop table if exists medication_execution_action_types;
 -- drop table if exists medication_channels;

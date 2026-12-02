@@ -566,43 +566,6 @@ public class PatientService {
     }
 
     @Transactional
-    public PatientRecord getPatientRecordInIcu(Long patientId) {
-        Optional<PatientRecord> optPatient = patientRecordRepository.findById(patientId);
-        if (!optPatient.isPresent()) {
-            log.error("Patient record not found for patientId: {}", patientId);
-            return null;
-        }
-
-        PatientRecord patient = optPatient.get();
-        if (patient.getAdmissionStatus() != ADMISSION_STATUS_ADMITTED) {
-            log.error("Patient is not in ICU for patientId: {}", patientId);
-            return null;
-        }
-
-        if (patient.getAdmissionTime() == null) {
-            log.error("Admission time not found for patientId: {}", patientId);
-            return null;
-        }
-
-        if (StrUtils.isBlank(patient.getDeptId())) {
-            log.error("Dept id not found for patientId: {}", patientId);
-            return null;
-        }
-
-        return patient;
-    }
-
-    @Transactional
-    public List<PatientRecord> getAllPatientsInIcu(String deptId) {
-        List<PatientRecord> patients = patientRecordRepository.findByDeptIdAndAdmissionStatus(
-            deptId, ADMISSION_STATUS_ADMITTED);
-        if (patients.isEmpty()) {
-            log.warn("No patients found in ICU");
-        }
-        return patients;
-    }
-
-    @Transactional
     public List<PatientRecord> getPatientRecords(String deptId, LocalDateTime queryStartUtc, LocalDateTime queryEndUtc) {
         // 查找条件
         // - 科室ID

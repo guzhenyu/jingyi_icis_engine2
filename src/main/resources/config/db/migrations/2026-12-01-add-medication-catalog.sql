@@ -1,6 +1,6 @@
 BEGIN;
 
-CREATE TABLE IF NOT EXISTS medication_catalog (
+CREATE TABLE medication_catalog (
     id BIGSERIAL PRIMARY KEY,
     code VARCHAR(255) NOT NULL,
     name VARCHAR(255) NOT NULL,
@@ -17,9 +17,14 @@ CREATE TABLE IF NOT EXISTS medication_catalog (
     created_by VARCHAR(255),
     confirmed BOOLEAN NOT NULL DEFAULT false,
     confirmed_by VARCHAR(255),
-    CONSTRAINT uq_medication_catalog_identity UNIQUE NULLS NOT DISTINCT (code, name, spec, company)
+    is_deleted BOOLEAN NOT NULL DEFAULT false,
+    deleted_by VARCHAR(255),
+    deleted_at TIMESTAMP
 );
-CREATE INDEX IF NOT EXISTS idx_medication_catalog_type ON medication_catalog (type);
+CREATE UNIQUE INDEX uq_medication_catalog_active_identity
+    ON medication_catalog (code, name, spec, company) NULLS NOT DISTINCT
+    WHERE is_deleted = false;
+CREATE INDEX idx_medication_catalog_type ON medication_catalog (type);
 COMMENT ON TABLE medication_catalog IS '药品目录';
 COMMENT ON COLUMN medication_catalog.company IS '生产厂家，NULL 表示未知';
 
@@ -42,9 +47,7 @@ SELECT
     COALESCE(m.price, 0.0),
     m.created_at, m.created_by, m.confirmed, m.confirmed_by
 FROM medications m
-LEFT JOIN medication_types t ON t.id = m.type
--- 相同四元组保留已有目录记录，避免覆盖回填前的人工录入。
-ON CONFLICT ON CONSTRAINT uq_medication_catalog_identity DO NOTHING;
+LEFT JOIN medication_types t ON t.id = m.type;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE medication_catalog TO jingyi_icis_engine;
 GRANT USAGE, SELECT ON SEQUENCE medication_catalog_id_seq TO jingyi_icis_engine;

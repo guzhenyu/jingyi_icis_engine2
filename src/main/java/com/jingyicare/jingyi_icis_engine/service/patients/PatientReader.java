@@ -13,6 +13,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -27,6 +28,7 @@ import com.jingyicare.jingyi_icis_engine.service.patients.bed.BedMapper;
 import com.jingyicare.jingyi_icis_engine.service.patients.bed.BedMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.bed.BedMetaReader.BedKey;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
+import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 
 @Service
 @Slf4j
@@ -49,6 +51,43 @@ public class PatientReader {
         if (patientIds.isEmpty()) return Map.of();
         return patientRepo.findByIdIn(patientIds.stream().distinct().toList()).stream()
             .collect(Collectors.toMap(PatientRecord::getId, Function.identity()));
+    }
+
+    @Transactional
+    public PatientRecord getPatientRecordInIcu(Long patientId) {
+        Optional<PatientRecord> optPatient = patientRepo.findById(patientId);
+        if (optPatient.isEmpty()) {
+            log.error("Patient record not found for patientId: {}", patientId);
+            return null;
+        }
+
+        PatientRecord patient = optPatient.get();
+        if (patient.getAdmissionStatus() != ADMISSION_STATUS_ADMITTED) {
+            log.error("Patient is not in ICU for patientId: {}", patientId);
+            return null;
+        }
+
+        if (patient.getAdmissionTime() == null) {
+            log.error("Admission time not found for patientId: {}", patientId);
+            return null;
+        }
+
+        if (StrUtils.isBlank(patient.getDeptId())) {
+            log.error("Dept id not found for patientId: {}", patientId);
+            return null;
+        }
+
+        return patient;
+    }
+
+    @Transactional
+    public List<PatientRecord> getAllPatientsInIcu(String deptId) {
+        List<PatientRecord> patients = patientRepo.findByDeptIdAndAdmissionStatus(
+            deptId, ADMISSION_STATUS_ADMITTED);
+        if (patients.isEmpty()) {
+            log.warn("No patients found in ICU");
+        }
+        return patients;
     }
 
     public StatusCode validateTime(PatientRecord patientRecord, LocalDateTime timepoint) {

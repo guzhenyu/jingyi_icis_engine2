@@ -96,11 +96,15 @@ public class NursingOrderSyncService {
             return StatusCode.OK;
         }
 
-        MedicationFrequency freq = medFreqRepo.findByCodeAndIsDeletedFalse(medicalOrder.getFreqCode()).orElse(null);
+        MedicationFrequency freq = medFreqRepo.findByCodeAndIsDeletedFalse(medicalOrder.getFreqCode())
+            .orElse(null);
         if (freq != null && !Boolean.TRUE.equals(freq.getSupportNursingOrder())) {
-            log.error("Nursing order frequency is not supported, orderId={}, freqCode={}",
-                medicalOrder.getOrderId(), medicalOrder.getFreqCode());
-            return StatusCode.NURSING_ORDER_FREQUENCY_NOT_EXISTS;
+            MedicationFrequencySpec freqSpec = ProtoUtils.decodeFreqSpec(freq.getFreqSpec());
+            if (freqSpec == null || !freqSpec.getIsOnce()) {
+                log.error("Nursing order frequency is not supported, orderId={}, freqCode={}",
+                    medicalOrder.getOrderId(), medicalOrder.getFreqCode());
+                return StatusCode.NURSING_ORDER_FREQUENCY_NOT_EXISTS;
+            }
         }
 
         NursingOrder nursingOrder = orderRepo.findByMedicalOrderId(medicalOrder.getOrderId()).orElse(null);

@@ -40,7 +40,6 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonMapper;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
-import com.jingyicare.jingyi_icis_engine.service.patients.PatientService;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientTubeImpl;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
@@ -58,7 +57,6 @@ public class PatientMonMetaService {
         PatientMonitoringGroupRepository patientGroupRepository,
         PatientMonitoringGroupParamRepository patientGroupParamRepository,
         UserQuery userQuery,
-        PatientService patientService,
         PatientTubeImpl patientTubeImpl,
         MonEnums monEnums,
         LockExecutor lockExecutor,
@@ -72,7 +70,6 @@ public class PatientMonMetaService {
         this.patientGroupRepository = patientGroupRepository;
         this.patientGroupParamRepository = patientGroupParamRepository;
         this.userQuery = userQuery;
-        this.patientService = patientService;
         this.patientTubeImpl = patientTubeImpl;
         this.monEnums = monEnums;
         this.lockExecutor = lockExecutor;
@@ -295,7 +292,7 @@ public class PatientMonMetaService {
         }
 
         String deptId = req.getDeptId();
-        List<Long> pids = patientService.getAllPatientsInIcu(deptId).stream()
+        List<Long> pids = patientReader.getAllPatientsInIcu(deptId).stream()
             .map(PatientRecord::getId).toList();
         for (long pid : pids) {
             syncPatientGroupsFromDept(pid, deptId, account.autoAcctId());
@@ -359,7 +356,6 @@ public class PatientMonMetaService {
     private final PatientMonitoringGroupRepository patientGroupRepository;
     private final PatientMonitoringGroupParamRepository patientGroupParamRepository;
     private final UserQuery userQuery;
-    private final PatientService patientService;
     private final PatientTubeImpl patientTubeImpl;
     private final MonEnums monEnums;
     private final LockExecutor lockExecutor;

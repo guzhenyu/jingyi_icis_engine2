@@ -336,6 +336,46 @@ class MenuServiceTests {
         verify(store, never()).saveMenuConfigPB(anyString(), any(), anyString());
     }
 
+    @Test
+    void configurationGroupUsesDefaultDisplayOrderWithoutChangingStoredMenus() {
+        int configurationGroupId = 16;
+        MenuItem basic = MenuItem.newBuilder().setFunctionId(29).setName("基础功能配置")
+            .setGroupId(configurationGroupId).build();
+        MenuItem orders = MenuItem.newBuilder().setFunctionId(52).setName("医嘱配置")
+            .setGroupId(configurationGroupId).build();
+        MenuItem dictionary = MenuItem.newBuilder().setFunctionId(30).setName("字典配置")
+            .setGroupId(configurationGroupId).build();
+        MenuGroup configuration = MenuGroup.newBuilder().setGroupId(configurationGroupId)
+            .setName("配置").setIsLeafGroup(true).addAllItems(List.of(basic, orders, dictionary))
+            .build();
+        Config originalDefaults = protoConfig.getConfig();
+        UserConfigPB user = originalDefaults.getUser();
+        when(protoConfig.getConfig()).thenReturn(originalDefaults.toBuilder().setUser(
+            user.toBuilder().setMenu(user.getMenu().toBuilder().addGroup(configuration))).build());
+        MenuMeta configuredMeta = new MenuMeta(protoConfig);
+        service = new MenuService(
+            protoConfig, configuredMeta, store, reader, userQuery, lockExecutor);
+
+        MenuItem renamedOrders = orders.toBuilder().setName("院内医嘱配置").build();
+        MenuItem moved = baseConfig.getMenuItem(0).toBuilder()
+            .setGroupId(configurationGroupId).build();
+        MenuItem otherBuiltin = baseConfig.getMenuItem(1);
+        MenuItem custom = separated(10002, configurationGroupId, 501, "模板一");
+        MenuItem otherCustom = separated(10001, GROUP, 502, "模板二");
+        when(store.getMenuConfigPB(DEPT)).thenReturn(configuredMeta.getConfig().toBuilder()
+            .setDeptId(DEPT).clearMenuItem().addAllMenuItem(List.of(
+                custom, basic, dictionary, otherCustom, moved, renamedOrders, otherBuiltin))
+            .build());
+
+        List<MenuGroup> groups = service.getMenuGroups(DEPT);
+
+        assertThat(groups.get(1).getItemsList())
+            .containsExactly(basic, renamedOrders, dictionary, custom, moved);
+        assertThat(groups.get(0).getSubGroup(0).getItemsList())
+            .containsExactly(otherCustom, otherBuiltin);
+        verify(store, never()).saveMenuConfigPB(anyString(), any(), anyString());
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {-1, 0})
     void unassignedBuiltinItemsCannotBeRenamed(int groupId) {

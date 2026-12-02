@@ -3,168 +3,38 @@ package com.jingyicare.jingyi_icis_engine.service.medications;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 
-import java.time.LocalDateTime;
-import java.util.Optional;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
-
-import com.jingyicare.jingyi_icis_engine.entity.medications.*;
-import com.jingyicare.jingyi_icis_engine.repository.medications.*;
+import com.jingyicare.jingyi_icis_engine.entity.medications.AdministrationRoute;
+import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationCatalog;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.MedicationCatalogEntryPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.AdministrationRoutePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.DosageGroupExtPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosagePB;
+import com.jingyicare.jingyi_icis_engine.repository.medications.AdministrationRouteRepository;
+import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationCatalogRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
-import com.jingyicare.jingyi_icis_engine.testutils.*;
-import com.jingyicare.jingyi_icis_engine.utils.*;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.medications.MedicationReader;
+import com.jingyicare.jingyi_icis_engine.testutils.MedicationTestUtils;
+import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
+import com.jingyicare.jingyi_icis_engine.utils.Consts;
 
 public class MedicationDictionaryTests extends TestsBase {
     @Test
-    public void testUpdateFailedByIncompleteData() {
-        final String medCode = "med_mdtcode_1";
-        // 检查测试环境
-        assertThat(medRepo.findByCode(medCode)).isEmpty();
-        assertThat(medHisRepo.findByCode(medCode)).isEmpty();
-
-        // name is null
-        MedicalOrder order = newMedicalOrder(
-            medCode, null, "med_spec_1", 1.0, "mg", "med_type_1", "order_id_1", "route_1", "route_1");
-        medDict.updateIfNecessary(deptId, order);
-        assertThat(medRepo.findByCode(medCode)).isEmpty();
-        assertThat(medHisRepo.findByCode(medCode)).isEmpty();
-
-        // spec is null.
-        order = newMedicalOrder(
-            medCode, "med_name_1", null, 1.0, "mg", "med_type_1", "order_id_1", "route_1", "route_1");
-        medDict.updateIfNecessary(deptId, order);
-        assertThat(medRepo.findByCode(medCode)).isEmpty();
-        assertThat(medHisRepo.findByCode(medCode)).isEmpty();
-
-        // dose is null.
-        order = newMedicalOrder(
-            medCode, "med_name_1", "med_spec_1", null, "mg", "med_type_1", "order_id_1", "route_1", "route_1");
-        medDict.updateIfNecessary(deptId, order);
-        assertThat(medRepo.findByCode(medCode)).isEmpty();
-        assertThat(medHisRepo.findByCode(medCode)).isEmpty();
-
-        // doseUnit is null.
-        order = newMedicalOrder(
-            medCode, "med_name_1", "med_spec_1", 1.0, null, "med_type_1", "order_id_1", "route_1", "route_1");
-        medDict.updateIfNecessary(deptId, order);
-        assertThat(medRepo.findByCode(medCode)).isEmpty();
-        assertThat(medHisRepo.findByCode(medCode)).isEmpty();
-
-        // orderId is null.
-        order = newMedicalOrder(
-            medCode, "med_name_1", "med_spec_1", 1.0, "mg", "med_type_1", null, "route_1", "route_1");
-        medDict.updateIfNecessary(deptId, order);
-        assertThat(medRepo.findByCode(medCode)).isEmpty();
-        assertThat(medHisRepo.findByCode(medCode)).isEmpty();
-
-        // All fields are ready.
-        order = newMedicalOrder(
-            medCode, "med_name_1", "med_spec_1", 1.0, "mg", "med_type_1", "order_id_1", "route_1", "route_1");
-        medDict.updateIfNecessary(deptId, order);
-        assertThat(medRepo.findByCode(medCode)).isNotEmpty();
-        assertThat(medHisRepo.findByCode(medCode)).isNotEmpty();
-    }
-
-    @Test
-    public void testUpdateSuccess() {
-        final String medCode = "med_mdtcode_2";
-        // 检查测试环境
-        assertThat(medRepo.findByCode(medCode)).isEmpty();
-        assertThat(medHisRepo.findByCode(medCode)).isEmpty();
-
-        // 通过医嘱新增一条药品
-        MedicalOrder order = newMedicalOrder(
-            medCode, "med_name_2", "med_spec_2", 2.0, "mg", "med_type_2", "order_id_2", "route_1", "route_1");
-        medDict.updateIfNecessary(deptId, order);
-
-        Optional<Medication> optMed = medRepo.findByCode(medCode);
-        assertThat(optMed).isNotEmpty();
-        Medication med = optMed.get();
-        assertThat(med.getName()).isEqualTo("med_name_2");
-        assertThat(med.getSpec()).isEqualTo("med_spec_2");
-        assertThat(med.getDose()).isEqualTo(2.0);
-        assertThat(med.getDoseUnit()).isEqualTo("mg");
-        final LocalDateTime medCreatedAt = med.getCreatedAt();
-        assertThat(med.getConfirmed()).isFalse();
-        assertThat(med.getConfirmedBy()).isEqualTo("");
-
-        List<MedicationHistory> medHisList = medHisRepo.findByCode(medCode);
-        assertThat(medHisList).hasSize(1);
-        MedicationHistory medHis = medHisList.get(0);
-        assertThat(medHis.getName()).isEqualTo("med_name_2");
-        assertThat(medHis.getSpec()).isEqualTo("med_spec_2");
-        assertThat(medHis.getDose()).isEqualTo(2.0);
-        assertThat(medHis.getDoseUnit()).isEqualTo("mg");
-        assertThat(medHis.getCreatedAt()).isEqualTo(medCreatedAt);
-        assertThat(medHis.getSource()).isEqualTo("medical_orders");
-        assertThat(medHis.getMedicalOrderId()).isEqualTo("order_id_2");
-
-        // 确认医嘱
-        med.setConfirmed(true);
-        med.setConfirmedBy("system");
-        med.setCompany("company");
-        medRepo.save(med);
-        optMed = medRepo.findByCode(medCode);
-        assertThat(optMed).isNotEmpty();
-        med = optMed.get();
-        assertThat(med.getName()).isEqualTo("med_name_2");
-        assertThat(med.getCompany()).isEqualTo("company");
-        assertThat(med.getConfirmed()).isTrue();
-        assertThat(med.getConfirmedBy()).isEqualTo("system");
-
-        // 通过医嘱更新药品信息
-        order = newMedicalOrder(
-            medCode, "med_name_3", "med_spec_3", 3.0, "ug", "med_type_3", "order_id_3", "route_1", "route_1");
-        medDict.updateIfNecessary(deptId, order);
-        optMed = medRepo.findByCode(medCode);
-        assertThat(optMed).isNotEmpty();
-        med = optMed.get();
-        assertThat(med.getName()).isEqualTo("med_name_3");
-        assertThat(med.getSpec()).isEqualTo("med_spec_3");
-        assertThat(med.getDose()).isEqualTo(2.0);  // 不更新剂量
-        assertThat(med.getDoseUnit()).isEqualTo("ug");
-        assertThat(med.getCompany()).isEqualTo("company");
-        assertThat(med.getConfirmed()).isFalse();
-        assertThat(med.getConfirmedBy()).isEqualTo("");
-
-        medHisList = medHisRepo.findByCode(medCode);
-        assertThat(medHisList).hasSize(2);
-        medHis = medHisList.get(0);
-        assertThat(medHis.getName()).isEqualTo("med_name_3");
-        assertThat(medHis.getSpec()).isEqualTo("med_spec_3");
-        assertThat(medHis.getDose()).isEqualTo(3.0);
-        assertThat(medHis.getDoseUnit()).isEqualTo("ug");
-        assertThat(medHis.getCreatedAt()).isEqualTo(med.getCreatedAt());
-        assertThat(medHis.getSource()).isEqualTo("medical_orders");
-        assertThat(medHis.getMedicalOrderId()).isEqualTo("order_id_3");
-
-        // 对于一致的记录，不做更新
-        medDict.updateIfNecessary(deptId, order);
-        medHisList = medHisRepo.findByCode(medCode);
-        assertThat(medHisList).hasSize(2);
-        medHis = medHisList.get(0);
-        assertThat(medHis.getName()).isEqualTo("med_name_3");
-        medHis = medHisList.get(1);
-        assertThat(medHis.getName()).isEqualTo("med_name_2");
-    }
-
-    @Test
     public void testQueryMedications() {
-        Medication medication = MedicationTestUtils.newMedication("med_Code_101", "med_mdt氯化钙_Cacl", "100ml:2mg", 3.0, "mg");
-        medRepo.save(medication);
-        medication = MedicationTestUtils.newMedication("med_Code_102", "med_mdt氯化钠_Nacl", "100ml:2mg", 3.0, "mg");
-        medRepo.save(medication);
+        MedicationCatalog calcium = catalogRepo.save(MedicationTestUtils.newMedicationCatalog(
+            "med_Code_101", "med_mdt氯化钙_Cacl", "100ml:2mg", 3.0, "mg"));
+        MedicationCatalog sodium = catalogRepo.save(MedicationTestUtils.newMedicationCatalog(
+            "med_Code_102", "med_mdt氯化钠_Nacl", "100ml:2mg", 3.0, "mg"));
 
-        medConfig.refresh();
-
-        List<MedicationDosagePB> dosages = medDict.lookupMedication("mdt氯化钠");
-        assertThat(dosages).hasSize(1);
-        MedicationDosagePB dosage = dosages.get(0);
+        List<MedicationCatalogEntryPB> results = medicationReader.searchMedications("mdt氯化钠", 0);
+        assertThat(results).hasSize(1);
+        assertThat(results.getFirst().getId()).isEqualTo(sodium.getId());
+        MedicationDosagePB dosage = results.getFirst().getMedication().getDosage();
         assertThat(dosage.getCode()).isEqualTo("med_Code_102");
         assertThat(dosage.getName()).isEqualTo("med_mdt氯化钠_Nacl");
         assertThat(dosage.getSpec()).isEqualTo("100ml:2mg");
@@ -173,23 +43,23 @@ public class MedicationDictionaryTests extends TestsBase {
         assertThat(dosage.getIntakeVolMl()).isEqualTo(150.0);
         assertThat(dosage.getNameInitials()).isEqualTo("med_mdtlhn_nacl");
 
-        dosages = medDict.lookupMedication("mdt氯化钠_n");
-        assertThat(dosages).hasSize(1);
+        assertThat(medicationReader.searchMedications("mdt氯化钠_n", 0))
+            .extracting(MedicationCatalogEntryPB::getId).containsExactly(sodium.getId());
+        assertThat(medicationReader.searchMedications("CODE_102", 0))
+            .extracting(MedicationCatalogEntryPB::getId).containsExactly(sodium.getId());
+        assertThat(medicationReader.searchMedications("med_mdt氯化钾", 0)).isEmpty();
+        assertThat(medicationReader.searchMedications("med_mdtlh", 0))
+            .extracting(MedicationCatalogEntryPB::getId)
+            .containsExactlyInAnyOrder(calcium.getId(), sodium.getId());
+        assertThat(medicationReader.searchMedications("med_mdtlh", 1)).hasSize(1);
+        assertThat(medicationReader.searchMedications("", 0))
+            .extracting(MedicationCatalogEntryPB::getId).contains(calcium.getId(), sodium.getId());
+        assertThat(medicationReader.searchMedications(null, 0))
+            .extracting(MedicationCatalogEntryPB::getId).contains(calcium.getId(), sodium.getId());
 
-        dosages = medDict.lookupMedication("code_102");
-        assertThat(dosages).hasSize(1);
-
-        dosages = medDict.lookupMedication("氯化钾");
-        assertThat(dosages).hasSize(0);
-
-        dosages = medDict.lookupMedication("med_mdtlh");
-        assertThat(dosages).hasSize(2);
-
-        dosages = medDict.lookupMedication("");
-        assertThat(dosages.size() >= 2).isTrue();
-
-        dosages = medDict.lookupMedication(null);
-        assertThat(dosages.size() >= 2).isTrue();
+        sodium.setDeleted(true);
+        catalogRepo.save(sodium);
+        assertThat(medicationReader.searchMedications("code_102", 0)).isEmpty();
     }
 
     @Test
@@ -210,8 +80,6 @@ public class MedicationDictionaryTests extends TestsBase {
             INTAKE_TYPE_INTRAVENOUS/*intakeTypeId*/, true/*isValid*/
         );
         routeRepo.save(route);
-
-        medConfig.refresh();
 
         List<AdministrationRoutePB> routes = administrationReader.lookupRoute(deptId, "code_101");
         assertThat(routes).hasSize(1);
@@ -288,28 +156,10 @@ public class MedicationDictionaryTests extends TestsBase {
         );
 
         for (LiquidVolumeTestCase testCase : caseList) {
-            double actualVol = medDict.calculateLiquidVolume(testCase.spec, testCase.dose, testCase.doseUnit);
+            double actualVol = MedicationDictionary.calculateLiquidVolume(
+                testCase.spec, testCase.dose, testCase.doseUnit);
             assertThat(actualVol).isCloseTo(testCase.expectedVol, within(Consts.EPS));
         }
-    }
-
-    private MedicalOrder newMedicalOrder(
-        String code, String name, String spec,
-        Double dose, String doseUnit, String medicationType, String orderId,
-        String routeCode, String routeName
-    ) {
-        MedicalOrder order = new MedicalOrder();
-        order.setDeptId(deptId);
-        order.setOrderCode(code);
-        order.setOrderName(name);
-        order.setSpec(spec);
-        order.setDose(dose);
-        order.setDoseUnit(doseUnit);
-        order.setMedicationType(medicationType);
-        order.setOrderId(orderId);
-        order.setAdministrationRouteCode(routeCode);
-        order.setAdministrationRouteName(routeName);
-        return order;
     }
 
     private static class SolidMgTestCase {
@@ -356,7 +206,7 @@ public class MedicationDictionaryTests extends TestsBase {
         );
 
         for (SolidMgTestCase tc : caseList) {
-            double actual = medDict.calculateSolidMg(tc.spec, tc.dose, tc.doseUnit);
+            double actual = MedicationDictionary.calculateSolidMg(tc.spec, tc.dose, tc.doseUnit);
             assertThat(actual).isCloseTo(tc.expectedMg, within(Consts.EPS));
         }
     }
@@ -548,10 +398,8 @@ public class MedicationDictionaryTests extends TestsBase {
     private final String deptId = "10035";
 
     @Autowired private ConfigProtoService protoService;
-    @Autowired private MedicationDictionary medDict;
     @Autowired private AdministrationReader administrationReader;
-    @Autowired private MedicationConfig medConfig;
-    @Autowired private MedicationRepository medRepo;
-    @Autowired private MedicationHistoryRepository medHisRepo;
+    @Autowired private MedicationReader medicationReader;
+    @Autowired private MedicationCatalogRepository catalogRepo;
     @Autowired private AdministrationRouteRepository routeRepo;
 }

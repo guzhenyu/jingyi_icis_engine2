@@ -48,7 +48,6 @@ public class NursingOrderService {
         @Autowired ConfigProtoService protoService,
         @Autowired UserQuery userQuery,
         @Autowired SettingsStore settingsStore,
-        @Autowired PatientService patientService,
         @Autowired PatientReader patientReader,
         @Autowired MedicationFrequencyReader frequencyReader,
         @Autowired NursingOrderConfig orderConfig,
@@ -65,7 +64,6 @@ public class NursingOrderService {
         this.protoService = protoService;
         this.userQuery = userQuery;
         this.settingsStore = settingsStore;
-        this.patientService = patientService;
         this.patientReader = patientReader;
         this.frequencyReader = frequencyReader;
         this.orderConfig = orderConfig;
@@ -949,7 +947,7 @@ public class NursingOrderService {
 
         // 查询病人
         final Long pid = req.getPid();
-        final PatientRecord patientRecord = patientService.getPatientRecordInIcu(pid);
+        final PatientRecord patientRecord = patientReader.getPatientRecordInIcu(pid);
         if (patientRecord == null) {
             log.error("PatientRecord not found: ", pid);
             return AddNursingOrdersResp.newBuilder()
@@ -1272,7 +1270,7 @@ public class NursingOrderService {
         for (NursingOrder order : orders) {
             List<NursingExecutionRecord> records = new ArrayList<>();
             MedicationFrequencySpec frequency =
-                frequencyReader.findActiveByCode(order.getMedicationFreqCode()).orElse(null);
+                frequencyReader.findSchedulingSpec(order.getMedicationFreqCode()).orElse(null);
             List<LocalDateTime> planTimes = getPlanTimes(
                 inIcu, shiftSettings, frequency,
                 order.getId(), order.getDurationType() == 1, order.getOrderTime(), order.getStopTime(),
@@ -1536,7 +1534,6 @@ public class NursingOrderService {
     private final ConfigProtoService protoService;
     private final UserQuery userQuery;
     private final SettingsStore settingsStore;
-    private final PatientService patientService;
     private final PatientReader patientReader;
     private final MedicationFrequencyReader frequencyReader;
     private final NursingOrderConfig orderConfig;

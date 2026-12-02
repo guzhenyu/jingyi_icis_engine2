@@ -36,7 +36,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
         @Autowired ConfigProtoService configProtoService,
         @Autowired SettingsStore settingsStore,
         @Autowired MedicationConfig medCfg,
-        @Autowired MedicationDictionary medDict
+        @Autowired MedicationCatalogRepository catalogRepo
     ) {
         this.deptId = "10003";
 
@@ -47,7 +47,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
         this.configProtoService = configProtoService;
         this.settingsStore = settingsStore;
         this.medCfg = medCfg;
-        this.medDict = medDict;
+        this.catalogRepo = catalogRepo;
         this.patientTestUtils = new PatientTestUtils();
         this.medTestUtils = new MedicationTestUtils(configProtoService.getConfig().getMedication(), freqRepo);
         this.ONE_TIME_EXECUTION_STOP_STRATEGY_IGNORE = configProtoService.getConfig()
@@ -391,10 +391,10 @@ public class OrderGroupGeneratorTests extends TestsBase {
         assertThat(dosage.getDoseUnit()).isEqualTo("g");
         assertThat(dosage.getType()).isEqualTo("med_type_2");
 
-        List<String> medCodeList = medDict.findUnconfirmedMedications().stream()
-            .map(med -> med.getCode()).toList();
-        assertThat(medCodeList).contains("med_code_3");
-        assertThat(medCodeList).contains("med_code_4");
+        assertThat(catalogRepo.findByCodeAndNameAndSpecAndCompanyAndDeletedFalse(
+            "med_code_3", "med_name_3", "spec_1", null)).isPresent();
+        assertThat(catalogRepo.findByCodeAndNameAndSpecAndCompanyAndDeletedFalse(
+            "med_code_4", "med_name_4", "spec_2", null)).isPresent();
     }
 
     @Test
@@ -672,10 +672,10 @@ public class OrderGroupGeneratorTests extends TestsBase {
         assertThat(StrUtils.isBlank(mog.getReviewerId())).isTrue();
         assertThat(mog.getReviewTime()).isNull();
 
-        List<String> medCodeList = medDict.findUnconfirmedMedications().stream()
-            .map(med -> med.getCode()).toList();
-        assertThat(medCodeList).contains("med_code_5");
-        assertThat(medCodeList).contains("med_code_6");
+        assertThat(catalogRepo.findByCodeAndNameAndSpecAndCompanyAndDeletedFalse(
+            "med_code_5", "med_name_5", "spec_5", null)).isEmpty();
+        assertThat(catalogRepo.findByCodeAndNameAndSpecAndCompanyAndDeletedFalse(
+            "med_code_6", "med_name_6", "spec_6", null)).isEmpty();
     }
 
     @Test
@@ -886,6 +886,40 @@ public class OrderGroupGeneratorTests extends TestsBase {
     }
 
     @Test
+    @Transactional
+    void hisRefreshKeepsThePreviousRateAfterTheCatalogEntryIsDeleted() {
+        PatientRecord patient = patientTestUtils.newPatientRecord(
+            2991L, ADMISSION_STATUS_ADMITTED, deptId);
+        patient.setAdmissionTime(TimeUtils.getLocalTime(2024, 9, 10));
+        patient = patientRecordRepo.save(patient);
+        MedicalOrder order = newOrderWithFrequency(patient, "retired_catalog_order", 0,
+            "catalog_test_unknown_frequency");
+        order.setOrderCode("retired_catalog_medication");
+        order.setShouldCalculateRate(false);
+        medOrdRepo.save(order);
+
+        orderGroupGenerator.generate(patient, medOgSettings);
+        MedicationCatalog entry = catalogRepo.findByCodeAndNameAndSpecAndCompanyAndDeletedFalse(
+            order.getOrderCode(), order.getOrderName(), order.getSpec(), null).orElseThrow();
+        entry.setShouldCalculateRate(true);
+        catalogRepo.save(entry);
+        MedicationOrderGroup configured = orderGroupGenerator.generate(patient, medOgSettings).get(0);
+        assertThat(ProtoUtils.decodeDosageGroup(configured.getMedicationDosageGroup())
+            .getMd(0).getShouldCalculateRate()).isTrue();
+
+        entry.setDeleted(true);
+        catalogRepo.save(entry);
+        MedicationOrderGroup refreshed = orderGroupGenerator.generate(patient, medOgSettings).get(0);
+        assertThat(refreshed.getId()).isEqualTo(configured.getId());
+        assertThat(refreshed.getMedicationDosageGroup())
+            .isEqualTo(configured.getMedicationDosageGroup());
+        assertThat(catalogRepo.findByCodeAndNameAndSpecAndCompanyAndDeletedFalse(
+            order.getOrderCode(), order.getOrderName(), order.getSpec(), null)).isEmpty();
+        assertThat(medOrdRepo.findByOrderId(order.getOrderId()).orElseThrow()
+            .getShouldCalculateRate()).isFalse();
+    }
+
+    @Test
     public void testSpecialOrderType() {
         assertThat(medCfg.isOrderTypeValid(medOgSettings, "输血", "白蛋白")).isTrue();
         assertThat(medCfg.isOrderTypeValid(medOgSettings, "输血", "血浆")).isTrue();
@@ -904,7 +938,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
     private ConfigProtoService configProtoService;
     private final SettingsStore settingsStore;
     private MedicationConfig medCfg;
-    private MedicationDictionary medDict;
+    private final MedicationCatalogRepository catalogRepo;
     private PatientTestUtils patientTestUtils;
     private MedicationTestUtils medTestUtils;
     @Autowired private EntityManager entityManager;

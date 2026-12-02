@@ -36,6 +36,11 @@ public class MedicationFrequencyReader {
             .map(this::decodeStoredFrequency);
     }
 
+    public Optional<MedicationFrequencySpec> findSchedulingSpec(String code) {
+        // 待核对的 HIS 频次沿用临床缺少频次配置时的排程。
+        return findActiveByCode(code).filter(spec -> !spec.getIsOnce());
+    }
+
     public void checkIntegrity() {
         for (MedicationFrequency frequency : repository.findAll()) {
             MedicationFrequencySpec spec = decodeStoredFrequency(frequency);

@@ -21,13 +21,16 @@ public class MedicationTestUtils {
     public static final String FREQ_CODE_BW135_TID = "test_freq_bw135_10_16_22";
     public static final String FREQ_CODE_BI2_TID = "test_freq_bi2_10_16_22";
 
-    public static Medication newMedication(String code, String name, String spec, Double dose, String doseUnit) {
-        Medication med = new Medication();
+    public static MedicationCatalog newMedicationCatalog(
+        String code, String name, String spec, double dose, String doseUnit
+    ) {
+        MedicationCatalog med = new MedicationCatalog();
         med.setCode(code);
         med.setName(name);
         med.setSpec(spec);
         med.setDose(dose);
         med.setDoseUnit(doseUnit);
+        med.setPackageUnit("");
         med.setConfirmed(true);
         med.setCreatedAt(TimeUtils.getNowUtc());
         return med;
