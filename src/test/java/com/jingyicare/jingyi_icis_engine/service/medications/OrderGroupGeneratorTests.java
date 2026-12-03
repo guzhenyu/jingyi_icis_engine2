@@ -102,17 +102,25 @@ public class OrderGroupGeneratorTests extends TestsBase {
         MedicalOrder order = newOrderWithFrequency(patient, "missing_frequency", 1, frequency);
         medOrdRepo.save(order);
         medOrdRepo.save(newOrderWithFrequency(patient, "explicit_once", 1, onceCode));
+        MedicalOrder invalidDuration = newOrderWithFrequency(patient, "invalid_duration", 99,
+            frequency);
+        medOrdRepo.save(invalidDuration);
 
         List<MedicationOrderGroup> groups = orderGroupGenerator.generate(patient, medOgSettings);
 
         assertThat(groups).hasSize(1);
+        assertThat(groups.get(0).getOrderDurationType()).isEqualTo(1);
         assertThat(groups.get(0).getFreqCode()).isEqualTo(onceCode);
         assertThat(groups.get(0).getInconsistencyExplanation()).isEmpty();
         assertThat(ProtoUtils.decodeDosageGroup(groups.get(0).getMedicationDosageGroup()).getMdCount())
-            .isEqualTo(2);
+            .isEqualTo(3);
         // The fallback belongs to the generated group, not the HIS source record.
         assertThat(medOrdRepo.findByOrderId(order.getOrderId()).orElseThrow().getFreqCode())
             .isEqualTo(frequency);
+        MedicalOrder storedInvalidDuration = medOrdRepo.findByOrderId(invalidDuration.getOrderId())
+            .orElseThrow();
+        assertThat(storedInvalidDuration.getOrderDurationType()).isEqualTo(99);
+        assertThat(storedInvalidDuration.getFreqCode()).isEqualTo(frequency);
     }
 
     @ParameterizedTest
@@ -542,8 +550,10 @@ public class OrderGroupGeneratorTests extends TestsBase {
         assertThat(mogList).hasSize(2);
         assertThat(mogList.get(0).getId()).isEqualTo(mogId2);
         assertThat(mogList.get(0).getOrderValidity()).isEqualTo(0);
+        assertThat(mogList.get(0).isSuperseded()).isFalse();
         assertThat(mogList.get(1).getId()).isEqualTo(mogId1);
-        assertThat(mogList.get(1).getOrderValidity()).isEqualTo(3);
+        assertThat(mogList.get(1).getOrderValidity()).isEqualTo(0);
+        assertThat(mogList.get(1).isSuperseded()).isTrue();
     }
 
     @Test
@@ -611,7 +621,9 @@ public class OrderGroupGeneratorTests extends TestsBase {
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId110");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_9");
 
-        assertThat(orderGroups.get(0).getOrderValidity()).isEqualTo(4);  // medication_order_validity_type_duration_one_time
+        assertThat(orderGroups.get(0).getOrderValidity()).isEqualTo(0);
+        assertThat(orderGroups.get(0).getOrderDurationType()).isEqualTo(1);
+        assertThat(orderGroups.get(0).isFromManual()).isFalse();
     }
 
     @Test
@@ -653,7 +665,8 @@ public class OrderGroupGeneratorTests extends TestsBase {
         assertThat(mog.getOrderTime()).isEqualTo(orderTime);
         assertThat(mog.getStopTime()).isNull();
         assertThat(mog.getCancelTime()).isNull();
-        assertThat(mog.getOrderValidity()).isEqualTo(5);  // medication_order_validity_type_manual_entry
+        assertThat(mog.getOrderValidity()).isEqualTo(0);
+        assertThat(mog.isFromManual()).isTrue();
         assertThat(StrUtils.isBlank(mog.getInconsistencyExplanation())).isTrue();
 
         MedicationDosageGroupPB newDosageGroup = ProtoUtils.decodeDosageGroup(
@@ -662,7 +675,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
         assertThat(newDosageGroup.getMdList().get(0).getCode()).isEqualTo("med_code_5");
         assertThat(newDosageGroup.getMdList().get(1).getCode()).isEqualTo("med_code_6");
 
-        assertThat(mog.getOrderDurationType()).isEqualTo(2);  // order_duration_type_manual_entry
+        assertThat(mog.getOrderDurationType()).isEqualTo(1);
         assertThat(mog.getPlanTime()).isEqualTo(orderTime);
         assertThat(StrUtils.isBlank(mog.getFreqCode())).isTrue();
         assertThat(mog.getFirstDayExeCount()).isNull();
@@ -819,8 +832,9 @@ public class OrderGroupGeneratorTests extends TestsBase {
         assertThat(updatedDosage.getMd(0).getDose()).isEqualTo(1.24);
         assertThat(medOrdGroupRepo.findByPatientIdAndGroupId(patient.getId(), groupId))
             .extracting(MedicationOrderGroup::getId).containsExactly(updated.getId(), originalId);
-        assertThat(medOrdGroupRepo.findById(originalId).orElseThrow().getOrderValidity())
-            .isEqualTo(enums.getMedicationOrderValidityTypeOverwritten().getId());
+        MedicationOrderGroup previous = medOrdGroupRepo.findById(originalId).orElseThrow();
+        assertThat(previous.getOrderValidity()).isEqualTo(valid);
+        assertThat(previous.isSuperseded()).isTrue();
     }
 
     private void initMedOrderGroupSettings() {

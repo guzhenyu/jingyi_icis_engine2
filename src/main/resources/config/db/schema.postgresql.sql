@@ -899,6 +899,8 @@ CREATE TABLE medication_order_groups (
     stop_time TIMESTAMP,
     cancel_time TIMESTAMP,
     order_validity INTEGER NOT NULL,
+    is_superseded BOOLEAN NOT NULL DEFAULT false,
+    from_manual BOOLEAN NOT NULL DEFAULT false,
     inconsistency_explanation VARCHAR(500),
 
     -- 医嘱内容
@@ -934,10 +936,12 @@ COMMENT ON COLUMN medication_order_groups.status IS '医嘱分组状态（例如
 COMMENT ON COLUMN medication_order_groups.order_time IS '下嘱时间, 需要晚于patient_records.admission_time';
 COMMENT ON COLUMN medication_order_groups.stop_time IS '停止时间';
 COMMENT ON COLUMN medication_order_groups.cancel_time IS '作废时间';
-COMMENT ON COLUMN medication_order_groups.order_validity IS '医嘱是否可以继续产生执行记录，参见medication_order_validity_types表';
+COMMENT ON COLUMN medication_order_groups.order_validity IS '0 正常，1 已停止，2 已取消';
+COMMENT ON COLUMN medication_order_groups.is_superseded IS '该版本已被覆盖';
+COMMENT ON COLUMN medication_order_groups.from_manual IS '人工补录';
 COMMENT ON COLUMN medication_order_groups.inconsistency_explanation IS '如果医嘱分组有不一致性，此字段用于解释。如果为'', 或null，表示数据无异常。';
 COMMENT ON COLUMN medication_order_groups.medication_dosage_group IS '药物成分，MedicationDosageGroupPB的实例';
-COMMENT ON COLUMN medication_order_groups.order_duration_type IS '长期医嘱/临时医嘱，对应order_duration_types.id';
+COMMENT ON COLUMN medication_order_groups.order_duration_type IS '0 长期医嘱，1 一次性医嘱';
 COMMENT ON COLUMN medication_order_groups.plan_time IS '计划执行时间';
 COMMENT ON COLUMN medication_order_groups.freq_code IS '频次编码，对应medication_frequencies.id';
 COMMENT ON COLUMN medication_order_groups.first_day_exe_count IS '首日执行医嘱次数';

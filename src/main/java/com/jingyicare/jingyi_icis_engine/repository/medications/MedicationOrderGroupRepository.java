@@ -19,9 +19,10 @@ public interface MedicationOrderGroupRepository extends JpaRepository<Medication
     @Query("SELECT mog FROM MedicationOrderGroup mog " +
        "WHERE mog.patientId = :patientId " +
        "AND mog.groupId = :groupId " +
+       "AND mog.superseded = false " +
        "ORDER BY mog.id DESC " +
        "LIMIT 1")
-    Optional<MedicationOrderGroup> findLatestByPatientIdAndGroupId(
+    Optional<MedicationOrderGroup> findCurrentByPatientIdAndGroupId(
         @Param("patientId") Long patientId, @Param("groupId") String groupId);
 
     @Query("SELECT mog FROM MedicationOrderGroup mog " +
@@ -31,12 +32,7 @@ public interface MedicationOrderGroupRepository extends JpaRepository<Medication
     List<MedicationOrderGroup> findByPatientIdAndGroupId(
         @Param("patientId") Long patientId, @Param("groupId") String groupId);
 
-    @Query("SELECT mog FROM MedicationOrderGroup mog " +
-       "WHERE mog.patientId = :patientId " +
-       "AND mog.orderValidity = :orderValidity " +
-       "ORDER BY mog.id DESC ")
-    List<MedicationOrderGroup> findByPatientIdAndOrderValidity(
-        @Param("patientId") Long patientId, @Param("orderValidity") Integer orderValidity);
+    List<MedicationOrderGroup> findByPatientIdAndFromManualTrueOrderByIdDesc(Long patientId);
 
     @Query("SELECT mog FROM MedicationOrderGroup mog WHERE mog.id IN :ids")
     List<MedicationOrderGroup> findByIds(@Param("ids") List<Long> ids);

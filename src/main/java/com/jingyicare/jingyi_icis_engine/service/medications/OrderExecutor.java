@@ -1,5 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.service.medications;
 
+import static com.jingyicare.jingyi_icis_engine.service.medications.MedicationOrderGroupEnums.*;
+
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -51,11 +53,6 @@ public class OrderExecutor {
 
         MedicationConfigPB medicationPb = protoService.getConfig().getMedication();
         this.FREQ_CODE_ONCE = medicationPb.getFreqSpec().getOnceCode();
-        this.DURATION_LONG_TERM = medicationPb.getEnums().getOrderDurationTypeLongTerm().getId();
-        this.DURATION_ONE_TIME = medicationPb.getEnums().getOrderDurationTypeOneTime().getId();
-        this.DURATION_MANUAL_ENTRY = medicationPb.getEnums().getOrderDurationTypeManualEntry().getId();
-        this.ORDER_GROUP_OVERWRITTEN = medicationPb.getEnums().getMedicationOrderValidityTypeOverwritten().getId();
-        this.ORDER_GROUP_CANCELED = medicationPb.getEnums().getMedicationOrderValidityTypeCanceled().getId();
         this.ONE_TIME_EXECUTION_STOP_STRATEGY_IGNORE = medicationPb.getEnums().getOneTimeExecutionStopStrategyIgnore().getId();
         this.ONE_TIME_EXECUTION_STOP_STRATEGY_DELETE_ALL = medicationPb.getEnums().getOneTimeExecutionStopStrategyDeleteAll().getId();
         this.ONE_TIME_EXECUTION_STOP_STRATEGY_DELETE_AFTER = medicationPb.getEnums().getOneTimeExecutionStopStrategyDeleteAfter().getId();
@@ -117,22 +114,30 @@ public class OrderExecutor {
             shiftSettings, curUtcTime, ZONE_ID);
         if (retrieveShiftTime.isAfter(curShiftTime)) return new ArrayList<>();
 
-        // 查询医嘱执行记录, 补录医嘱中没有his_group_id
-        final int durationType = medOrdGroup.getOrderDurationType();
-        final LocalDateTime queryStartUtc = TimeUtils.getUtcFromLocalDateTime(retrieveShiftTime, ZONE_ID);
-        List<MedicationExecutionRecord> records = durationType == DURATION_MANUAL_ENTRY ?
-            medExeRecordRepo.findByMedGroupIdAndTimeRange(medOrdGroup.getId(), queryStartUtc, queryStartUtc.plusDays(1)) :
-            medExeRecordRepo.findByHisGroupIdAndTimeRange(medOrdGroup.getGroupId(), queryStartUtc, queryStartUtc.plusDays(1));
+        // 补录没有 HIS 分组 ID，被覆盖版本也只读取本组的执行记录。
+        final int durationType = normalizeDurationType(medOrdGroup.getOrderDurationType());
+        final boolean fromManual = medOrdGroup.isFromManual();
+        final boolean superseded = medOrdGroup.isSuperseded();
+        final LocalDateTime queryStartUtc = TimeUtils.getUtcFromLocalDateTime(
+            retrieveShiftTime, ZONE_ID);
+        final LocalDateTime queryEndUtc = queryStartUtc.plusDays(1);
+        List<MedicationExecutionRecord> records = fromManual || superseded
+            ? medExeRecordRepo.findByMedGroupIdAndTimeRange(
+                medOrdGroup.getId(), queryStartUtc, queryEndUtc)
+            : medExeRecordRepo.findByHisGroupIdAndTimeRange(
+                medOrdGroup.getGroupId(), queryStartUtc, queryEndUtc);
+        if (superseded) {
+            return records.stream().filter(record -> !record.getIsDeleted()).toList();
+        }
 
-        final int orderValidity = medOrdGroup.getOrderValidity();
-         // 取消的两种情况：1. medOrdGroup.status为已取消，或者 2. medOrdGroup.cancelTime不为空
-        final boolean isCanceled = orderValidity == ORDER_GROUP_CANCELED;
+        final boolean isCanceled = normalizeValidity(medOrdGroup.getOrderValidity())
+            == VALIDITY_CANCELED;
         final LocalDateTime stopUtcTime = medOrdGroup.getStopTime();
         final LocalDateTime stopShiftTime = ShiftDayResolver.getShiftDayStartLocal(
             shiftSettings, stopUtcTime, ZONE_ID);
         final String orderDosageGroupDisplayName = ProtoUtils.decodeDosageGroup(medOrdGroup.getMedicationDosageGroup()).getDisplayName();
         clearCanceledAndStoppedRecords(
-            records, durationType, isCanceled, stopUtcTime, stopShiftTime,
+            records, durationType, fromManual, isCanceled, stopUtcTime, stopShiftTime,
             medOrdGroupSettings, accountId, curUtcTime, retrieveShiftTime, orderDosageGroupDisplayName);
         List<MedicationExecutionRecord> deletedRecords =
             records.stream().filter(record -> record.getIsDeleted()).collect(Collectors.toList());
@@ -156,8 +161,8 @@ public class OrderExecutor {
             shiftSettings, orderUtcTime, ZONE_ID);
         final LocalDateTime planTime = TimeUtils.getLocalDateTimeFromUtc(medOrdGroup.getPlanTime(), ZONE_ID);
         List<LocalDateTime> exeTimeList = getExeTimeList(
-            durationType, isCanceled, cancelShiftTime, stopShiftTime, orderShiftTime,
-            planTime, orderValidity, freqSpec, curShiftTime, retrieveShiftTime
+            durationType, fromManual, isCanceled, cancelShiftTime, stopShiftTime, orderShiftTime,
+            planTime, freqSpec, curShiftTime, retrieveShiftTime
         );
         if (dischargeTime != null) {
             LocalDateTime dischargeTimeLocal = TimeUtils.getLocalDateTimeFromUtc(dischargeTime, ZONE_ID);
@@ -195,11 +200,12 @@ public class OrderExecutor {
             hisGroupId, freqSpec, retrieveShiftTime, shiftSettings
         );
         if (retrieveShiftTime.isEqual(orderShiftTime)) {
-            // 首日逻辑
-            tuneOrderDayExeRecords(
-                records, durationType, firstDayExeCount, orderUtcTime, medOrdGroupSettings,
-                accountId, curUtcTime, orderDosageGroupDisplayName
-            );
+            if (!fromManual) {
+                tuneOrderDayExeRecords(
+                    records, durationType, firstDayExeCount, orderUtcTime, medOrdGroupSettings,
+                    accountId, curUtcTime, orderDosageGroupDisplayName
+                );
+            }
         // TESTED
             if (!retrieveDayQualified) {
                 deleteRecords(
@@ -215,7 +221,7 @@ public class OrderExecutor {
         }
 
         clearCanceledAndStoppedRecords(
-            records, durationType, isCanceled, stopUtcTime, stopShiftTime,
+            records, durationType, fromManual, isCanceled, stopUtcTime, stopShiftTime,
             medOrdGroupSettings, accountId, curUtcTime, retrieveShiftTime, orderDosageGroupDisplayName);
 
         return medExeRecordRepo.saveAll(records).stream()
@@ -402,15 +408,13 @@ public class OrderExecutor {
     }
 
     private List<LocalDateTime> getExeTimeList(
-        int durationType, boolean isCanceled, LocalDateTime cancelShiftTime, LocalDateTime stopShiftTime,
-        LocalDateTime orderShiftTime, LocalDateTime planTime, int orderValidity,
+        int durationType, boolean fromManual, boolean isCanceled,
+        LocalDateTime cancelShiftTime, LocalDateTime stopShiftTime,
+        LocalDateTime orderShiftTime, LocalDateTime planTime,
         MedicationFrequencySpec freqSpec, LocalDateTime curShiftTime,
         LocalDateTime retrieveShiftTime
     ) {
-// TESTED
-        if (orderValidity == ORDER_GROUP_OVERWRITTEN) return new ArrayList<>();
-
-        if (durationType == DURATION_ONE_TIME || durationType == DURATION_MANUAL_ENTRY) {
+        if (durationType == DURATION_ONE_TIME) {
             if (!retrieveShiftTime.isEqual(orderShiftTime)) return new ArrayList<>();
         } else {  // durationType == DURATION_LONG_TERM
             if (isCanceled &&
@@ -429,8 +433,9 @@ public class OrderExecutor {
         List<LocalDateTime> resTimeList = new ArrayList<>();
         if (freqSpec == null) {
 // TESTED
-            resTimeList = new ArrayList<>(List.of(durationType == DURATION_ONE_TIME ?
-                planTime : retrieveShiftTime.withHour(planTime.getHour()).withMinute(planTime.getMinute())
+            resTimeList = new ArrayList<>(List.of(durationType == DURATION_ONE_TIME && !fromManual
+                ? planTime
+                : retrieveShiftTime.withHour(planTime.getHour()).withMinute(planTime.getMinute())
             ));
         } else {
 // TESTED
@@ -579,9 +584,6 @@ public class OrderExecutor {
         MedOrderGroupSettingsPB setting, String accountId, LocalDateTime curUtcTime,
         String orderDosageGroupDisplayName
     ) {
-        // 不处理补录医嘱
-        if (durationType == DURATION_MANUAL_ENTRY) return;
-
         if (durationType == DURATION_LONG_TERM && setting.getOmitFirstDayOrderExecution()) {
 // TESTED
             deleteRecords(records, accountId, curUtcTime, DELETE_REASON_MANUALLY, orderDosageGroupDisplayName, record -> true);
@@ -615,7 +617,7 @@ public class OrderExecutor {
     }
 
     private void clearCanceledAndStoppedRecords(
-        List<MedicationExecutionRecord> records, int durationType,
+        List<MedicationExecutionRecord> records, int durationType, boolean fromManual,
         boolean isCanceled, LocalDateTime stopUtcTime, LocalDateTime stopShiftTime,
         MedOrderGroupSettingsPB setting, String accountId, LocalDateTime curUtcTime,
         LocalDateTime retrieveShiftTime, String orderDosageGroupDisplayName
@@ -646,7 +648,7 @@ public class OrderExecutor {
             return;
         }
 
-        if (durationType == DURATION_ONE_TIME) {
+        if (durationType == DURATION_ONE_TIME && !fromManual) {
             final Integer strategy = setting.getOneTimeExecutionStopStrategy();
             if (strategy == ONE_TIME_EXECUTION_STOP_STRATEGY_DELETE_ALL) {
 // TESTED
@@ -664,7 +666,6 @@ public class OrderExecutor {
             deleteRecords(records, accountId, curUtcTime, DELETE_REASON_STOPPED, orderDosageGroupDisplayName,
                 record -> !record.getUserTouched() && record.getPlanTime().isAfter(stopUtcTime));
         } else {
-            // durationType == DURATION_MANUAL_ENTRY
             log.error("补录医嘱不应该有停止时间");
         }
     }
@@ -676,12 +677,6 @@ public class OrderExecutor {
 
     private final String FREQ_CODE_ONCE;
 
-    private final int DURATION_LONG_TERM;
-    private final int DURATION_ONE_TIME;
-    private final int DURATION_MANUAL_ENTRY;
-
-    private final int ORDER_GROUP_OVERWRITTEN;
-    private final int ORDER_GROUP_CANCELED;
     private final int ADMINISTRATION_ROUTE_GROUP_INFUSION_PUMP;
 
     private final int ONE_TIME_EXECUTION_STOP_STRATEGY_IGNORE;

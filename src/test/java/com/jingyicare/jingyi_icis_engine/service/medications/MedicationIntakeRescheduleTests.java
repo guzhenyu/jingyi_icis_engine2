@@ -223,10 +223,9 @@ class MedicationIntakeRescheduleTests extends TestsBase {
         String route = routeCode(continuous);
         MedicationOrderGroup group = groupRepo.save(MedicationOrderGroup.builder()
             .patientId(patient.getId()).hisPatientId(patient.getHisPatientId())
-            .deptId(DEPT_ID).groupId("reschedule_" + patient.getId() + "_" + recordRepo.count())
+            .deptId(DEPT_ID).groupId("")
             .orderType("西药").status("已审核").orderTime(DAY).planTime(DAY)
-            .orderValidity(enums.getMedicationOrderValidityTypeManualEntry().getId())
-            .orderDurationType(enums.getOrderDurationTypeManualEntry().getId())
+            .orderValidity(0).orderDurationType(1).fromManual(true)
             .freqCode(protoService.getConfig().getMedication().getFreqSpec().getOnceCode())
             .administrationRouteCode(route).administrationRouteName(route)
             .medicationDosageGroup(ProtoUtils.encodeDosageGroup(MedicationDosageGroupPB.newBuilder()

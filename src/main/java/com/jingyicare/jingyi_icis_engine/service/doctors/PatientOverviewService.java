@@ -519,8 +519,6 @@ public class PatientOverviewService {
             .collect(Collectors.toMap(AdministrationRouteGroup::getId, routeGroup -> routeGroup));
 
         // 组装结果
-        Integer LONG_TERM_ORDER_TYPE_ID = protoService.getConfig().getMedication().getEnums()
-            .getOrderDurationTypeLongTerm().getId();
         List<MedicationOrderViewPB> medicationOrderViewList = new ArrayList<>();
         for (MedicationExecutionRecord record : records) {
             Long medGroupId = record.getMedicationOrderGroupId();
@@ -541,7 +539,9 @@ public class PatientOverviewService {
             final String medicationName = dosageGroupPb.getDisplayName();
 
             // 是否为长期医嘱
-            final Boolean isLongTermOrderType = orderGroup.getOrderDurationType().equals(LONG_TERM_ORDER_TYPE_ID);
+            final Boolean isLongTermOrderType = MedicationOrderGroupEnums.normalizeDurationType(
+                orderGroup.getOrderDurationType())
+                == MedicationOrderGroupEnums.DURATION_LONG_TERM;
 
             // 持续时间
             int lastingDays = 0;

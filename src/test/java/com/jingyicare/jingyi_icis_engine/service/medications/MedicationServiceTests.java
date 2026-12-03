@@ -68,8 +68,6 @@ public class MedicationServiceTests extends TestsBase {
         this.ACTION_TYPE_ADJUST_SPEED = medEnums.getMedicationExecutionActionTypeAdjustSpeed().getId();
         this.ACTION_TYPE_FAST_PUSH = medEnums.getMedicationExecutionActionTypeFastPush().getId();
         this.ACTION_TYPE_COMPLETE = medEnums.getMedicationExecutionActionTypeComplete().getId();
-        this.VALIDITY_TYPE_MANUAL_ENTRY = medEnums.getMedicationOrderValidityTypeManualEntry().getId();
-        this.DURATION_TYPE_MANUAL_ENTRY = medEnums.getOrderDurationTypeManualEntry().getId();
 
         this.ROUTE1 = "test_route_1";
         this.ROUTE2 = "test_route_2";
@@ -892,8 +890,10 @@ public class MedicationServiceTests extends TestsBase {
         NewOrderGroupResp resp = medService.newOrderGroup(newOrderGroupReqJson);
         OrderGroupPB orderGroupPb = resp.getOrderGroup();
         assertThat(orderGroupPb.getMedOrderGroup().getHisPatientId()).isEqualTo(patient.getHisPatientId());
-        assertThat(orderGroupPb.getMedOrderGroup().getOrderValidity()).isEqualTo(VALIDITY_TYPE_MANUAL_ENTRY);
-        assertThat(orderGroupPb.getMedOrderGroup().getOrderDurationType()).isEqualTo(DURATION_TYPE_MANUAL_ENTRY);
+        assertThat(orderGroupPb.getMedOrderGroup().getOrderValidity()).isEqualTo(0);
+        assertThat(orderGroupPb.getMedOrderGroup().getOrderDurationType()).isEqualTo(1);
+        assertThat(orderGroupPb.getMedOrderGroup().getFromManual()).isTrue();
+        assertThat(orderGroupPb.getMedOrderGroup().getIsSuperseded()).isFalse();
         assertThat(orderGroupPb.getMedOrderGroup().getAdministrationRouteCode()).isEqualTo(ROUTE4);
     }
 
@@ -2141,8 +2141,6 @@ public class MedicationServiceTests extends TestsBase {
     private final Integer ACTION_TYPE_ADJUST_SPEED;
     private final Integer ACTION_TYPE_FAST_PUSH;
     private final Integer ACTION_TYPE_COMPLETE;
-    private final Integer VALIDITY_TYPE_MANUAL_ENTRY;
-    private final Integer DURATION_TYPE_MANUAL_ENTRY;
     private final String ROUTE1;
     private final String ROUTE2;
     private final String ROUTE3;

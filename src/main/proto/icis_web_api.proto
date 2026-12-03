@@ -1196,6 +1196,8 @@ message MedicationOrderGroupPB {
 
     // 创建时间
     string created_at_iso8601 = 29;
+    bool is_superseded = 30;  // 该版本已被覆盖
+    bool from_manual = 31;  // 人工补录
 }
 
 message MedicationExecutionRecordPB {

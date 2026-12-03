@@ -1316,10 +1316,14 @@ public class MedicationService {
             .setOrderTimeIso8601(TimeUtils.toIso8601String(orderGroup.getOrderTime(), ZONE_ID))
             .setStopTimeIso8601(TimeUtils.toIso8601String(orderGroup.getStopTime(), ZONE_ID))
             .setCancelTimeIso8601(TimeUtils.toIso8601String(orderGroup.getCancelTime(), ZONE_ID))
-            .setOrderValidity(orderGroup.getOrderValidity())
+            .setOrderValidity(MedicationOrderGroupEnums.normalizeValidity(
+                orderGroup.getOrderValidity()))
+            .setIsSuperseded(orderGroup.isSuperseded())
+            .setFromManual(orderGroup.isFromManual())
             .setInconsistencyExplanation(orderGroup.getInconsistencyExplanation())
             .setDosageGroup(ProtoUtils.decodeDosageGroup(orderGroup.getMedicationDosageGroup()))
-            .setOrderDurationType(orderGroup.getOrderDurationType())
+            .setOrderDurationType(MedicationOrderGroupEnums.normalizeDurationType(
+                orderGroup.getOrderDurationType()))
             .setFreqCode(freqCode)
             .setFreqName(freqName)
             .setPlanTimeIso8601(TimeUtils.toIso8601String(orderGroup.getPlanTime(), ZONE_ID))

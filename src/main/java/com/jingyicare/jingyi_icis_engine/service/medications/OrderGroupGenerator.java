@@ -1,5 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.service.medications;
 
+import static com.jingyicare.jingyi_icis_engine.service.medications.MedicationOrderGroupEnums.*;
+
 import java.time.LocalDateTime;
 import java.util.function.Consumer;
 import java.util.ArrayList;
@@ -44,7 +46,6 @@ public class OrderGroupGenerator {
         @Autowired MedicalOrderRepository medOrdRepo,
         @Autowired MedicationOrderGroupRepository medOrdGroupRepo
     ) {
-        this.enums = protoService.getConfig().getMedication().getEnums();
         this.FREQ_CODE_ONCE = protoService.getConfig().getMedication().getFreqSpec().getOnceCode();
         this.config = config;
         this.medications = medications;
@@ -75,7 +76,8 @@ public class OrderGroupGenerator {
         group.setOrderType("");
         group.setStatus("");
         group.setOrderTime(orderTime);
-        group.setOrderValidity(enums.getMedicationOrderValidityTypeManualEntry().getId());
+        group.setOrderValidity(VALIDITY_NORMAL);
+        group.setFromManual(true);
 
         // 药物成分
         dosageGroup = dosageGroup.toBuilder()
@@ -87,7 +89,7 @@ public class OrderGroupGenerator {
         }
 
         // 药物执行参数
-        group.setOrderDurationType(enums.getOrderDurationTypeManualEntry().getId());
+        group.setOrderDurationType(DURATION_ONE_TIME);
         group.setPlanTime(planTime);
         group.setFreqCode("");
         group.setAdministrationRouteCode(routeCode);
@@ -101,8 +103,7 @@ public class OrderGroupGenerator {
     }
 
     public List<MedicationOrderGroup> getNonHisOrderGroup(Long patientId) {
-        return medOrdGroupRepo.findByPatientIdAndOrderValidity(
-            patientId, enums.getMedicationOrderValidityTypeManualEntry().getId());
+        return medOrdGroupRepo.findByPatientIdAndFromManualTrueOrderByIdDesc(patientId);
     }
 
     // 生成医嘱，并根据需要分解医嘱
@@ -118,7 +119,7 @@ public class OrderGroupGenerator {
         ) {
             String groupId = entry.getKey();
             MedicationOrderGroup current = medOrdGroupRepo
-                .findLatestByPatientIdAndGroupId(patient.getId(), groupId).orElse(null);
+                .findCurrentByPatientIdAndGroupId(patient.getId(), groupId).orElse(null);
             MedicationOrderGroup group = mergeOrders(
                 patient, medOgSettings, groupId, entry.getValue(), current);
             if (group == null) continue;
@@ -190,10 +191,7 @@ public class OrderGroupGenerator {
             return false;
         }
 
-        if (order.getOrderDurationType() == null ||
-            order.getPlanTime() == null ||
-            StrUtils.isBlank(getFrequencyCode(order))
-        ) {
+        if (order.getPlanTime() == null || StrUtils.isBlank(getFrequencyCode(order))) {
             log.warn("some order exe arg is missed.");
             return false;
         }
@@ -210,7 +208,7 @@ public class OrderGroupGenerator {
 
     private String getFrequencyCode(MedicalOrder order) {
         // HIS 临时医嘱可能不提供频次，合并时按一次执行处理，保留源医嘱字段。
-        if (Objects.equals(order.getOrderDurationType(), enums.getOrderDurationTypeOneTime().getId()) &&
+        if (normalizeDurationType(order.getOrderDurationType()) == DURATION_ONE_TIME &&
             StrUtils.isBlank(order.getFreqCode())
         ) {
             return FREQ_CODE_ONCE;
@@ -305,7 +303,7 @@ public class OrderGroupGenerator {
             if (!StrUtils.isBlank(order.getPaymentType())) dosageBuilder.setPaymentType(order.getPaymentType());
             dosageGroupBuilder.addMd(dosageBuilder.build());
 
-            orderDurationTypeSet.add(order.getOrderDurationType());
+            orderDurationTypeSet.add(normalizeDurationType(order.getOrderDurationType()));
             planTimeSet.add(order.getPlanTime().withSecond(0).withNano(0));
             freqCodeSet.add(getFrequencyCode(order));
             firstDayExeCountSet.add(order.getFirstDayExeCount());
@@ -338,6 +336,7 @@ public class OrderGroupGenerator {
         checkAndSet("order_time", orderTimeSet, inconsistentFields, group::setOrderTime);
 
         String statusCanceledTxt = medOgSettings.getStatusCanceledTxt();
+        group.setOrderValidity(VALIDITY_NORMAL);
         boolean canceled = false;
         if (cancelTimeSet.size() > 0 ||
             (!StrUtils.isBlank(statusCanceledTxt) && statusSet.contains(statusCanceledTxt))
@@ -347,16 +346,14 @@ public class OrderGroupGenerator {
                 group.setCancelTime(cancelTime);
             }
             canceled = true;
-            group.setOrderValidity(enums.getMedicationOrderValidityTypeCanceled().getId());
+            group.setOrderValidity(VALIDITY_CANCELED);
         }
 
-        boolean stopped = false;
         if (stopTimeSet.size() > 0) {
             final LocalDateTime stopTime = stopTimeSet.iterator().next();
             group.setStopTime(stopTime);
             if (!canceled && now.isAfter(stopTime)) {
-                stopped = true;
-                group.setOrderValidity(enums.getMedicationOrderValidityTypeStopped().getId());
+                group.setOrderValidity(VALIDITY_STOPPED);
             }
         }
 
@@ -366,13 +363,6 @@ public class OrderGroupGenerator {
         group.setMedicationDosageGroup(Base64.getEncoder().encodeToString(dosageGroup.toByteArray()));
 
         checkAndSet("order_duration_type", orderDurationTypeSet, inconsistentFields, group::setOrderDurationType);
-        if (!canceled && !stopped) {
-            if (group.getOrderDurationType() == enums.getOrderDurationTypeOneTime().getId()) {
-                group.setOrderValidity(enums.getMedicationOrderValidityTypeDurationOneTime().getId());
-            } else {
-                group.setOrderValidity(enums.getMedicationOrderValidityTypeValid().getId());
-            }
-        }
 
         checkAndSet("plan_time", planTimeSet, inconsistentFields, group::setPlanTime);
         checkAndSet("freq_code", freqCodeSet, inconsistentFields, group::setFreqCode);
@@ -399,6 +389,7 @@ public class OrderGroupGenerator {
         String currentDosageGroup = curMog.getMedicationDosageGroup();
         String nextDosageGroup = orderGroup.getMedicationDosageGroup();
         boolean dosageGroupChanged = !Objects.equals(currentDosageGroup, nextDosageGroup);
+        int currentDurationType = normalizeDurationType(curMog.getOrderDurationType());
         if (!Objects.equals(curMog.getHisPatientId(), orderGroup.getHisPatientId()) ||
             !Objects.equals(curMog.getMedicalOrderIds(), orderGroup.getMedicalOrderIds()) ||
             !Objects.equals(curMog.getOrderingDoctor(), orderGroup.getOrderingDoctor()) ||
@@ -408,7 +399,7 @@ public class OrderGroupGenerator {
             !Objects.equals(curMog.getInconsistencyExplanation(), orderGroup.getInconsistencyExplanation()) ||
             (dosageGroupChanged &&
                 !sameDosageGroupIgnoringDisplayName(currentDosageGroup, nextDosageGroup)) ||
-            !Objects.equals(curMog.getOrderDurationType(), orderGroup.getOrderDurationType()) ||
+            currentDurationType != orderGroup.getOrderDurationType() ||
             !Objects.equals(curMog.getPlanTime(), orderGroup.getPlanTime()) ||
             !Objects.equals(curMog.getFreqCode(), orderGroup.getFreqCode()) ||
             !Objects.equals(curMog.getFirstDayExeCount(), orderGroup.getFirstDayExeCount()) ||
@@ -418,7 +409,7 @@ public class OrderGroupGenerator {
             !Objects.equals(curMog.getReviewerId(), orderGroup.getReviewerId()) ||
             !Objects.equals(curMog.getReviewTime(), orderGroup.getReviewTime())
         ) {
-            curMog.setOrderValidity(enums.getMedicationOrderValidityTypeOverwritten().getId());
+            curMog.setSuperseded(true);
             medOrdGroupRepo.save(curMog);
             medOrdGroupRepo.save(orderGroup);
             return orderGroup;
@@ -436,7 +427,7 @@ public class OrderGroupGenerator {
             update = true;
             curMog.setCancelTime(orderGroup.getCancelTime());
         }
-        if (curMog.getOrderValidity() != orderGroup.getOrderValidity()) {
+        if (normalizeValidity(curMog.getOrderValidity()) != orderGroup.getOrderValidity()) {
             update = true;
             curMog.setOrderValidity(orderGroup.getOrderValidity());
         }
@@ -454,7 +445,6 @@ public class OrderGroupGenerator {
     }
 
     private final String FREQ_CODE_ONCE;
-    private MEnums enums;
     private MedicationConfig config;
     private final MedicationCommand medications;
     private final MedicationFrequencyCommand frequencies;

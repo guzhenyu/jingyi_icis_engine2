@@ -16,9 +16,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGro
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 
 import com.jingyicare.jingyi_icis_engine.entity.medications.*;
-import com.jingyicare.jingyi_icis_engine.entity.nursingorders.*;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
-import com.jingyicare.jingyi_icis_engine.repository.nursingorders.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
@@ -28,32 +26,21 @@ public class MedicationConfig {
     public MedicationConfig(
         @Autowired ConfigurableApplicationContext context,
         @Autowired ConfigProtoService protoService,
-        @Autowired OrderDurationTypeRepository orderDurationTypeRepo,
-        @Autowired MedicationOrderValidityTypeRepository medOrdValidityTypeRepo,
         @Autowired MedicationExecutionActionTypeRepository medicationExecutionActionTypeRepo
     ) {
         this.context = context;
-        this.medProto  = protoService.getConfig().getMedication();
-        this.enums = medProto.getEnums();
-
-        this.orderDurationTypeRepo = orderDurationTypeRepo;
-        this.medOrdValidityTypeRepo = medOrdValidityTypeRepo;
+        this.enums = protoService.getConfig().getMedication().getEnums();
         this.medicationExecutionActionTypeRepo = medicationExecutionActionTypeRepo;
     }
 
     @Transactional
     public void initialize() {
-        if (orderDurationTypeRepo.count() == 0) initializeOrderDurationType();
-        if (medOrdValidityTypeRepo.count() == 0) initializeMedicationOrderValidityType();
         if (medicationExecutionActionTypeRepo.count() == 0) initializeMedicationExecutionActionType();
     }
 
     @Transactional
     public void checkIntegrity() {
-        if (!checkOrderDurationType() ||
-            !checkMedicationOrderValidityType() ||
-            !checkMedicationExecutionActionType()
-        ) {
+        if (!checkMedicationExecutionActionType()) {
             log.error("Medication tables are inconsistent. Please check the logs.");
             LogUtils.flushAndQuit(context);
         }
@@ -61,19 +48,7 @@ public class MedicationConfig {
 
     @Transactional
     public void refresh() {
-        refreshOrderDurationType();
-        refreshMedicationOrderValidityType();
         refreshMedicationExecutionActionType();
-    }
-
-    public String getOrderDurationTypeStr(Integer id) {
-        if (id == null || !orderDurationTypeMap.containsKey(id)) return null;
-        return orderDurationTypeMap.get(id);
-    }
-
-    public String getMedicationOrderValidityTypeStr(Integer id) {
-        if (id == null || !medOrdValidityTypeMap.containsKey(id)) return null;
-        return medOrdValidityTypeMap.get(id);
     }
 
     public String getMedicationExecutionActionTypeStr(Integer id) {
@@ -144,138 +119,6 @@ public class MedicationConfig {
         });
 
         return nameWithPriority.stream().map(entry -> entry.getKey()).collect(Collectors.joining(" + "));
-    }
-
-    private void initializeOrderDurationType() {
-        OrderDurationType durationType = new OrderDurationType();
-
-        durationType.setId(enums.getOrderDurationTypeLongTerm().getId());
-        durationType.setName(enums.getOrderDurationTypeLongTerm().getName());
-        orderDurationTypeRepo.save(durationType);
-
-        durationType.setId(enums.getOrderDurationTypeOneTime().getId());
-        durationType.setName(enums.getOrderDurationTypeOneTime().getName());
-        orderDurationTypeRepo.save(durationType);
-
-        durationType.setId(enums.getOrderDurationTypeManualEntry().getId());
-        durationType.setName(enums.getOrderDurationTypeManualEntry().getName());
-        orderDurationTypeRepo.save(durationType);
-    }
-
-    private Boolean checkOrderDurationType() {
-        List<Integer> durationTypeIds = orderDurationTypeRepo.findAll().stream()
-            .map(type -> type.getId())
-            .collect(Collectors.toList());
-
-        if (durationTypeIds.size() != 3) {
-            log.error("OrderDurationType count mismatch: " + durationTypeIds.size());
-            return false;
-        }
-
-        if (!durationTypeIds.contains(enums.getOrderDurationTypeLongTerm().getId())) {
-            log.error("OrderDurationType " + enums.getOrderDurationTypeLongTerm().getId() + " not found");
-            return false;
-        }
-        if (!durationTypeIds.contains(enums.getOrderDurationTypeOneTime().getId())) {
-            log.error("OrderDurationType " + enums.getOrderDurationTypeOneTime().getId() + " not found");
-            return false;
-        }
-        if (!durationTypeIds.contains(enums.getOrderDurationTypeManualEntry().getId())) {
-            log.error("OrderDurationType " + enums.getOrderDurationTypeManualEntry().getId() + " not found");
-            return false;
-        }
-
-        return true;
-    }
-
-    private void refreshOrderDurationType() {
-        orderDurationTypeList = new ArrayList<>();
-        orderDurationTypeMap = new HashMap<>();
-        for (OrderDurationType type : orderDurationTypeRepo.findAll()) {
-            EnumValue.Builder enumBuilder = EnumValue.newBuilder();
-            enumBuilder.setId(type.getId());
-            enumBuilder.setName(type.getName());
-            orderDurationTypeList.add(enumBuilder.build());
-            orderDurationTypeMap.put(type.getId(), type.getName());
-        }
-    }
-
-    private void initializeMedicationOrderValidityType() {
-        MedicationOrderValidityType medOrdType = new MedicationOrderValidityType();
-
-        medOrdType.setId(enums.getMedicationOrderValidityTypeValid().getId());
-        medOrdType.setName(enums.getMedicationOrderValidityTypeValid().getName());
-        medOrdValidityTypeRepo.save(medOrdType);
-
-        medOrdType.setId(enums.getMedicationOrderValidityTypeStopped().getId());
-        medOrdType.setName(enums.getMedicationOrderValidityTypeStopped().getName());
-        medOrdValidityTypeRepo.save(medOrdType);
-
-        medOrdType.setId(enums.getMedicationOrderValidityTypeCanceled().getId());
-        medOrdType.setName(enums.getMedicationOrderValidityTypeCanceled().getName());
-        medOrdValidityTypeRepo.save(medOrdType);
-
-        medOrdType.setId(enums.getMedicationOrderValidityTypeOverwritten().getId());
-        medOrdType.setName(enums.getMedicationOrderValidityTypeOverwritten().getName());
-        medOrdValidityTypeRepo.save(medOrdType);
-
-        medOrdType.setId(enums.getMedicationOrderValidityTypeManualEntry().getId());
-        medOrdType.setName(enums.getMedicationOrderValidityTypeManualEntry().getName());
-        medOrdValidityTypeRepo.save(medOrdType);
-
-        medOrdType.setId(enums.getMedicationOrderValidityTypeDurationOneTime().getId());
-        medOrdType.setName(enums.getMedicationOrderValidityTypeDurationOneTime().getName());
-        medOrdValidityTypeRepo.save(medOrdType);
-    }
-
-    private Boolean checkMedicationOrderValidityType() {
-        List<Integer> medOrdTypeIds = medOrdValidityTypeRepo.findAll().stream()
-            .map(type -> type.getId())
-            .collect(Collectors.toList());
-
-        if (medOrdTypeIds.size() != 6) {
-            log.error("MedicationOrderValidityType count mismatch: " + medOrdTypeIds.size());
-            return false;
-        }
-
-        if (!medOrdTypeIds.contains(enums.getMedicationOrderValidityTypeValid().getId())) {
-            log.error("MedicationOrderValidityType " + enums.getMedicationOrderValidityTypeValid().getId() + " not found");
-            return false;
-        }
-        if (!medOrdTypeIds.contains(enums.getMedicationOrderValidityTypeStopped().getId())) {
-            log.error("MedicationOrderValidityType " + enums.getMedicationOrderValidityTypeStopped().getId() + " not found");
-            return false;
-        }
-        if (!medOrdTypeIds.contains(enums.getMedicationOrderValidityTypeCanceled().getId())) {
-            log.error("MedicationOrderValidityType " + enums.getMedicationOrderValidityTypeCanceled().getId() + " not found");
-            return false;
-        }
-        if (!medOrdTypeIds.contains(enums.getMedicationOrderValidityTypeOverwritten().getId())) {
-            log.error("MedicationOrderValidityType " + enums.getMedicationOrderValidityTypeOverwritten().getId() + " not found");
-            return false;
-        }
-        if (!medOrdTypeIds.contains(enums.getMedicationOrderValidityTypeManualEntry().getId())) {
-            log.error("MedicationOrderValidityType " + enums.getMedicationOrderValidityTypeManualEntry().getId() + " not found");
-            return false;
-        }
-        if (!medOrdTypeIds.contains(enums.getMedicationOrderValidityTypeDurationOneTime().getId())) {
-            log.error("MedicationOrderValidityType " + enums.getMedicationOrderValidityTypeDurationOneTime().getId() + " not found");
-            return false;
-        }
-
-        return true;
-    }
-
-    private void refreshMedicationOrderValidityType() {
-        medOrdValidityTypeList = new ArrayList<>();
-        medOrdValidityTypeMap = new HashMap<>();
-        for (MedicationOrderValidityType type : medOrdValidityTypeRepo.findAll()) {
-            EnumValue.Builder enumBuilder = EnumValue.newBuilder();
-            enumBuilder.setId(type.getId());
-            enumBuilder.setName(type.getName());
-            medOrdValidityTypeList.add(enumBuilder.build());
-            medOrdValidityTypeMap.put(type.getId(), type.getName());
-        }
     }
 
     private void initializeMedicationExecutionActionType() {
@@ -357,18 +200,7 @@ public class MedicationConfig {
     }
 
     private ConfigurableApplicationContext context;
-    private MedicationConfigPB medProto;
     private MEnums enums;
-
-    private OrderDurationTypeRepository orderDurationTypeRepo;
-    @Getter
-    private List<EnumValue> orderDurationTypeList;
-    private Map<Integer, String> orderDurationTypeMap;
-
-    private MedicationOrderValidityTypeRepository medOrdValidityTypeRepo;
-    @Getter
-    private List<EnumValue> medOrdValidityTypeList;
-    private Map<Integer, String> medOrdValidityTypeMap;
 
     private MedicationExecutionActionTypeRepository medicationExecutionActionTypeRepo;
     @Getter

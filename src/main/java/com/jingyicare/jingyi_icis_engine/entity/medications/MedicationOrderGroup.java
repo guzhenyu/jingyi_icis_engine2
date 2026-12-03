@@ -72,6 +72,12 @@ public class MedicationOrderGroup {
     @Column(name = "order_validity", nullable = false)
     private Integer orderValidity;
 
+    @Column(name = "is_superseded", nullable = false)
+    private boolean superseded;
+
+    @Column(name = "from_manual", nullable = false)
+    private boolean fromManual;
+
     public String getInconsistencyExplanation() {
         return inconsistencyExplanation == null ? "" : inconsistencyExplanation;
     }

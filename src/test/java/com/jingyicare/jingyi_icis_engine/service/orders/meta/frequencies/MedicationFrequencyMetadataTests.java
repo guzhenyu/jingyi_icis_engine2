@@ -297,7 +297,7 @@ class MedicationFrequencyMetadataTests extends TestsBase {
             .hisPatientId("frequency-metadata-his").patientId(100001L)
             .groupId("frequency-ref-" + code).deptId("frequency-metadata-dept")
             .orderType("西药").status("已审核").orderTime(time).orderDurationType(0)
-            .orderValidity(3) // 被覆盖
+            .orderValidity(0).superseded(true)
             .freqCode(code).planTime(time).createdAt(time)
             .administrationRouteCode("test-route").administrationRouteName("测试途径").build());
         referenceIds.add(group.getId());
