@@ -747,8 +747,11 @@ CREATE TABLE medication_catalog (
     deleted_at TIMESTAMP
 );
 CREATE UNIQUE INDEX uq_medication_catalog_active_identity
-    ON medication_catalog (code, name, spec, company) NULLS NOT DISTINCT
-    WHERE is_deleted = false;
+    ON medication_catalog (code, name, spec, company)
+    WHERE is_deleted = false AND company IS NOT NULL;
+CREATE UNIQUE INDEX uq_medication_catalog_active_identity_no_company
+    ON medication_catalog (code, name, spec)
+    WHERE is_deleted = false AND company IS NULL;
 CREATE INDEX idx_medication_catalog_type ON medication_catalog (type);
 COMMENT ON TABLE medication_catalog IS '药品目录';
 COMMENT ON COLUMN medication_catalog.company IS '生产厂家，NULL 表示未知';
