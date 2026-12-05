@@ -1,5 +1,6 @@
 package com.jingyicare.jingyi_icis_engine.service.monitorings;
 
+import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 import static com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -49,7 +50,6 @@ public class PatientMonitoringServiceTests extends TestsBase {
         @Autowired DeptMonMetaService deptMonMetaService,
         @Autowired MonMetaService monMetaService,
         @Autowired PatientMonitoringService patientMonitoringService,
-        @Autowired MedicationConfig medConfig,
         @Autowired MedicationService medService,
         @Autowired PatientRecordRepository patientRepo,
         @Autowired AdministrationRouteRepository routeRepo,
@@ -76,19 +76,10 @@ public class PatientMonitoringServiceTests extends TestsBase {
         this.INTAKE_TYPE_INTRAVENOUS = medMeta.getIntakeTypes().getIntakeType(1).getId();
         this.INTAKE_TYPE_GASTRIC = medMeta.getIntakeTypes().getIntakeType(3).getId();
 
-        MEnums medEnums = medMeta.getEnums();
-        this.ACTION_TYPE_START = medEnums.getMedicationExecutionActionTypeStart().getId();
-        this.ACTION_TYPE_PAUSE = medEnums.getMedicationExecutionActionTypePause().getId();
-        this.ACTION_TYPE_RESUME = medEnums.getMedicationExecutionActionTypeResume().getId();
-        this.ACTION_TYPE_ADJUST_SPEED = medEnums.getMedicationExecutionActionTypeAdjustSpeed().getId();
-        this.ACTION_TYPE_FAST_PUSH = medEnums.getMedicationExecutionActionTypeFastPush().getId();
-        this.ACTION_TYPE_COMPLETE = medEnums.getMedicationExecutionActionTypeComplete().getId();
-
         this.settingsStore = settingsStore;
         this.deptMonMetaService = deptMonMetaService;
         this.monMetaService = monMetaService;
         this.patientMonitoringService = patientMonitoringService;
-        this.medConfig = medConfig;
         this.medService = medService;
 
         this.patientRepo = patientRepo;
@@ -676,9 +667,6 @@ public class PatientMonitoringServiceTests extends TestsBase {
         if (!routeRepo.findByDeptIdAndCode(deptId, ROUTE_MOUTH).isPresent()) {
             routeRepo.save(route);
         }
-
-        medConfig.initialize();
-        medConfig.refresh();
     }
 
     private final String accountId;
@@ -695,19 +683,12 @@ public class PatientMonitoringServiceTests extends TestsBase {
     private final Integer INTAKE_TYPE_INTRAVENOUS;
     private final Integer INTAKE_TYPE_GASTRIC;
 
-    private final Integer ACTION_TYPE_START;
-    private final Integer ACTION_TYPE_PAUSE;
-    private final Integer ACTION_TYPE_RESUME;
-    private final Integer ACTION_TYPE_ADJUST_SPEED;
-    private final Integer ACTION_TYPE_FAST_PUSH;
-    private final Integer ACTION_TYPE_COMPLETE;
 
     private final SettingsStore settingsStore;
     private final DeptMonMetaService deptMonMetaService;
     private final MonMetaService monMetaService;
     private final PatientMonitoringService patientMonitoringService;
 
-    private final MedicationConfig medConfig;
     private final MedicationService medService;
 
     private final PatientRecordRepository patientRepo;

@@ -8,6 +8,7 @@ import java.time.LocalDateTime;
 import java.util.*;
 
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.OrderFrequencySchedule;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 public class MedUtilsTests {
@@ -38,7 +39,8 @@ public class MedUtilsTests {
             freqSpecBuilder.addTime(time);
         }
         MedicationFrequencySpec freqSpec = freqSpecBuilder.build();
-        List<LocalDateTime> planTimes = MedUtils.getPlanTimesUtc(shiftStartUtc, zoneId, freqSpec);
+        List<LocalDateTime> planTimes = OrderFrequencySchedule.getPlanTimesUtc(
+            shiftStartUtc, zoneId, freqSpec);
         for (int i = 0; i < 24; ++i) {
             LocalDateTime expectedTime = shiftStartUtc.plusHours(i);
             assertThat(planTimes.get(i)).isEqualTo(expectedTime);

@@ -1,5 +1,6 @@
 package com.jingyicare.jingyi_icis_engine.service.ah2pagedata;
 
+import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.LocalDateTime;
@@ -36,7 +37,6 @@ import com.jingyicare.jingyi_icis_engine.repository.reports.PatientNursingReport
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
-import com.jingyicare.jingyi_icis_engine.service.medications.MedicationConfig;
 import com.jingyicare.jingyi_icis_engine.service.medications.MedicationService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService;
@@ -58,7 +58,6 @@ public class MedicationPageDataTests extends TestsBase {
     public MedicationPageDataTests(
         @Autowired ConfigProtoService protoService,
         @Autowired SettingsStore settingsStore,
-        @Autowired MedicationConfig medConfig,
         @Autowired MedicationService medService,
         @Autowired DeptMonMetaService deptMonMetaService,
         @Autowired MonMetaService monMetaService,
@@ -88,17 +87,12 @@ public class MedicationPageDataTests extends TestsBase {
         this.ROUTE_GROUP_OTHERS = medEnums.getAdministrationRouteGroupOthers().getId();
         this.INTAKE_TYPE_INTRAVENOUS = protoService.getConfig().getMedication()
             .getIntakeTypes().getIntakeType(1).getId();
-        this.ACTION_TYPE_START = medEnums.getMedicationExecutionActionTypeStart().getId();
-        this.ACTION_TYPE_COMPLETE = medEnums.getMedicationExecutionActionTypeComplete().getId();
-        this.DURATION_TYPE_LONG_TERM = medEnums.getOrderDurationTypeLongTerm().getId();
-        this.DURATION_TYPE_ONE_TIME = medEnums.getOrderDurationTypeOneTime().getId();
         this.ONE_TIME_EXECUTION_STOP_STRATEGY_IGNORE = medEnums.getOneTimeExecutionStopStrategyIgnore().getId();
 
         this.ROUTE_PUMP = "ah2_route_pump";
         this.ROUTE_OTHER = "ah2_route_other";
 
         this.settingsStore = settingsStore;
-        this.medConfig = medConfig;
         this.medService = medService;
         this.catalogRepo = catalogRepo;
         this.medOrdGroupRepo = medOrdGroupRepo;
@@ -388,9 +382,6 @@ public class MedicationPageDataTests extends TestsBase {
         if (!routeRepo.findByDeptIdAndCode(deptId, ROUTE_OTHER).isPresent()) {
             routeRepo.save(route);
         }
-
-        medConfig.initialize();
-        medConfig.refresh();
     }
 
     private void initMedOrderGroupSettings() {
@@ -418,16 +409,13 @@ public class MedicationPageDataTests extends TestsBase {
     private final Integer ROUTE_GROUP_PUMP;
     private final Integer ROUTE_GROUP_OTHERS;
     private final Integer INTAKE_TYPE_INTRAVENOUS;
-    private final Integer ACTION_TYPE_START;
-    private final Integer ACTION_TYPE_COMPLETE;
-    private final Integer DURATION_TYPE_LONG_TERM;
-    private final Integer DURATION_TYPE_ONE_TIME;
+    private static final int DURATION_TYPE_LONG_TERM = DURATION_LONG_TERM;
+    private static final int DURATION_TYPE_ONE_TIME = DURATION_ONE_TIME;
     private final Integer ONE_TIME_EXECUTION_STOP_STRATEGY_IGNORE;
     private final String ROUTE_PUMP;
     private final String ROUTE_OTHER;
 
     private final SettingsStore settingsStore;
-    private final MedicationConfig medConfig;
     private final MedicationService medService;
     private final MedicationCatalogRepository catalogRepo;
     private final MedicationOrderGroupRepository medOrdGroupRepo;

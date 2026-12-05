@@ -22,6 +22,7 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.nursingorders.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
 @Service
@@ -155,15 +156,12 @@ public class NursingOrderSyncService {
         return false;
     }
 
-    private Integer toNursingDurationType(Integer medicalOrderDurationType) {
-        if (medicalOrderDurationType == null) return null;
-
-        MEnums enums = protoService.getConfig().getMedication().getEnums();
-        if (Objects.equals(medicalOrderDurationType, enums.getOrderDurationTypeLongTerm().getId())) {
-            return 1;
+    private static Integer toNursingDurationType(Integer medicalOrderDurationType) {
+        if (Objects.equals(medicalOrderDurationType, MedicationOrderEnums.DURATION_LONG_TERM)) {
+            return NURSING_DURATION_LONG_TERM;
         }
-        if (Objects.equals(medicalOrderDurationType, enums.getOrderDurationTypeOneTime().getId())) {
-            return 0;
+        if (Objects.equals(medicalOrderDurationType, MedicationOrderEnums.DURATION_ONE_TIME)) {
+            return NURSING_DURATION_ONE_TIME;
         }
         return null;
     }
@@ -203,6 +201,10 @@ public class NursingOrderSyncService {
     private String emptyIfBlank(String s) {
         return StrUtils.isBlank(s) ? "" : s;
     }
+
+    // 护嘱历史编码与 HIS 医嘱的时长编码不同。
+    private static final int NURSING_DURATION_ONE_TIME = 0;
+    private static final int NURSING_DURATION_LONG_TERM = 1;
 
     private final ConfigProtoService protoService;
     private final MedicalOrderRepository medOrdRepo;

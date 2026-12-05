@@ -443,6 +443,8 @@ message GetConfigResp {
 
     // 入科类型
     repeated shared.EnumValue patient_admission_types = 34;
+
+    config.MedicationOrderEnumsPB medication_order_enums = 35;
 }
 
 /*

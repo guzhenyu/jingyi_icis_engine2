@@ -1,5 +1,6 @@
 package com.jingyicare.jingyi_icis_engine.service.medications;
 
+import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.LocalDateTime;
@@ -43,8 +44,7 @@ public class OrderExecutorTests extends TestsBase {
         @Autowired MedicationFrequencyRepository freqRepo,
         @Autowired PatientRecordRepository patientRepo,
         @Autowired ConfigProtoService protoService,
-        @Autowired SettingsStore settingsStore,
-        @Autowired MedicationConfig medCfg
+        @Autowired SettingsStore settingsStore
     ) {
         this.deptId = "10004";
         this.accountId = "account001";
@@ -52,16 +52,9 @@ public class OrderExecutorTests extends TestsBase {
         this.shiftSettings = protoService.getConfig().getShift().getDefaultSetting();
 
         MEnums mEnums = protoService.getConfig().getMedication().getEnums();
-        this.VALIDITY_TYPE_VALID = mEnums.getMedicationOrderValidityTypeValid().getId();
-        this.VALIDITY_TYPE_STOPPED = mEnums.getMedicationOrderValidityTypeStopped().getId();
-        this.VALIDITY_TYPE_CANCELED = mEnums.getMedicationOrderValidityTypeCanceled().getId();
-        this.DURATION_TYPE_LONG_TERM = mEnums.getOrderDurationTypeLongTerm().getId();
-        this.DURATION_TYPE_ONE_TIME = mEnums.getOrderDurationTypeOneTime().getId();
         this.ONE_TIME_EXECUTION_STOP_STRATEGY_DELETE_ALL = mEnums.getOneTimeExecutionStopStrategyDeleteAll().getId();
         this.ONE_TIME_EXECUTION_STOP_STRATEGY_DELETE_AFTER = mEnums.getOneTimeExecutionStopStrategyDeleteAfter().getId();
         this.ONE_TIME_EXECUTION_STOP_STRATEGY_IGNORE = mEnums.getOneTimeExecutionStopStrategyIgnore().getId();
-        this.ACTION_TYPE_START = mEnums.getMedicationExecutionActionTypeStart().getId();
-        this.ACTION_TYPE_COMPLETE = mEnums.getMedicationExecutionActionTypeComplete().getId();
         this.STATUS_CANCELED_TXT = "已取消";
 
         MedicationConfigPB medicationPb = protoService.getConfig().getMedication();
@@ -78,7 +71,6 @@ public class OrderExecutorTests extends TestsBase {
         this.patientRepo = patientRepo;
 
         this.settingsStore = settingsStore;
-        this.medCfg = medCfg;
         this.medTestUtils = new MedicationTestUtils(protoService.getConfig().getMedication(), freqRepo);
 
         this.medOgSettings = medTestUtils.newMedOrderGroupSettings(
@@ -96,7 +88,6 @@ public class OrderExecutorTests extends TestsBase {
         );
         settingsStore.saveMedOrderGroupSettingsPB(deptId, medOgSettings, "accountId");
         medTestUtils.initFreqRepo();
-        medCfg.refresh();
 
         this.patientTestUtils = new PatientTestUtils();
     }
@@ -2080,16 +2071,14 @@ public class OrderExecutorTests extends TestsBase {
     private final String accountId;
     private final String ZONE_ID;
     private final ShiftSettingsPB shiftSettings;
-    private final Integer VALIDITY_TYPE_VALID;
-    private final Integer VALIDITY_TYPE_STOPPED;
-    private final Integer VALIDITY_TYPE_CANCELED;
-    private final Integer DURATION_TYPE_LONG_TERM;
-    private final Integer DURATION_TYPE_ONE_TIME;
+    private static final int VALIDITY_TYPE_VALID = VALIDITY_NORMAL;
+    private static final int VALIDITY_TYPE_STOPPED = VALIDITY_STOPPED;
+    private static final int VALIDITY_TYPE_CANCELED = VALIDITY_CANCELED;
+    private static final int DURATION_TYPE_LONG_TERM = DURATION_LONG_TERM;
+    private static final int DURATION_TYPE_ONE_TIME = DURATION_ONE_TIME;
     private final Integer ONE_TIME_EXECUTION_STOP_STRATEGY_DELETE_ALL;
     private final Integer ONE_TIME_EXECUTION_STOP_STRATEGY_DELETE_AFTER;
     private final Integer ONE_TIME_EXECUTION_STOP_STRATEGY_IGNORE;
-    private final Integer ACTION_TYPE_START;
-    private final Integer ACTION_TYPE_COMPLETE;
     private final String STATUS_CANCELED_TXT;
 
     private final String FREQ_CODE_ONCE;
@@ -2107,7 +2096,6 @@ public class OrderExecutorTests extends TestsBase {
     private MedicationExecutionActionRepository exeActionRepo;
     private PatientRecordRepository patientRepo;
     private final SettingsStore settingsStore;
-    private MedicationConfig medCfg;
     private MedicationTestUtils medTestUtils;
     private PatientTestUtils patientTestUtils;
 }

@@ -31,9 +31,9 @@ import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.*;
 import com.jingyicare.jingyi_icis_engine.repository.tubes.*;
-import com.jingyicare.jingyi_icis_engine.service.medications.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.settings.ShiftDayResolver;
@@ -539,9 +539,9 @@ public class PatientOverviewService {
             final String medicationName = dosageGroupPb.getDisplayName();
 
             // 是否为长期医嘱
-            final Boolean isLongTermOrderType = MedicationOrderGroupEnums.normalizeDurationType(
+            final Boolean isLongTermOrderType = MedicationOrderEnums.normalizeDurationType(
                 orderGroup.getOrderDurationType())
-                == MedicationOrderGroupEnums.DURATION_LONG_TERM;
+                == MedicationOrderEnums.DURATION_LONG_TERM;
 
             // 持续时间
             int lastingDays = 0;

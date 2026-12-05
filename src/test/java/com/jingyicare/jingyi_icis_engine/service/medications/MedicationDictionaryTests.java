@@ -18,6 +18,7 @@ import com.jingyicare.jingyi_icis_engine.repository.medications.AdministrationRo
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationCatalogRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.medications.MedicationDoseCalculator;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.medications.MedicationReader;
 import com.jingyicare.jingyi_icis_engine.testutils.MedicationTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
@@ -156,7 +157,7 @@ public class MedicationDictionaryTests extends TestsBase {
         );
 
         for (LiquidVolumeTestCase testCase : caseList) {
-            double actualVol = MedicationDictionary.calculateLiquidVolume(
+            double actualVol = MedicationDoseCalculator.calculateLiquidVolume(
                 testCase.spec, testCase.dose, testCase.doseUnit);
             assertThat(actualVol).isCloseTo(testCase.expectedVol, within(Consts.EPS));
         }
@@ -206,7 +207,8 @@ public class MedicationDictionaryTests extends TestsBase {
         );
 
         for (SolidMgTestCase tc : caseList) {
-            double actual = MedicationDictionary.calculateSolidMg(tc.spec, tc.dose, tc.doseUnit);
+            double actual =
+                MedicationDoseCalculator.calculateSolidMg(tc.spec, tc.dose, tc.doseUnit);
             assertThat(actual).isCloseTo(tc.expectedMg, within(Consts.EPS));
         }
     }
@@ -219,7 +221,8 @@ public class MedicationDictionaryTests extends TestsBase {
         DosageGroupExtPB input1 = newDosageGroupExtPB(
             100.0, 100.0, "μg", 10.0, 100.0/*admin ml/h*/, 0.0, "ug/kg/min"
         );
-        DosageGroupExtPB r1 = MedicationDictionary.calcMedRate(input1, /*useAdminRateAsInput*/ true);
+        DosageGroupExtPB r1 =
+            MedicationDoseCalculator.calcMedRate(input1, /*useAdminRateAsInput*/ true);
         assertThat(r1).isNotNull();
         assertThat(r1.getDoseRateAmount()).isCloseTo(0.167, within(Consts.EPS));
 
@@ -229,7 +232,7 @@ public class MedicationDictionaryTests extends TestsBase {
         DosageGroupExtPB input2 = newDosageGroupExtPB(
             60.0, 30.0, "mg", 60.0, 30.0/*admin ml/h*/, 0.0, "mg/kg/h"
         );
-        DosageGroupExtPB r2 = MedicationDictionary.calcMedRate(input2, true);
+        DosageGroupExtPB r2 = MedicationDoseCalculator.calcMedRate(input2, true);
         assertThat(r2).isNotNull();
         assertThat(r2.getDoseRateAmount()).isCloseTo(0.25, within(Consts.EPS));
 
@@ -239,7 +242,7 @@ public class MedicationDictionaryTests extends TestsBase {
         DosageGroupExtPB input3 = newDosageGroupExtPB(
             50.0, 25.0, "mg", 50.0, 60.0, 0.0, "mcg/kg/min"  // 会被规范化为 ug/kg/min
         );
-        DosageGroupExtPB r3 = MedicationDictionary.calcMedRate(input3, true);
+        DosageGroupExtPB r3 = MedicationDoseCalculator.calcMedRate(input3, true);
         assertThat(r3).isNotNull();
         assertThat(r3.getDoseRateAmount()).isCloseTo(10.0, within(Consts.EPS));
 
@@ -250,7 +253,8 @@ public class MedicationDictionaryTests extends TestsBase {
             0.0,                     // admin 输入不用
             0.1666666667, "ug/kg/min"
         );
-        DosageGroupExtPB r4 = MedicationDictionary.calcMedRate(input4, /*useAdminRateAsInput*/ false);
+        DosageGroupExtPB r4 =
+            MedicationDoseCalculator.calcMedRate(input4, /*useAdminRateAsInput*/ false);
         assertThat(r4).isNotNull();
         assertThat(r4.getAdministrationRate()).isCloseTo(100.0, within(Consts.EPS));
 
@@ -262,17 +266,17 @@ public class MedicationDictionaryTests extends TestsBase {
             0.0,
             0.25, "mg/kg/h"
         );
-        DosageGroupExtPB r5 = MedicationDictionary.calcMedRate(input5, false);
+        DosageGroupExtPB r5 = MedicationDoseCalculator.calcMedRate(input5, false);
         assertThat(r5).isNotNull();
         assertThat(r5.getAdministrationRate()).isCloseTo(30.0, within(Consts.EPS));
 
         // 缺体重
         DosageGroupExtPB a = newDosageGroupExtPB(100.0, 100.0, "μg", 0.0/*weightKg*/, 100.0, 0.0, "ug/kg/h");
-        assertThat(MedicationDictionary.calcMedRate(a, true)).isNull();
+        assertThat(MedicationDoseCalculator.calcMedRate(a, true)).isNull();
 
         // 缺浓度（solid=0）
         DosageGroupExtPB b = newDosageGroupExtPB(100.0, 0.0/*solidAmount*/, "mg", 10.0, 100.0, 0.0, "ug/kg/min");
-        assertThat(MedicationDictionary.calcMedRate(b, true)).isNull();
+        assertThat(MedicationDoseCalculator.calcMedRate(b, true)).isNull();
     }
 
     @Test
@@ -285,7 +289,7 @@ public class MedicationDictionaryTests extends TestsBase {
             15.0,
             0.0, "mg/min"
         );
-        DosageGroupExtPB r1 = MedicationDictionary.calcMedRate(input1, true);
+        DosageGroupExtPB r1 = MedicationDoseCalculator.calcMedRate(input1, true);
         assertThat(r1).isNotNull();
         assertThat(r1.getDoseRateAmount()).isCloseTo(0.5, within(Consts.EPS));
 
@@ -297,7 +301,7 @@ public class MedicationDictionaryTests extends TestsBase {
             15.0,
             0.0, "mcg/h"
         );
-        DosageGroupExtPB r2 = MedicationDictionary.calcMedRate(input2, true);
+        DosageGroupExtPB r2 = MedicationDoseCalculator.calcMedRate(input2, true);
         assertThat(r2).isNotNull();
         assertThat(r2.getDoseRateAmount()).isCloseTo(30000.0, within(Consts.EPS));
 
@@ -309,7 +313,7 @@ public class MedicationDictionaryTests extends TestsBase {
             12.0,
             0.0, "mcg/min"
         );
-        DosageGroupExtPB r3 = MedicationDictionary.calcMedRate(input3, true);
+        DosageGroupExtPB r3 = MedicationDoseCalculator.calcMedRate(input3, true);
         assertThat(r3).isNotNull();
         assertThat(r3.getDoseRateAmount()).isCloseTo(50.0, within(Consts.EPS));
 
@@ -321,7 +325,7 @@ public class MedicationDictionaryTests extends TestsBase {
             0.0,
             0.5, "mg/min"
         );
-        DosageGroupExtPB r4 = MedicationDictionary.calcMedRate(input4, false);
+        DosageGroupExtPB r4 = MedicationDoseCalculator.calcMedRate(input4, false);
         assertThat(r4).isNotNull();
         assertThat(r4.getAdministrationRate()).isCloseTo(15.0, within(Consts.EPS));
 
@@ -332,7 +336,7 @@ public class MedicationDictionaryTests extends TestsBase {
             0.0,
             30000.0, "ug/h"
         );
-        DosageGroupExtPB r5 = MedicationDictionary.calcMedRate(input5, false);
+        DosageGroupExtPB r5 = MedicationDoseCalculator.calcMedRate(input5, false);
         assertThat(r5).isNotNull();
         assertThat(r5.getAdministrationRate()).isCloseTo(15.0, within(Consts.EPS));
 
@@ -343,7 +347,7 @@ public class MedicationDictionaryTests extends TestsBase {
             10.0,
             0.0, "mg/min"
         );
-        assertThat(MedicationDictionary.calcMedRate(input6, true)).isNull();
+        assertThat(MedicationDoseCalculator.calcMedRate(input6, true)).isNull();
     }
 
     @Test
@@ -355,7 +359,7 @@ public class MedicationDictionaryTests extends TestsBase {
             120.0,
             0.0, "ml/min"
         );
-        DosageGroupExtPB r1 = MedicationDictionary.calcMedRate(input1, true);
+        DosageGroupExtPB r1 = MedicationDoseCalculator.calcMedRate(input1, true);
         assertThat(r1).isNotNull();
         assertThat(r1.getDoseRateAmount()).isCloseTo(2.0, within(Consts.EPS));
 
@@ -366,7 +370,7 @@ public class MedicationDictionaryTests extends TestsBase {
             0.0,
             2.0, "ml/min"
         );
-        DosageGroupExtPB r2 = MedicationDictionary.calcMedRate(input2, false);
+        DosageGroupExtPB r2 = MedicationDoseCalculator.calcMedRate(input2, false);
         assertThat(r2).isNotNull();
         assertThat(r2.getAdministrationRate()).isCloseTo(120.0, within(Consts.EPS));
 
@@ -377,7 +381,7 @@ public class MedicationDictionaryTests extends TestsBase {
             50.0,
             0.0, "iu/kg/h"      // 不支持的单位
         );
-        assertThat(MedicationDictionary.calcMedRate(input3, true)).isNull();
+        assertThat(MedicationDoseCalculator.calcMedRate(input3, true)).isNull();
     }
 
     private static DosageGroupExtPB newDosageGroupExtPB(

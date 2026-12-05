@@ -1,5 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.service.medications;
 
+import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
+
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -31,6 +33,7 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.OrderMetaService;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.medications.MedicationDoseCalculator;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.medications.MedicationSelection;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
@@ -49,7 +52,6 @@ public class MedicationService {
         @Autowired PatientReader patientReader,
         @Autowired OrderGroupGenerator ordGroupGenerator,
         @Autowired OrderExecutor ordExecutor,
-        @Autowired MedicationDictionary medDict,
         @Autowired MedicationSelection medicationSelection,
         @Autowired MedMonitoringService medMonitoringService,
         @Autowired MedReportUtils medReportUtils,
@@ -66,14 +68,6 @@ public class MedicationService {
         this.settingsStore = settingsStore;
         this.ZONE_ID = protoService.getConfig().getZoneId();
 
-        final MEnums medEnums = protoService.getConfig().getMedication().getEnums();
-        this.ACTION_TYPE_START = medEnums.getMedicationExecutionActionTypeStart().getId();
-        this.ACTION_TYPE_PAUSE = medEnums.getMedicationExecutionActionTypePause().getId();
-        this.ACTION_TYPE_RESUME = medEnums.getMedicationExecutionActionTypeResume().getId();
-        this.ACTION_TYPE_ADJUST_SPEED = medEnums.getMedicationExecutionActionTypeAdjustSpeed().getId();
-        this.ACTION_TYPE_FAST_PUSH = medEnums.getMedicationExecutionActionTypeFastPush().getId();
-        this.ACTION_TYPE_COMPLETE = medEnums.getMedicationExecutionActionTypeComplete().getId();
-
         this.ORDER_GROUP_NOT_STARTED_TXT = protoService.getConfig().getMedication().getOrderGroupNotStartedTxt();
         this.ORDER_GROUP_IN_PROGRESS_TXT = protoService.getConfig().getMedication().getOrderGroupInProgressTxt();
         this.ORDER_GROUP_COMPLETED_TXT = protoService.getConfig().getMedication().getOrderGroupCompletedTxt();
@@ -83,7 +77,6 @@ public class MedicationService {
         this.patientReader = patientReader;
         this.ordGroupGenerator = ordGroupGenerator;
         this.ordExecutor = ordExecutor;
-        this.medDict = medDict;
         this.medicationSelection = medicationSelection;
         this.medMonitoringService = medMonitoringService;
         this.medReportUtils = medReportUtils;
@@ -628,7 +621,8 @@ public class MedicationService {
             ? null
             : updatedExeActions.get(updatedExeActions.size() - 1);
         LocalDateTime expectedEndTime =
-            lastUpdatedAction != null && ACTION_TYPE_COMPLETE.equals(lastUpdatedAction.getActionType())
+            lastUpdatedAction != null
+                && Objects.equals(lastUpdatedAction.getActionType(), ACTION_TYPE_COMPLETE)
                 ? lastUpdatedAction.getCreatedAt()
                 : null;
         if (expectedEndTime == null) {
@@ -649,7 +643,8 @@ public class MedicationService {
             MedicationExecutionAction lastOldAction = oldExeActions.isEmpty()
                 ? null
                 : oldExeActions.get(oldExeActions.size() - 1);
-            if (lastOldAction != null && ACTION_TYPE_COMPLETE.equals(lastOldAction.getActionType())) {
+            if (lastOldAction != null
+                && Objects.equals(lastOldAction.getActionType(), ACTION_TYPE_COMPLETE)) {
                 exeRecordStatRepo.deleteByExeRecordId(medExeRecId);
             }
         }
@@ -1108,13 +1103,15 @@ public class MedicationService {
             DosageFormTypeEnum dosageFormType = DosageFormTypeEnum.DFT_UNKNOWN;
 
             // todo(guzhenyu): 同时有液体量&规格时，不算固体量
-            double solidMg = medDict.calculateSolidMg(md.getSpec(), md.getDose(), md.getDoseUnit());
+            double solidMg = MedicationDoseCalculator.calculateSolidMg(
+                md.getSpec(), md.getDose(), md.getDoseUnit());
             if (solidMg > 0) {
                 mdBuilder.setSolidMg(solidMg);
                 dosageFormType = DosageFormTypeEnum.DFT_SOLID;
             }
 
-            double liquidMl = medDict.calculateLiquidVolume(md.getSpec(), md.getDose(), md.getDoseUnit());
+            double liquidMl = MedicationDoseCalculator.calculateLiquidVolume(
+                md.getSpec(), md.getDose(), md.getDoseUnit());
             if (md.getIntakeVolMl() > 0 || liquidMl > 0) {
                 if (md.getIntakeVolMl() <= 0) mdBuilder.setIntakeVolMl(liquidMl);
                 if (dosageFormType == DosageFormTypeEnum.DFT_UNKNOWN) dosageFormType = DosageFormTypeEnum.DFT_LIQUID;
@@ -1173,7 +1170,8 @@ public class MedicationService {
         DosageGroupExtPB dosageGroupExt = req.getDosageGroupExt();
 
         // 计算结果
-        DosageGroupExtPB resultDosageGroupExt = medDict.calcMedRate(dosageGroupExt, useAdminRateAsInput);
+        DosageGroupExtPB resultDosageGroupExt =
+            MedicationDoseCalculator.calcMedRate(dosageGroupExt, useAdminRateAsInput);
         if (resultDosageGroupExt == null) {
             return CalcMedRateResp.newBuilder()
                 .setRt(protoService.getReturnCode(StatusCode.CALC_MED_RATE_FAILED))
@@ -1243,7 +1241,8 @@ public class MedicationService {
 
             hasActions = hasActions || exeActions.size() > 0;
             allCompleted = allCompleted && exeActions.stream()
-                .anyMatch(exeAction -> exeAction.getActionType() == ACTION_TYPE_COMPLETE);
+                .anyMatch(exeAction ->
+                    Objects.equals(exeAction.getActionType(), ACTION_TYPE_COMPLETE));
 
             MedicationDosageGroupPB dosageGroup = medMonitoringService
                 .getDosageGroupPBOrDefault(exeRec, medOrderGroupPb.getDosageGroup());
@@ -1316,13 +1315,13 @@ public class MedicationService {
             .setOrderTimeIso8601(TimeUtils.toIso8601String(orderGroup.getOrderTime(), ZONE_ID))
             .setStopTimeIso8601(TimeUtils.toIso8601String(orderGroup.getStopTime(), ZONE_ID))
             .setCancelTimeIso8601(TimeUtils.toIso8601String(orderGroup.getCancelTime(), ZONE_ID))
-            .setOrderValidity(MedicationOrderGroupEnums.normalizeValidity(
+            .setOrderValidity(normalizeValidity(
                 orderGroup.getOrderValidity()))
             .setIsSuperseded(orderGroup.isSuperseded())
             .setFromManual(orderGroup.isFromManual())
             .setInconsistencyExplanation(orderGroup.getInconsistencyExplanation())
             .setDosageGroup(ProtoUtils.decodeDosageGroup(orderGroup.getMedicationDosageGroup()))
-            .setOrderDurationType(MedicationOrderGroupEnums.normalizeDurationType(
+            .setOrderDurationType(normalizeDurationType(
                 orderGroup.getOrderDurationType()))
             .setFreqCode(freqCode)
             .setFreqName(freqName)
@@ -1411,7 +1410,7 @@ public class MedicationService {
         if (actions != null) {
             for (int i = actions.size() - 1; i >= 0; --i) {
                 final Integer actionType = actions.get(i).getActionType();
-                if (actionType != ACTION_TYPE_FAST_PUSH) {
+                if (!Objects.equals(actionType, ACTION_TYPE_FAST_PUSH)) {
                     lastActionType = actionType;
                     break;
                 }
@@ -1444,11 +1443,9 @@ public class MedicationService {
             } else if (lastActionType != ACTION_TYPE_COMPLETE) {
                 log.error("Unexpected action type: ", lastActionType);
             }
-        } else {
-            if (lastActionType != ACTION_TYPE_COMPLETE) {
-                nextActionTypes.add(ACTION_TYPE_FAST_PUSH);
-                nextActionTypes.add(ACTION_TYPE_COMPLETE);
-            }
+        } else if (!Objects.equals(lastActionType, ACTION_TYPE_COMPLETE)) {
+            nextActionTypes.add(ACTION_TYPE_FAST_PUSH);
+            nextActionTypes.add(ACTION_TYPE_COMPLETE);
         }
 
         return nextActionTypes;
@@ -1534,12 +1531,6 @@ public class MedicationService {
 
     private final String ZONE_ID;
 
-    private final Integer ACTION_TYPE_START;
-    private final Integer ACTION_TYPE_PAUSE;
-    private final Integer ACTION_TYPE_RESUME;
-    private final Integer ACTION_TYPE_ADJUST_SPEED;
-    private final Integer ACTION_TYPE_FAST_PUSH;
-    private final Integer ACTION_TYPE_COMPLETE;
 
     final String ORDER_GROUP_NOT_STARTED_TXT;
     final String ORDER_GROUP_IN_PROGRESS_TXT;
@@ -1552,7 +1543,6 @@ public class MedicationService {
     private final PatientReader patientReader;
     private OrderGroupGenerator ordGroupGenerator;
     private OrderExecutor ordExecutor;
-    private MedicationDictionary medDict;
     private final MedicationSelection medicationSelection;
     private MedMonitoringService medMonitoringService;
     private MedReportUtils medReportUtils;

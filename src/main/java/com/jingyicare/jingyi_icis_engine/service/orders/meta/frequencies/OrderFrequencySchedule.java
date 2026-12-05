@@ -1,17 +1,17 @@
-package com.jingyicare.jingyi_icis_engine.service.medications;
+package com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies;
 
 import java.time.LocalDateTime;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 
-import lombok.*;
-import lombok.extern.slf4j.Slf4j;
-
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationFrequencySpec;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
-@Slf4j
-public class MedUtils {
-    static public List<LocalDateTime> getPlanTimesUtc(
+public final class OrderFrequencySchedule {
+    private OrderFrequencySchedule() {}
+
+    public static List<LocalDateTime> getPlanTimesUtc(
         LocalDateTime shiftStartUtc, String zoneId, MedicationFrequencySpec freqSpec
     ) {
         LocalDateTime shiftStart = TimeUtils.getLocalDateTimeFromUtc(shiftStartUtc, zoneId);
@@ -22,8 +22,8 @@ public class MedUtils {
             .toList();
     }
 
-    static public List<LocalDateTime> getPlanTimesLocal(
-        LocalDateTime shiftStart/*local*/, MedicationFrequencySpec freqSpec
+    public static List<LocalDateTime> getPlanTimesLocal(
+        LocalDateTime shiftStart, MedicationFrequencySpec freqSpec
     ) {
         List<LocalDateTime> planTimes = new ArrayList<>();
         if (freqSpec.getTimeList().isEmpty()) return planTimes;

@@ -1,6 +1,6 @@
 package com.jingyicare.jingyi_icis_engine.service.medications;
 
-import static com.jingyicare.jingyi_icis_engine.service.medications.MedicationOrderGroupEnums.*;
+import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 
 import java.time.LocalDateTime;
 import java.util.function.Consumer;
@@ -32,6 +32,7 @@ import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationCommand;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.MedicationFrequencyCommand;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.medications.MedicationCommand;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.medications.MedicationDoseCalculator;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
 @Service
@@ -294,7 +295,7 @@ public class OrderGroupGenerator {
                 .setSpec(order.getSpec())
                 .setDose(order.getDose())
                 .setDoseUnit(order.getDoseUnit())
-                .setIntakeVolMl(MedicationDictionary.calculateLiquidVolume(
+                .setIntakeVolMl(MedicationDoseCalculator.calculateLiquidVolume(
                     order.getSpec(), order.getDose(), order.getDoseUnit()))
                 .setRecommendSpeed(order.getRecommendSpeed())
                 .setShouldCalculateRate(shouldCalculateRate);

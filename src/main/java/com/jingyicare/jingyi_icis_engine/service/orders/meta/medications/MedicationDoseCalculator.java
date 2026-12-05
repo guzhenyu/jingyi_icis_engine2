@@ -1,18 +1,18 @@
-package com.jingyicare.jingyi_icis_engine.service.medications;
+package com.jingyicare.jingyi_icis_engine.service.orders.meta.medications;
 
-import java.util.*;
-import java.util.regex.*;
-
-import org.springframework.stereotype.Service;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import lombok.extern.slf4j.Slf4j;
 
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
-import com.jingyicare.jingyi_icis_engine.utils.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.DosageGroupExtPB;
+import com.jingyicare.jingyi_icis_engine.utils.Consts;
+import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 
-@Service
 @Slf4j
-public class MedicationDictionary {
+public final class MedicationDoseCalculator {
+    private MedicationDoseCalculator() {}
+
     public static Double calculateLiquidVolume(String spec, Double dose, String doseUnit) {
         if (spec == null || dose == null || doseUnit == null) return 0.0;
 
@@ -31,33 +31,42 @@ public class MedicationDictionary {
         matcher = pattern2.matcher(spec);
         if (matcher.matches()) {
             if (!doseUnit.equals("g") && !doseUnit.equals("mg")) return 0.0;
-            return dose * getWeightMultiplier(matcher.group(1), matcher.group(4), matcher.group(6), doseUnit);
+            return dose * getWeightMultiplier(
+                matcher.group(1), matcher.group(4), matcher.group(6), doseUnit);
         }
 
         // spec: 10ml:1g(10%)/支
-        Pattern pattern3_1 = Pattern.compile("(\\d+(\\.\\d+)?)ml(:|/)(\\d+(\\.\\d+)?)?(g|mg)(\\(\\d+(\\.\\d+)?\\%\\))?(\\*|/|:)(\\d+)?(支|瓶|支/盒|袋)");
+        Pattern pattern3_1 = Pattern.compile(
+            "(\\d+(\\.\\d+)?)ml(:|/)(\\d+(\\.\\d+)?)?(g|mg)"
+                + "(\\(\\d+(\\.\\d+)?\\%\\))?(\\*|/|:)(\\d+)?(支|瓶|支/盒|袋)");
         matcher = pattern3_1.matcher(spec);
         if (!matcher.matches()) {
             // spec: 10ml:50mg * 1支
-            Pattern pattern3_2 = Pattern.compile("(\\d+(\\.\\d+)?)ml(:|/)(\\d+(\\.\\d+)?)?(g|mg)(\\(\\d+(\\.\\d+)?\\%\\))?\\s*(\\*)\\s*(\\d+)?\\s*(支|瓶|支/盒|袋)");
+            Pattern pattern3_2 = Pattern.compile(
+                "(\\d+(\\.\\d+)?)ml(:|/)(\\d+(\\.\\d+)?)?(g|mg)"
+                    + "(\\(\\d+(\\.\\d+)?\\%\\))?\\s*(\\*)\\s*(\\d+)?\\s*(支|瓶|支/盒|袋)");
             matcher = pattern3_2.matcher(spec);
         }
         if (matcher.matches()) {
             if (doseUnit.equals(matcher.group(11))) {
                 return dose * Double.parseDouble(matcher.group(1)) /* xx ml */;
             } else if (doseUnit.equals("g") || doseUnit.equals("mg")) {
-                return dose * getWeightMultiplier(matcher.group(1), matcher.group(4), matcher.group(6), doseUnit);
+                return dose * getWeightMultiplier(
+                    matcher.group(1), matcher.group(4), matcher.group(6), doseUnit);
             }
         }
 
         // spec: 0.2g:20ml(10%)/支
-        Pattern pattern4 = Pattern.compile("(\\d+(\\.\\d+)?)?(g|mg)(:|/)(\\d+(\\.\\d+)?)ml(\\(\\d+(\\.\\d+)?\\%\\))?(\\*|/|:)(\\d+)?(支|瓶|支/盒)");;
+        Pattern pattern4 = Pattern.compile(
+            "(\\d+(\\.\\d+)?)?(g|mg)(:|/)(\\d+(\\.\\d+)?)ml"
+                + "(\\(\\d+(\\.\\d+)?\\%\\))?(\\*|/|:)(\\d+)?(支|瓶|支/盒)");
         matcher = pattern4.matcher(spec);
         if (matcher.matches()) {
             if (doseUnit.equals(matcher.group(11))) {
                 return dose * Double.parseDouble(matcher.group(5)) /* xx ml */;
             } else if (doseUnit.equals("g") || doseUnit.equals("mg")) {
-                return dose * getWeightMultiplier(matcher.group(5), matcher.group(1), matcher.group(3), doseUnit);
+                return dose * getWeightMultiplier(
+                    matcher.group(5), matcher.group(1), matcher.group(3), doseUnit);
             } else {
                 return 0.0;
             }
@@ -66,13 +75,14 @@ public class MedicationDictionary {
         return 0.0;
     }
 
-    public static Double getWeightMultiplier(
+    private static Double getWeightMultiplier(
         String specMl, String specWeight, String specWeightUnit, String doseUnit
     ) {
         final Double ml = Double.parseDouble(specMl);
         final Double divisor = (specWeight == null || specWeight.isEmpty()) ? 1.0
             : Double.parseDouble(specWeight);
-        final Double multiplier = specWeightUnit.equals(doseUnit) ? 1.0 : (doseUnit.equals("g") ? 1000 : 0.001);
+        final Double multiplier =
+            specWeightUnit.equals(doseUnit) ? 1.0 : (doseUnit.equals("g") ? 1000 : 0.001);
         return ml * multiplier / divisor;
     }
 
@@ -99,7 +109,8 @@ public class MedicationDictionary {
         }
 
         // case 3: 总量*包装数，例如 "2g*10片"、"500mg*12粒"、"100μg*30片"
-        Pattern p2 = Pattern.compile("(\\d+(\\.\\d+)?)(mg|g|μg|ug)(\\*|x)(\\d+)(片|粒|胶囊|袋)");
+        Pattern p2 =
+            Pattern.compile("(\\d+(\\.\\d+)?)(mg|g|μg|ug)(\\*|x)(\\d+)(片|粒|胶囊|袋)");
         m = p2.matcher(spec);
         if (m.matches()) {
             if (!doseUnit.equals(m.group(6))) return 0.0;
@@ -117,17 +128,14 @@ public class MedicationDictionary {
     private static double toMg(double val, String unitRaw) {
         String unit = (unitRaw == null) ? "" : unitRaw.trim().toLowerCase();
         if (unit.equalsIgnoreCase("g")) return val * 1000;
-        if (unit.equalsIgnoreCase("μg") || unit.equalsIgnoreCase("ug")) return val * 0.001; // 支持 μg / ug
+        if (unit.equalsIgnoreCase("μg") || unit.equalsIgnoreCase("ug")) return val * 0.001;
         if (unit.equalsIgnoreCase("mg")) return val;
         return 0.0;
     }
 
-    private static final Pattern MED_RATE_PATTERN1 = Pattern.compile("^(ug|mg|g)/kg/(h|min)$");
-    private static final Pattern MED_RATE_PATTERN2 = Pattern.compile("^(ug|mg|g)/(h|min)$");
-    private static final Pattern MED_RATE_PATTERN3 = Pattern.compile("^ml/(h|min)$");
-    private static final Pattern MED_RATE_PATTERN4 = Pattern.compile("^u/h$"); // 药速和速度一样
-
-    public static DosageGroupExtPB calcMedRate(DosageGroupExtPB extInput, boolean useAdminRateAsInput) {
+    public static DosageGroupExtPB calcMedRate(
+        DosageGroupExtPB extInput, boolean useAdminRateAsInput
+    ) {
         if (extInput == null) return null;
         double totalMl = extInput.getTotalMl();
         double solidMg = toMg(extInput.getSolidAmount(), extInput.getSolidUnit());
@@ -146,41 +154,35 @@ public class MedicationDictionary {
         double toDoserMultiplier = 0;
         if (m1.matches()) {  // 情况1：从mg/kg/h转化到对应的药速单位
             if (weightKg <= Consts.EPS || concMgPerMl <= Consts.EPS) {
-                log.error("calcMedRate: missing weight or concentration info: weightKg={}, concMgPerMl={}",
-                    weightKg, concMgPerMl);
+                log.error(
+                    "calcMedRate: missing weight or concentration info: weightKg={}, concMgPerMl={}",
+                    weightKg, concMgPerMl
+                );
                 return null;  // 缺体重或浓度信息，无法换算
             }
 
-            /*
-             * admin_rate(ml/h) =[* (浓度mg/ml) / (体重kg)]=> dose_rate1(mg/kg/h) =[ / toMg]=> dose_rate2(e.g., ug/kg/h) =[ / (min? 60 : 1)] => dose_rate(e.g., ug/kg/min)
-             * 反过来：
-             * dose_rate(e.g., ug/kg/min) =[ * (min? 60 : 1)] => dose_rate2(e.g., ug/kg/h) =[ * toMg]=> dose_rate1(mg/kg/h) =[ * (体重kg) / (浓度mg/ml)]=> admin_rate(ml/h)
-             **/
+            // 输液速度乘以浓度再除以体重，得到 mg/kg/h，然后换算质量和时间单位。
             toDoserMultiplier = concMgPerMl / weightKg; // 浓度 / 体重
             toDoserMultiplier /= toMg(1.0, m1.group(1)); // 目标单位的质量部分
-            toDoserMultiplier /= (m1.group(2).equals("min") ? 60.0 : 1.0); // 目标单位的时间部分
+            toDoserMultiplier /= (m1.group(2).equals("min") ? 60.0 : 1.0);
         } else if (m2.matches()) {  // 情况2：从mg/h转化到对应的药速单位
             if (concMgPerMl <= Consts.EPS) {
                 log.error("calcMedRate: missing concentration info: concMgPerMl={}", concMgPerMl);
                 return null;  // 缺浓度信息，无法换算
             }
-            /*
-             * admin_rate(ml/h) =[* (浓度mg/ml)]=> dose_rate1(mg/h) =[ / toMg]=> dose_rate2(e.g., ug/h) =[ / (min? 60 : 1)] => dose_rate(e.g., ug/min)
-             * 反过来：
-             * dose_rate(e.g., ug/min) =[ * (min? 60 : 1)] => dose_rate2(e.g., ug/h) =[ * toMg]=> dose_rate1(mg/h) =[/ (浓度mg/ml)]=> admin_rate(ml/h)
-             **/
+            // 输液速度乘以浓度得到 mg/h，然后换算到目标单位。
             toDoserMultiplier = concMgPerMl; // 浓度
             toDoserMultiplier /= toMg(1.0, m2.group(1)); // 目标单位的质量部分
-            toDoserMultiplier /= (m2.group(2).equals("min") ? 60.0 : 1.0); // 目标单位的时间部分
+            toDoserMultiplier /= (m2.group(2).equals("min") ? 60.0 : 1.0);
         } else if (m3.matches()) {  // 情况3：从ml/h转化到对应的药速单位
             /*
              * admin_rate(ml/h) =[ / (min? 60 : 1)] => dose_rate(e.g., ml/min)
              * 反过来：
              * dose_rate(e.g., ml/min) =[ * (min? 60 : 1)] => admin_rate(ml/h)
              **/
-            toDoserMultiplier = 1.0 / (m3.group(1).equals("min") ? 60.0 : 1.0); // 目标单位的时间部分
+            toDoserMultiplier = 1.0 / (m3.group(1).equals("min") ? 60.0 : 1.0);
         } else if (m4.matches()) {  // 情况4：u/h，单位和药速一样
-            toDoserMultiplier = 1.0; 
+            toDoserMultiplier = 1.0;
         }
         if (toDoserMultiplier <= Consts.EPS) {
             log.error("calcMedRate: cannot parse doseRateUnit: {}", doseRateUnit);
@@ -213,4 +215,9 @@ public class MedicationDictionary {
         x = x.replace("minutes", "min").replace("minute", "min");
         return x;
     }
+
+    private static final Pattern MED_RATE_PATTERN1 = Pattern.compile("^(ug|mg|g)/kg/(h|min)$");
+    private static final Pattern MED_RATE_PATTERN2 = Pattern.compile("^(ug|mg|g)/(h|min)$");
+    private static final Pattern MED_RATE_PATTERN3 = Pattern.compile("^ml/(h|min)$");
+    private static final Pattern MED_RATE_PATTERN4 = Pattern.compile("^u/h$");
 }

@@ -8,7 +8,6 @@ import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationCatalog;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.MedicationCatalogEntryPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosagePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationPB;
-import com.jingyicare.jingyi_icis_engine.service.medications.MedicationDictionary;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 
 public final class MedicationMapper {
@@ -21,7 +20,7 @@ public final class MedicationMapper {
             .setSpec(entry.getSpec())
             .setDose(entry.getDose())
             .setDoseUnit(entry.getDoseUnit())
-            .setIntakeVolMl(MedicationDictionary.calculateLiquidVolume(
+            .setIntakeVolMl(MedicationDoseCalculator.calculateLiquidVolume(
                 entry.getSpec(), entry.getDose(), entry.getDoseUnit()))
             .setShouldCalculateRate(entry.isShouldCalculateRate())
             .setNameInitials(StrUtils.toPinyinInitials(entry.getName()).toLowerCase(Locale.ROOT))

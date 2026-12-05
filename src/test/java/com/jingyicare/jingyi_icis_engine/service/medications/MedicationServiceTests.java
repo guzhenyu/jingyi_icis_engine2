@@ -1,5 +1,6 @@
 package com.jingyicare.jingyi_icis_engine.service.medications;
 
+import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.LocalDateTime;
@@ -35,7 +36,6 @@ public class MedicationServiceTests extends TestsBase {
     public MedicationServiceTests(
         @Autowired ConfigProtoService protoService,
         @Autowired SettingsStore settingsStore,
-        @Autowired MedicationConfig medConfig,
         @Autowired AdministrationReader administrationReader,
         @Autowired MedicationService medService,
         @Autowired OrderExecutor ordExecutor,
@@ -61,14 +61,6 @@ public class MedicationServiceTests extends TestsBase {
         this.ONE_TIME_EXECUTION_STOP_STRATEGY_IGNORE = protoService.getConfig()
             .getMedication().getEnums().getOneTimeExecutionStopStrategyIgnore().getId();
 
-        final MEnums medEnums = protoService.getConfig().getMedication().getEnums();
-        this.ACTION_TYPE_START = medEnums.getMedicationExecutionActionTypeStart().getId();
-        this.ACTION_TYPE_PAUSE = medEnums.getMedicationExecutionActionTypePause().getId();
-        this.ACTION_TYPE_RESUME = medEnums.getMedicationExecutionActionTypeResume().getId();
-        this.ACTION_TYPE_ADJUST_SPEED = medEnums.getMedicationExecutionActionTypeAdjustSpeed().getId();
-        this.ACTION_TYPE_FAST_PUSH = medEnums.getMedicationExecutionActionTypeFastPush().getId();
-        this.ACTION_TYPE_COMPLETE = medEnums.getMedicationExecutionActionTypeComplete().getId();
-
         this.ROUTE1 = "test_route_1";
         this.ROUTE2 = "test_route_2";
         this.ROUTE3 = "test_route_3";
@@ -80,7 +72,6 @@ public class MedicationServiceTests extends TestsBase {
         this.ORDER_GROUP_STATUS_COMPLETED_TXT = protoService.getConfig().getMedication().getOrderGroupCompletedTxt();
 
         this.settingsStore = settingsStore;
-        this.medConfig = medConfig;
         this.administrationReader = administrationReader;
         this.medService = medService;
         this.ordExecutor = ordExecutor;
@@ -2103,9 +2094,6 @@ public class MedicationServiceTests extends TestsBase {
         if (!routeRepo.findByDeptIdAndCode(deptId, ROUTE5).isPresent()) {
             routeRepo.save(route);
         }
-
-        medConfig.initialize();
-        medConfig.refresh();
     }
 
     private void initMedOrderGroupSettings() {
@@ -2135,12 +2123,6 @@ public class MedicationServiceTests extends TestsBase {
     private final Integer ROUTE_GROUP_OTHERS;
     private final Integer INTAKE_TYPE_INTRAVENOUS;
     private final Integer ONE_TIME_EXECUTION_STOP_STRATEGY_IGNORE;
-    private final Integer ACTION_TYPE_START;
-    private final Integer ACTION_TYPE_PAUSE;
-    private final Integer ACTION_TYPE_RESUME;
-    private final Integer ACTION_TYPE_ADJUST_SPEED;
-    private final Integer ACTION_TYPE_FAST_PUSH;
-    private final Integer ACTION_TYPE_COMPLETE;
     private final String ROUTE1;
     private final String ROUTE2;
     private final String ROUTE3;
@@ -2151,7 +2133,6 @@ public class MedicationServiceTests extends TestsBase {
     private final String ORDER_GROUP_STATUS_COMPLETED_TXT;
 
     private final SettingsStore settingsStore;
-    private MedicationConfig medConfig;
     private final AdministrationReader administrationReader;
     @Autowired private MedicationCatalogRepository catalogRepo;
     private MedicationService medService;

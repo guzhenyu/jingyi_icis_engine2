@@ -1,5 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.service.medications;
 
+import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
+
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -8,6 +10,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -53,13 +56,6 @@ public class MedMonitoringService {
         this.protoService = protoService;
 
         this.ZONE_ID = protoService.getConfig().getZoneId();
-        final MEnums medEnums = protoService.getConfig().getMedication().getEnums();
-        this.ACTION_TYPE_START = medEnums.getMedicationExecutionActionTypeStart().getId();
-        this.ACTION_TYPE_PAUSE = medEnums.getMedicationExecutionActionTypePause().getId();
-        this.ACTION_TYPE_RESUME = medEnums.getMedicationExecutionActionTypeResume().getId();
-        this.ACTION_TYPE_ADJUST_SPEED = medEnums.getMedicationExecutionActionTypeAdjustSpeed().getId();
-        this.ACTION_TYPE_FAST_PUSH = medEnums.getMedicationExecutionActionTypeFastPush().getId();
-        this.ACTION_TYPE_COMPLETE = medEnums.getMedicationExecutionActionTypeComplete().getId();
         this.medicationNamesExcludedFromBalanceIn = protoService.getConfig().getMedication()
             .getMedicationNamesExcludedFromBalanceInList().stream()
             .filter(name -> !StrUtils.isBlank(name))
@@ -395,15 +391,15 @@ public class MedMonitoringService {
                 MedicationExecutionAction action = actions.get(i);
                 LocalDateTime actionUtc = action.getCreatedAt();
 
-                if (action.getActionType() == ACTION_TYPE_COMPLETE) {
+                if (Objects.equals(action.getActionType(), ACTION_TYPE_COMPLETE)) {
                     inData.complete(actionUtc, 0.0);
                     break;
                 }
-                if (action.getActionType() == ACTION_TYPE_PAUSE) {
+                if (Objects.equals(action.getActionType(), ACTION_TYPE_PAUSE)) {
                     inData.pause(actionUtc, i == actions.size() - 1);
                     continue;
                 }
-                if (action.getActionType() == ACTION_TYPE_FAST_PUSH) {
+                if (Objects.equals(action.getActionType(), ACTION_TYPE_FAST_PUSH)) {
                    if (inData.addIntakeStats(actionUtc, action.getIntakeVolMl(), 0L)) break;
                 } else {  // ACTION_TYPE_START, ACTION_TYPE_ADJUST_SPEED, ACTION_TYPE_RESUME
                     inData.mlPerHour = actions.get(i).getAdministrationRate();
@@ -550,12 +546,6 @@ public class MedMonitoringService {
 
     private final String ZONE_ID;
 
-    private final Integer ACTION_TYPE_START;
-    private final Integer ACTION_TYPE_PAUSE;
-    private final Integer ACTION_TYPE_RESUME;
-    private final Integer ACTION_TYPE_ADJUST_SPEED;
-    private final Integer ACTION_TYPE_FAST_PUSH;
-    private final Integer ACTION_TYPE_COMPLETE;
     private final Set<String> medicationNamesExcludedFromBalanceIn;
 
     private final ConfigProtoService protoService;

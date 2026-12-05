@@ -30,8 +30,8 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.nursingorders.*;
 import com.jingyicare.jingyi_icis_engine.service.*;
-import com.jingyicare.jingyi_icis_engine.service.medications.MedUtils;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.MedicationFrequencyReader;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.OrderFrequencySchedule;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
@@ -1370,7 +1370,8 @@ public class NursingOrderService {
                     if (!dateQualified) continue;
 
                     // 添加时点
-                    exeTimes = MedUtils.getPlanTimesUtc(shiftStartUtc, ZONE_ID, freqSpec);
+                    exeTimes = OrderFrequencySchedule.getPlanTimesUtc(
+                        shiftStartUtc, ZONE_ID, freqSpec);
                 }
             }
         }

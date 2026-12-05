@@ -1,6 +1,6 @@
 package com.jingyicare.jingyi_icis_engine.service.medications;
 
-import static com.jingyicare.jingyi_icis_engine.service.medications.MedicationOrderGroupEnums.*;
+import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -29,6 +29,7 @@ import com.jingyicare.jingyi_icis_engine.entity.medications.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.*;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.MedicationFrequencyReader;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.OrderFrequencySchedule;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.settings.ShiftDayResolver;
 import com.jingyicare.jingyi_icis_engine.service.*;
@@ -41,7 +42,6 @@ public class OrderExecutor {
         @Autowired ConfigurableApplicationContext context,
         @Autowired ConfigProtoService protoService,
         @Autowired SettingsStore settingsStore,
-        @Autowired MedicationConfig medCfg,
         @Autowired MedicationFrequencyReader frequencyReader,
         @Autowired MedMonitoringService medMonitoringService,
         @Autowired MedicationOrderGroupRepository medOrdGroupRepo,
@@ -61,7 +61,6 @@ public class OrderExecutor {
         this.DELETE_REASON_MANUALLY = medicationPb.getDeleteReasonManually();
         this.ADMINISTRATION_ROUTE_GROUP_INFUSION_PUMP = medicationPb.getEnums().getAdministrationRouteGroupInfusionPump().getId();
         this.settingsStore = settingsStore;
-        this.medCfg = medCfg;
         this.frequencyReader = frequencyReader;
         this.medMonitoringService = medMonitoringService;
         this.medOrdGroupRepo = medOrdGroupRepo;
@@ -381,7 +380,7 @@ public class OrderExecutor {
             log.error("MedicationExecutionRecord is not exist: ", dbgStr);
             return null;
         }
-        if (medCfg.getMedicationExecutionActionTypeStr(actionType) == null) {
+        if (!isActionType(actionType)) {
             log.error("Unexpected action type: ", dbgStr);
             return null;
         }
@@ -439,7 +438,7 @@ public class OrderExecutor {
             ));
         } else {
 // TESTED
-            resTimeList = MedUtils.getPlanTimesLocal(retrieveShiftTime, freqSpec);
+            resTimeList = OrderFrequencySchedule.getPlanTimesLocal(retrieveShiftTime, freqSpec);
             // List<LocalDateTime> tails = new ArrayList<>();
             // Integer shiftStartHour = retrieveShiftTime.getHour();
             // for (MedicationFrequencySpec.Time time : freqSpec.getTimeList()) {
@@ -688,7 +687,6 @@ public class OrderExecutor {
     private final String DELETE_REASON_MANUALLY;
 
     private final SettingsStore settingsStore;
-    private MedicationConfig medCfg;
     private final MedicationFrequencyReader frequencyReader;
     private MedMonitoringService medMonitoringService;
     private MedicationOrderGroupRepository medOrdGroupRepo;

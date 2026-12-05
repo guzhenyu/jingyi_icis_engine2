@@ -22,6 +22,7 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 import com.jingyicare.jingyi_icis_engine.entity.settings.*;
 import com.jingyicare.jingyi_icis_engine.repository.settings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 
 import com.jingyicare.jingyi_icis_engine.utils.*;
@@ -70,6 +71,9 @@ public class ConfigProtoService {
 
     public GetConfigResp getWebApiConfig() {
         MonitoringPB monitoring = config.getMonitoring();
+        MEnums medicationEnums = config.getMedication().getEnums();
+        MedicationOrderEnumsPB medicationOrderEnums =
+            MedicationOrderEnums.toMedicationOrderEnumsPB(medicationEnums);
         Map<Integer, String> balanceGroupNames = monitoring.getBalanceGroupList().stream()
             .filter(MonitoringGroupPB::hasBalanceRole)
             .collect(Collectors.toMap(
@@ -94,8 +98,10 @@ public class ConfigProtoService {
             .setBalanceNetGroupName(balanceGroupNames.getOrDefault(MonEnums.BALANCE_TYPE_NET, ""))
             .setMonitoringEnums(monEnums.toMonitoringEnumsPB())
             // 给药途径分组列表由专用接口返回，医院的枚举配置仍可正常解析。
-            .setMedicationEnums(config.getMedication().getEnums().toBuilder()
+            .setMedicationEnums(MedicationOrderEnums
+                .toLegacyMEnumsBuilder(medicationEnums, medicationOrderEnums)
                 .clearAdministrationRouteGroup())
+            .setMedicationOrderEnums(medicationOrderEnums)
             .addAllDosageUnit(config.getText().getUnits().getUnitList())
             .addAllDosageRateUnit(config.getMedication().getEnums().getDoseRateUnitList())
             .addAllSolidUnit(config.getMedication().getEnums().getSolidUnitList())

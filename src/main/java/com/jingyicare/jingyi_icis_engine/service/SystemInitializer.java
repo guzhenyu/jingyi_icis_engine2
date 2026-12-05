@@ -16,7 +16,6 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisUser.DepartmentPB;
 import com.jingyicare.jingyi_icis_engine.service.certs.CertificateService;
 import com.jingyicare.jingyi_icis_engine.service.doctors.DoctorConfig;
 import com.jingyicare.jingyi_icis_engine.service.lis.LisConfig;
-import com.jingyicare.jingyi_icis_engine.service.medications.MedicationConfig;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonitoringConfig;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.OrderMetaInitializer;
@@ -37,7 +36,6 @@ public class SystemInitializer {
         @Autowired DepartmentCommand departmentCommand,
         @Autowired PatientConfig patientConfig,
         @Autowired OrderMetaInitializer orderMetaInitializer,
-        @Autowired MedicationConfig medicationConfig,
         @Autowired MonitoringConfig monitoringConfig,
         @Autowired MonMetaService monMetaService,
         @Autowired DoctorConfig doctorConfig,
@@ -51,7 +49,6 @@ public class SystemInitializer {
         this.departmentCommand = departmentCommand;
         this.patientConfig = patientConfig;
         this.orderMetaInitializer = orderMetaInitializer;
-        this.medicationConfig = medicationConfig;
         this.monitoringConfig = monitoringConfig;
         this.monMetaService = monMetaService;
         this.doctorConfig = doctorConfig;
@@ -67,7 +64,6 @@ public class SystemInitializer {
         monMetaService.initMonitoringParams();
         userConfig.initialize();
         orderMetaInitializer.initialize();
-        medicationConfig.initialize();
         doctorConfig.initialize();
         lisConfig.initialize();
 
@@ -91,13 +87,11 @@ public class SystemInitializer {
         checkConfigProto();
         userConfig.checkIntegrity();
         patientConfig.checkIntegrity();
-        medicationConfig.checkIntegrity();
         monitoringConfig.checkIntegrity();
         doctorConfig.checkIntegrity();
         log.info("Checking system consistency");
 
         userConfig.refresh();
-        medicationConfig.refresh();
         monitoringConfig.refresh();
         doctorConfig.refresh();
         log.info("Refreshed system");
@@ -122,7 +116,6 @@ public class SystemInitializer {
     private DepartmentCommand departmentCommand;
     private PatientConfig patientConfig;
     private final OrderMetaInitializer orderMetaInitializer;
-    private MedicationConfig medicationConfig;
     private MonitoringConfig monitoringConfig;
     private final MonMetaService monMetaService;
     private DoctorConfig doctorConfig;

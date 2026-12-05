@@ -104,6 +104,32 @@ message MEnums {
 
     repeated string dose_rate_unit = 32;  // 药速单位
     repeated string solid_unit = 33;  // 固体药量单位
+    MedicationOrderLabelConfigPB order_labels = 34;
+}
+
+// 仅配置显示名称，业务编号由用药模块定义。
+message MedicationOrderLabelConfigPB {
+    string duration_long_term = 1;
+    string duration_one_time = 2;
+    string validity_normal = 3;
+    string validity_stopped = 4;
+    string validity_canceled = 5;
+    string action_start = 6;
+    string action_pause = 7;
+    string action_resume = 8;
+    string action_adjust_speed = 9;
+    string action_fast_push = 10;
+    string action_complete = 11;
+    string from_manual = 12;
+    string superseded = 13;
+}
+
+message MedicationOrderEnumsPB {
+    repeated shared.EnumValue durations = 1;
+    repeated shared.EnumValue validities = 2;
+    repeated shared.EnumValue actions = 3;
+    string from_manual_label = 4;
+    string superseded_label = 5;
 }
 
 message MedicationFrequencySpec {
