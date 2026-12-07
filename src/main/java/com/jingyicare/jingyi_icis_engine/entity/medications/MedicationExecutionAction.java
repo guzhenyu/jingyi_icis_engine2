@@ -45,7 +45,7 @@ public class MedicationExecutionAction {
         return medicationRate == null ? "" : medicationRate;
     }
     @Column(name = "medication_rate", columnDefinition = "TEXT")
-    private String medicationRate;  // 药速，药速，DosageGroupExtPB的实例序列化后的base64编码，只有当action_type为开始/调速时有效
+    private String medicationRate;  // 药速换算数据，MedicationRateCalculationPB 的 Base64 编码
 
     // Get method for intakeVolMl with a default value of 0.0 if null
     public Double getIntakeVolMl() {

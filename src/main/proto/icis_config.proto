@@ -8,7 +8,7 @@ import "config/icis_doctor_score.proto";
 import "config/icis_device.proto";
 import "config/icis_jfk.proto";
 import "config/icis_lis.proto";
-import "config/icis_medication.proto";
+import "config/orders/icis_medication.proto";
 import "config/icis_monitoring.proto";
 import "config/icis_report.proto";
 import "config/icis_nursing_order.proto";

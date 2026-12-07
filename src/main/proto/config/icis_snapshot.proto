@@ -2,10 +2,11 @@ syntax = "proto3";
 
 import "config/icis_nursing_record.proto";
 import "config/icis_nursing_score.proto";
+import "config/orders/icis_medication.proto";
 
 package com.jingyicare.jingyi_icis_engine.proto.config;
 
-// next id: 13
+// next id: 16
 // lma = last_modified_at
 // sa = snapshot_at
 message PatientSnapshotPB {
@@ -26,4 +27,39 @@ message PatientSnapshotPB {
     repeated NursingRecordPB nursing_records = 10;
     string nursing_record_lma_iso8601 = 11;
     string nursing_record_sa_iso8601 = 12;
+
+    // 本出入量统计日内实际发生的用药执行，已开始但未结束的也包含在内。
+    repeated MedicationExecutionDayEntryPB medication_executions = 13;
+    string medication_execution_lma_iso8601 = 14;
+    string medication_execution_sa_iso8601 = 15;
+}
+
+message MedicationExecutionDayEntryPB {
+    int64 execution_id = 1;
+    int64 order_group_id = 2;
+    string start_time_iso8601 = 3;
+    string end_time_iso8601 = 4;
+    MedicationDosageGroupPB effective_dosage_group = 5;
+    string administration_route_code = 6;
+    string administration_route_name = 7;
+    optional bool is_continuous = 8;
+    repeated MedicationExecutionDayActionPB action = 9;  // 本出入量统计日内的动作
+    repeated MedicationRunningSpanPB running_span = 10;
+}
+
+message MedicationExecutionDayActionPB {
+    int64 action_id = 1;
+    optional int32 action_type = 2;
+    string action_time_iso8601 = 3;
+    string operator_account_id = 4;
+    optional double administration_rate_ml_h = 5;
+    optional double intake_ml = 6;
+    MedicationRateCalculationPB rate_calculation = 7;
+}
+
+// 截取到本出入量统计日窗口和快照时点的运行区间。
+message MedicationRunningSpanPB {
+    string start_time_iso8601 = 1;
+    string end_time_iso8601 = 2;
+    optional double administration_rate_ml_h = 3;
 }

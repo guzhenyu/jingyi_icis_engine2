@@ -10,7 +10,7 @@ import java.util.*;
 
 import org.springframework.beans.factory.annotation.Autowired;
 
-import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
+import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.FluidIntakePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
 
 import com.jingyicare.jingyi_icis_engine.service.*;

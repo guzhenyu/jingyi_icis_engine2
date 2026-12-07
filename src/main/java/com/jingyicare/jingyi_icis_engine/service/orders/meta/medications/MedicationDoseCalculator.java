@@ -5,7 +5,7 @@ import java.util.regex.Pattern;
 
 import lombok.extern.slf4j.Slf4j;
 
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.DosageGroupExtPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationRateCalculationPB;
 import com.jingyicare.jingyi_icis_engine.utils.Consts;
 import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 
@@ -133,8 +133,8 @@ public final class MedicationDoseCalculator {
         return 0.0;
     }
 
-    public static DosageGroupExtPB calcMedRate(
-        DosageGroupExtPB extInput, boolean useAdminRateAsInput
+    public static MedicationRateCalculationPB calcMedRate(
+        MedicationRateCalculationPB extInput, boolean useAdminRateAsInput
     ) {
         if (extInput == null) return null;
         double totalMl = extInput.getTotalMl();

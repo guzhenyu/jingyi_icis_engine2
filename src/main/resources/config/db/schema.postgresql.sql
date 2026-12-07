@@ -1041,7 +1041,7 @@ COMMENT ON COLUMN medication_execution_actions.create_account_name IS '创建用
 COMMENT ON COLUMN medication_execution_actions.created_at IS '创建时间，action的开始时间';
 COMMENT ON COLUMN medication_execution_actions.action_type IS '过程的类型, medication_execution_action_types.name';
 COMMENT ON COLUMN medication_execution_actions.administration_rate IS '持续用药的药速，单位：ml/h, 对 action_type 暂停/完成/快推 不适用';
-COMMENT ON COLUMN medication_execution_actions.medication_rate IS '药速，DosageGroupExtPB的实例序列化后的base64编码，只有当action_type为开始/调速时有效';
+COMMENT ON COLUMN medication_execution_actions.medication_rate IS '药速换算数据，MedicationRateCalculationPB 序列化后的 Base64 编码';
 COMMENT ON COLUMN medication_execution_actions.intake_vol_ml IS '单次用药的药量，单位: ml, 对 action_type 快推/完成 适用';
 COMMENT ON COLUMN medication_execution_actions.is_deleted IS '本条执行记录是否被人为删除';
 COMMENT ON COLUMN medication_execution_actions.delete_account_id IS '删除本条记录的用户';

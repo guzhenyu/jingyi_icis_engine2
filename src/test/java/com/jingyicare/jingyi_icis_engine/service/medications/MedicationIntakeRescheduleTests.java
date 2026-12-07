@@ -25,6 +25,7 @@ import org.springframework.test.annotation.DirtiesContext;
 import com.jingyicare.jingyi_icis_engine.entity.medications.*;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
+import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.MedicationExecutionRecordViewPB;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
@@ -118,7 +119,8 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     void movingBolusToAnotherHourRemovesOriginalIntake(int newHour) {
         long recordId = newExecution(false, 3000);
         int complete = enums.getMedicationExecutionActionTypeComplete().getId();
-        ExecutionRecordPB initial = saveAction(recordId, 0, complete, at(14, 21), 100, 0);
+        MedicationExecutionRecordViewPB initial =
+            saveAction(recordId, 0, complete, at(14, 21), 100, 0);
         assertBalance(Map.of(at(14, 0), 100.0));
 
         saveAction(recordId, lastActionId(initial), complete, at(newHour, 21), 100, 0);
@@ -135,7 +137,8 @@ class MedicationIntakeRescheduleTests extends TestsBase {
         saveAction(recordId, 0, enums.getMedicationExecutionActionTypeStart().getId(), at(12, 0), 0, 60);
         int stopType = complete ? enums.getMedicationExecutionActionTypeComplete().getId()
             : enums.getMedicationExecutionActionTypePause().getId();
-        ExecutionRecordPB initial = saveAction(recordId, 0, stopType, at(15, 21), 0, 0);
+        MedicationExecutionRecordViewPB initial =
+            saveAction(recordId, 0, stopType, at(15, 21), 0, 0);
         assertBalance(Map.of(at(12, 0), 60.0, at(13, 0), 60.0, at(14, 0), 60.0, at(15, 0), 21.0));
 
         saveAction(recordId, lastActionId(initial), stopType, at(13, 21), 0, 0);
@@ -151,7 +154,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     void movingContinuousStartRemovesPreviousHours() {
         long recordId = newExecution(true, 60);
         int start = enums.getMedicationExecutionActionTypeStart().getId();
-        ExecutionRecordPB initial = saveAction(recordId, 0, start, at(12, 0), 0, 60);
+        MedicationExecutionRecordViewPB initial = saveAction(recordId, 0, start, at(12, 0), 0, 60);
         assertBalance(Map.of(at(12, 0), 60.0));
 
         saveAction(recordId, lastActionId(initial), start, at(14, 0), 0, 60);
@@ -163,7 +166,8 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     void reschedulingPreservesOtherMedicationInOriginalHour() {
         int complete = enums.getMedicationExecutionActionTypeComplete().getId();
         long recordId = newExecution(false, 3000);
-        ExecutionRecordPB initial = saveAction(recordId, 0, complete, at(14, 21), 100, 0);
+        MedicationExecutionRecordViewPB initial =
+            saveAction(recordId, 0, complete, at(14, 21), 100, 0);
         saveAction(newExecution(false, 3000), 0, complete, at(14, 30), 50, 0);
         assertBalance(Map.of(at(14, 0), 150.0));
 
@@ -175,7 +179,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     @Test
     void changingCompletionToFastPushClearsCompletedStatistics() {
         long recordId = newExecution(false, 3000);
-        ExecutionRecordPB initial = saveAction(recordId, 0,
+        MedicationExecutionRecordViewPB initial = saveAction(recordId, 0,
             enums.getMedicationExecutionActionTypeComplete().getId(), at(14, 21), 100, 0);
         assertBalance(Map.of(at(14, 0), 100.0));
 
@@ -190,7 +194,8 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     void movingBolusAcrossDaysRemovesPreviousDayIntake() {
         long recordId = newExecution(false, 3000);
         int complete = enums.getMedicationExecutionActionTypeComplete().getId();
-        ExecutionRecordPB initial = saveAction(recordId, 0, complete, at(14, 21), 100, 0);
+        MedicationExecutionRecordViewPB initial =
+            saveAction(recordId, 0, complete, at(14, 21), 100, 0);
         assertBalance(Map.of(at(14, 0), 100.0));
 
         saveAction(recordId, lastActionId(initial), complete, at(13, 21).plusDays(1), 100, 0);
@@ -202,7 +207,8 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     void repeatedEditWithinSameHourDoesNotDuplicateIntake() {
         long recordId = newExecution(false, 3000);
         int complete = enums.getMedicationExecutionActionTypeComplete().getId();
-        ExecutionRecordPB initial = saveAction(recordId, 0, complete, at(14, 21), 100, 0);
+        MedicationExecutionRecordViewPB initial =
+            saveAction(recordId, 0, complete, at(14, 21), 100, 0);
         assertBalance(Map.of(at(14, 0), 100.0));
 
         for (int edit = 0; edit < 2; edit++) {
@@ -238,7 +244,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
             .createAccountId("admin").createdAt(DAY).build()).getId();
     }
 
-    private ExecutionRecordPB saveAction(long recordId, long actionId, int type,
+    private MedicationExecutionRecordViewPB saveAction(long recordId, long actionId, int type,
         LocalDateTime time, double volume, double rate
     ) {
         SaveOrderExeActionResp response = medService.saveOrderExeAction(ProtoUtils.protoToJson(
@@ -249,7 +255,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
         return response.getExeRecord();
     }
 
-    private long lastActionId(ExecutionRecordPB record) {
+    private long lastActionId(MedicationExecutionRecordViewPB record) {
         return record.getMedExeAction(record.getMedExeActionCount() - 1).getId();
     }
 

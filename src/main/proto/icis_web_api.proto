@@ -9,7 +9,8 @@ import "config/icis_diagnosis.proto";
 import "config/icis_doctor_score.proto";
 import "config/icis_jfk.proto";
 import "config/icis_lis.proto";
-import "config/icis_medication.proto";
+import "config/orders/icis_medication.proto";
+import public "config/orders/icis_medication_views.proto";
 import "config/icis_monitoring.proto";
 import "config/icis_nursing_record.proto";
 import "config/icis_nursing_order.proto";
@@ -1111,198 +1112,8 @@ message SwitchPatientBedReq {
 }
 
 /******************************************************************************
- * /api/medication/xxx                                                        *
+ * 临床用药 /api/medication/
  ******************************************************************************/
-
-message MedicationEnums {
-    string route_group_str = 1;  // AdministrationRouteGroup
-    repeated shared.EnumValue route_group_val = 2;
-
-    string order_validity_str = 3;  // MedicationOrderValidityType
-    repeated shared.EnumValue order_validity_val = 4;
-
-    string order_duration_str = 5;  // OrderDurationType
-    repeated shared.EnumValue order_duration_val = 6;
-
-    string medication_channel_str = 7;  // MedicationChannel
-    repeated shared.EnumValue medication_channel_val = 8;
-
-    string medication_execution_action_str = 9;  // MedicationExecutionActionType
-    repeated shared.EnumValue medication_execution_action_val = 10;
-}
-
-message MedicationOrderGroupPB {
-    // 标识符
-    int64 id = 1;  // MedicationOrderGroup.id
-    string his_patient_id = 2;
-    int64 patient_id = 3;
-    string group_id = 4;
-    
-    // 重复字段：多个医嘱ID
-    config.MedicalOrderIdsPB medical_order_ids = 5;
-
-    // 患者相关信息
-    string his_mrn = 6;
-    
-    // 医生信息
-    string ordering_doctor = 7;
-    string ordering_doctor_id = 8;
-
-    // 部门信息
-    string department_id = 9;
-
-    // 医嘱类型与状态
-    string order_type = 10;
-    string status = 11;
-
-    // 时间字段，ISO 8601 字符串表示
-    string order_time_iso8601 = 12;
-    string stop_time_iso8601 = 13;
-    string cancel_time_iso8601 = 14;
-
-    // 有效性标志（int 或 enum）
-    int32 order_validity = 15;
-
-    // 不一致性解释
-    string inconsistency_explanation = 16;
-
-    // 药品剂量信息
-    config.MedicationDosageGroupPB dosage_group = 17;
-
-    // 医嘱持续时间类型
-    int32 order_duration_type = 18;  // 
-
-    // 频率编码
-    string freq_code = 19;
-
-    // 频率名称
-    string freq_name = 20;
-
-    // 计划时间
-    string plan_time_iso8601 = 21;
-
-    // 首日执行次数
-    int32 first_day_exe_count = 22;
-
-    // 给药途径信息
-    string administration_route_code = 23;
-    string administration_route_name = 24;
-
-    // 其他
-    string note = 25;
-
-    // 审核人信息
-    string reviewer = 26;
-    string reviewer_id = 27;
-    string review_time_iso8601 = 28;
-
-    // 创建时间
-    string created_at_iso8601 = 29;
-    bool is_superseded = 30;  // 该版本已被覆盖
-    bool from_manual = 31;  // 人工补录
-}
-
-message MedicationExecutionRecordPB {
-    // 标识符
-    int64 id = 1;
-    int64 medication_order_group_id = 2;  // MedicationOrderGroup.id
-    string his_order_group_id = 3;  // MedicationOrderGroup.groupId
-
-    // 时间字段，ISO 8601 字符串表示
-    string plan_time_iso8601 = 4;
-    string start_time_iso8601 = 5;
-    string end_time_iso8601 = 6;
-
-    // 删除相关字段
-    int32 is_deleted = 7;
-    string delete_account_id = 8;
-    string delete_time_iso8601 = 9;
-    string delete_reason = 10;
-
-    // 用户操作相关字段
-    int32 user_touched = 11;
-    string bar_code = 12;
-    string his_execute_id = 13;
-
-    // 药品剂量组信息
-    config.MedicationDosageGroupPB dosage_group = 14;
-    int32 is_personal_medications = 15;
-
-    // 给药途径信息
-    string administration_route_code = 16;
-    string administration_route_name = 17;
-    bool is_continuous = 18;  // 是否连续给药
-    bool should_calculate_rate = 19;
-
-    // 给药通道
-    int32 medication_channel = 20;
-    string medication_channel_name = 21;
-
-    // 备注和创建信息
-    string comments = 22;
-    string create_account_id = 23;
-    string created_at_iso8601 = 24;
-}
-
-message MedicationExecutionActionPB {
-    // 标识符
-    int64 id = 1;
-    int64 medication_execution_record_id = 2;
-
-    // 创建信息
-    string create_account_id = 3;
-    string create_account_name = 4;
-    string created_at_iso8601 = 5;
-
-    // 执行动作类型，MedicationExecutionActionType.id
-    int32 action_type = 6;
-
-    // 用药速度与摄入量
-    double administration_rate = 7;
-    config.DosageGroupExtPB dosage_group_ext = 8;  // 开启药速功能(ug/kg/min...)时启用该字段
-    double intake_vol_ml = 9;
-
-    // 删除信息
-    int32 is_deleted = 10;
-    string delete_account_id = 11;
-    string delete_time_iso8601 = 12;
-}
-
-message FluidIntakePB {
-    double total_ml = 1;
-
-    message IntakeRecord {
-        double ml = 1;
-        string ml_str = 2;
-        string time_iso8601 = 3;
-    }
-    repeated IntakeRecord intake_record = 2;
-
-    IntakeRecord remaining_intake = 3;
-
-    string estimated_completion_time_iso8601 = 4;
-}
-
-message ExecutionRecordPB {
-    MedicationExecutionRecordPB med_exe_rec = 1;
-    repeated MedicationExecutionActionPB med_exe_action = 2;
-
-    // 下一步合适的操作类型, icis_medication.proto:MEnums.medication_execution_action_type_*.id
-    repeated int32 next_action_type = 3;
-
-    FluidIntakePB intake = 4;
-}
-
-message OrderGroupPB {
-    // MedicationOrderGroup.administrationRouteCode
-    // => AdministrationRoute.groupId
-    // => AdministrationRouteGroup.id
-    int32 route_group_id = 1;  // 前端展示为 用药途径分组
-
-    MedicationOrderGroupPB med_order_group = 2;
-    repeated ExecutionRecordPB exe_record = 3;
-    string status = 4;  // 未开始、进行中、已完成
-}
 
 /*
  * /api/medication/getordergroups
@@ -1313,12 +1124,12 @@ message GetOrderGroupsReq {
     int64 patient_id = 1;
     string query_start_iso8601 = 2;
     string query_end_iso8601 = 3;
-    bool expand_exe_record = 4;  // 是否分解执行记录：进入执行医嘱页面时置为false，执行医嘱页面点击“刷新”时置为true
+    bool expand_exe_record = 4;  // 控制计划分解。HIS 同步不受此字段控制。
 }
 
 message GetOrderGroupsResp {
     shared.ReturnCode rt = 1;
-    repeated OrderGroupPB order_group = 2;
+    repeated MedicationOrderGroupViewPB order_group = 2;
 }
 
 /*
@@ -1326,6 +1137,7 @@ message GetOrderGroupsResp {
  *  input: GetOrderGroupReq
  *  output: GetOrderGroupResp
  */
+// 查询详情时，可能按窗口补充分解执行计划。
 message GetOrderGroupReq {
     int64 med_order_group_id = 1;
     string query_start_iso8601 = 2;
@@ -1334,7 +1146,7 @@ message GetOrderGroupReq {
 
 message GetOrderGroupResp {
     shared.ReturnCode rt = 1;
-    OrderGroupPB order_group = 2;
+    MedicationOrderGroupViewPB order_group = 2;
 }
 
 /*
@@ -1343,7 +1155,7 @@ message GetOrderGroupResp {
  *  output: NewOrderGroupResp
  */
 message NewOrderGroupReq {
-    string department_id = 1;
+    string department_id = 1;  // 兼容旧请求，实际使用患者科室。
     int64 patient_id = 2;
     config.MedicationDosageGroupPB dosage_group = 3;
     string administration_route_code = 4;
@@ -1357,21 +1169,19 @@ message NewOrderGroupReq {
     // - administration_rate 为空， start_time_iso8601 为空， finish_time_iso8601 为空，不创建执行动作
     // - administration_rate 不为空， start_time_iso8601 不为空， finish_time_iso8601 为空，创建开始执行动作
     // - administration_rate 不为空， start_time_iso8601 不为空， finish_time_iso8601 不为空，创建开始执行动作和结束执行动作
-    // 如果 administration_route_code 为单次用药，正确的组合有两种：
-    // - administration_rate 为空， finish_time_iso8601 为空，不创建执行动作
-    // - administration_rate 不为空， finish_time_iso8601 不为空，创建结束执行动作
+    // 单次给药：无入量且无完成时间时只建记录；填写正入量及完成时间时生成完成动作。
     double intake_vol_ml = 10;
     double administration_rate = 11;
     string start_time_iso8601 = 12;  // 执行开始时间
     string finish_time_iso8601 = 13;  // 执行结束时间
     int32 medication_channel = 14;
     string medication_channel_name = 15;  // 给药通道
-    config.DosageGroupExtPB dosage_group_ext = 16;  // 开启药速功能(ug/kg/min...)时启用该字段
+    config.MedicationRateCalculationPB rate_calculation = 16;  // 开启药速功能(ug/kg/min...)时启用该字段
 }
 
 message NewOrderGroupResp {
     shared.ReturnCode rt = 1;
-    OrderGroupPB order_group = 2;
+    MedicationOrderGroupViewPB order_group = 2;
 }
 
 /*
@@ -1383,15 +1193,15 @@ message SaveOrderExeActionReq {
     int64 med_exe_rec_id = 1;
     int32 action_type = 2;
     double administration_rate = 3;
-    config.DosageGroupExtPB dosage_group_ext = 4;  // 开启药速功能(ug/kg/min...)时启用该字段
+    config.MedicationRateCalculationPB rate_calculation = 4;  // 开启药速功能(ug/kg/min...)时启用该字段
     double intake_vol_ml = 5;
     string created_at_iso8601 = 6;
-    int64 action_id = 7;  // 新增时设置
+    int64 action_id = 7;  // 大于 0 时修改最后一个动作，新增时省略。
 }
 
 message SaveOrderExeActionResp {
     shared.ReturnCode rt = 1;
-    ExecutionRecordPB exe_record = 2;
+    MedicationExecutionRecordViewPB exe_record = 2;
 }
 
 /*
@@ -1406,7 +1216,7 @@ message DelOrderExeActionReq {
 
 message DelOrderExeActionResp {
     shared.ReturnCode rt = 1;
-    ExecutionRecordPB exe_record = 2;
+    MedicationExecutionRecordViewPB exe_record = 2;
 }
 
 /*
@@ -1416,13 +1226,13 @@ message DelOrderExeActionResp {
  */
 message UpdateExeRecordReq {
     int64 med_exe_rec_id = 1;
-    config.MedicationDosageGroupPB dosage_group = 2;
+    config.MedicationDosageGroupPB dosage_group = 2;  // 未提交或无明细时使用组剂量。
     string administration_route_code = 3;
     string administration_route_name = 4;
     int32 medication_channel = 5;
     string medication_channel_name = 6;
     int32 is_personal_medications = 7;
-    string update_time_iso8601 = 8;
+    string update_time_iso8601 = 8;  // 兼容旧请求。
 }
 
 /*
@@ -1469,6 +1279,86 @@ message GetDeletedExeRecordsResp {
 message RevertDeletedExeRecordReq {
     int64 med_exe_rec_id = 1;
 }
+
+/*
+ * /api/medication/getmedicationrateinputs
+ *  input: GetMedicationRateInputsReq
+ *  output: GetMedicationRateInputsResp
+ */
+// 例如，pid 对应患者的体重为 60 kg。
+// 请求 dosage_group
+//    药物 A（spec = "5ml:50mg"，dose = 50，dose_unit = "mg"）
+//    稀释液（dose = 45，dose_unit = "ml"）。
+// 响应的 dosage_group
+//    药物 A 补齐 solid_mg = 50、intake_vol_ml = 5，
+//    稀释液补齐 intake_vol_ml = 45。
+// 响应的 rate_calculation
+//    汇总 total_ml = 50、solid_amount = 50、solid_unit = "mg"
+//    weight_kg = 60，用于初始化药速表单。
+message GetMedicationRateInputsReq {
+    int64 pid = 1;
+    config.MedicationDosageGroupPB dosage_group = 2;
+}
+
+message GetMedicationRateInputsResp {
+    shared.ReturnCode rt = 1;
+    config.MedicationDosageGroupPB dosage_group = 2;
+    // 仅获取 rate_calculation.total_ml&solid_amount&solid_unit&solid_changable&weight_kg
+    config.MedicationRateCalculationPB rate_calculation = 3;
+}
+
+/*
+ * /api/medication/calcmedrate
+ *  input: CalcMedRateReq
+ *  output: CalcMedRateResp
+ *
+ * 例如，药物总量 50 mg，配液总体积 50 mL，患者体重 60 kg。
+ *
+ * 请求 JSON（由输注速度 3.6 mL/h 换算药速）
+ * {
+ *   "useInfusionRateAsInput": true,
+ *   "rateCalculation": {
+ *     "totalMl": 50,
+ *     "solidAmount": 50,
+ *     "solidUnit": "mg",
+ *     "weightKg": 60,
+ *     "administrationRate": 3.6,
+ *     "doseRateUnit": "μg/kg/min"
+ *   }
+ * }
+ *
+ * 响应 JSON（药速为 1 μg/kg/min）
+ * {
+ *   "rt": { "code": 0, "msg": "ok" },
+ *   "rateCalculation": {
+ *     "totalMl": 50,
+ *     "solidAmount": 50,
+ *     "solidUnit": "mg",
+ *     "weightKg": 60,
+ *     "administrationRate": 3.6,
+ *     "doseRateAmount": 1,
+ *     "doseRateUnit": "μg/kg/min"
+ *   }
+ * }
+ *
+ * 反向换算时，将 useInfusionRateAsInput 设为 false，
+ * 用 rateCalculation.doseRateAmount = 1 替换请求中的 administrationRate，
+ * 响应会补出 administrationRate = 3.6。
+ */
+message CalcMedRateReq {
+    // true, 根据administration_rate计算dosage_rate; false, 根据dosage_rate计算administration_rate
+    bool use_infusion_rate_as_input = 1;
+    config.MedicationRateCalculationPB rate_calculation = 2;
+}
+
+message CalcMedRateResp {
+    shared.ReturnCode rt = 1;
+    config.MedicationRateCalculationPB rate_calculation = 2;
+}
+
+/******************************************************************************
+ * 医嘱元数据 /api/medication/
+ ******************************************************************************/
 
 /*
  * POST /api/medication/lookupmedcatalog
@@ -1759,39 +1649,6 @@ message UpdateFreqReq {
  */
 message DeleteFreqReq {
     int32 id = 1;  // 药品频次ID
-}
-
-/*
- * /api/medication/getdosagegroupext
- *  input: GetDosageGroupExtReq
- *  output: GetDosageGroupExtResp
- */
-message GetDosageGroupExtReq {
-    int64 pid = 1;
-    config.MedicationDosageGroupPB dosage_group = 2;
-}
-
-message GetDosageGroupExtResp {
-    shared.ReturnCode rt = 1;
-    config.MedicationDosageGroupPB dosage_group = 2;
-    // 仅获取 dosage_group_ext.total_ml&solid_amount&solid_unit&solid_changable&weight_kg
-    config.DosageGroupExtPB dosage_group_ext = 3;
-}
-
-/*
- * /api/medication/calcmedrate
- *  input: CalcMedRateReq
- *  output: CalcMedRateResp
- */
-message CalcMedRateReq {
-    // true, 根据administration_rate计算dosage_rate; false, 根据dosage_rate计算administration_rate
-    bool use_infusion_rate_as_input = 1;
-    config.DosageGroupExtPB dosage_group_ext = 2;
-}
-
-message CalcMedRateResp {
-    shared.ReturnCode rt = 1;
-    config.DosageGroupExtPB dosage_group_ext = 2;
 }
 
 /******************************************************************************

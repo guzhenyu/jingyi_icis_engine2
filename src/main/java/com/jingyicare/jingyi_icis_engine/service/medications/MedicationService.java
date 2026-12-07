@@ -21,6 +21,7 @@ import com.jingyicare.jingyi_icis_engine.entity.nursingorders.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.*;
 import com.jingyicare.jingyi_icis_engine.entity.settings.*;
 import com.jingyicare.jingyi_icis_engine.entity.users.*;
+import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.*;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisShift.*;
@@ -244,7 +245,8 @@ public class MedicationService {
         ).stream().sorted(Comparator.comparing(MedicationExecutionRecord::getPlanTime)).toList();
         Map<Long, List<MedicationExecutionAction>> actionMap = ordExecutor.getExeActionsByRecords(records);
 
-        OrderGroupPB orderGroupPb = composeOrderGroupPB(orderGroup, records, actionMap);
+        MedicationOrderGroupViewPB orderGroupPb =
+            composeOrderGroupPB(orderGroup, records, actionMap);
         return GetOrderGroupResp.newBuilder()
             .setRt(protoService.getReturnCode(StatusCode.OK))
             .setOrderGroup(orderGroupPb)
@@ -329,7 +331,7 @@ public class MedicationService {
 
         
         try {
-            OrderGroupPB orderGroup = lockExecutor.execute(List.of(
+            MedicationOrderGroupViewPB orderGroup = lockExecutor.execute(List.of(
                 LockKeys.medications(), LockKeys.administrationMetadata()), () -> {
                     Pair<StatusCode, MedicationDosageGroupPB> selection =
                         medicationSelection.prepare(req.getDosageGroup(), null);
@@ -341,7 +343,7 @@ public class MedicationService {
                     Map<String, RouteDetails> routeDetailsMap = routeRepo
                         .findRouteDetailsByDeptId(deptId).stream()
                         .collect(Collectors.toMap(RouteDetails::getCode, route -> route));
-                    Pair<StatusCode, OrderGroupPB> result = newOrderGroupImpl(
+                    Pair<StatusCode, MedicationOrderGroupViewPB> result = newOrderGroupImpl(
                         prepared, patientRecord, medOgSettings, shiftSettings, routeDetailsMap,
                         account.autoAcctId(), account.acctName(), deptId);
                     if (result.getFirst() != StatusCode.OK) {
@@ -358,7 +360,7 @@ public class MedicationService {
         }
     }
 
-    private Pair<StatusCode, OrderGroupPB> newOrderGroupImpl(
+    private Pair<StatusCode, MedicationOrderGroupViewPB> newOrderGroupImpl(
         NewOrderGroupReq req,
         PatientRecord patientRecord,
         MedOrderGroupSettingsPB medOgSettings,
@@ -414,7 +416,8 @@ public class MedicationService {
 
             // 添加开始执行动作
             if (administrationRate > 0) {
-                String medicationRateStr = ProtoUtils.encodeDosageGroupExt(req.getDosageGroupExt());
+                String medicationRateStr =
+                    ProtoUtils.encodeMedicationRateCalculation(req.getRateCalculation());
                 MedicationExecutionAction startAction = ordExecutor.addExeAction(
                     accountId, accountName, medExeRecId, ACTION_TYPE_START,
                     administrationRate, medicationRateStr, 0.0, startTime);
@@ -461,8 +464,9 @@ public class MedicationService {
             medExeRecordRepo.save(medExeRec);
         }
         // 组装返回的 PB
-        OrderGroupPB orderGroupPB = composeOrderGroupPB(orderGroup, records, actionMap);
-        for (ExecutionRecordPB exeRecPb : orderGroupPB.getExeRecordList()) {
+        MedicationOrderGroupViewPB orderGroupPB =
+            composeOrderGroupPB(orderGroup, records, actionMap);
+        for (MedicationExecutionRecordViewPB exeRecPb : orderGroupPB.getExeRecordList()) {
             updateExeRecordStats(exeRecPb);
         }
         if (!newlyAddedActions.isEmpty()) {
@@ -584,7 +588,8 @@ public class MedicationService {
                 .build();
         }
 
-        String medicationRateStr = ProtoUtils.encodeDosageGroupExt(req.getDosageGroupExt());
+        String medicationRateStr =
+            ProtoUtils.encodeMedicationRateCalculation(req.getRateCalculation());
         List<MedicationExecutionAction> oldExeActions = snapshotExeActions(exeActions);
         MedicationExecutionAction savedAction;
         List<MedicationExecutionAction> updatedExeActions = new ArrayList<>(exeActions);
@@ -650,7 +655,7 @@ public class MedicationService {
         }
 
         // 重新计算药物剩余量, 更新小时输液统计
-        ExecutionRecordPB exeRecPb = composeExeRecordPB(
+        MedicationExecutionRecordViewPB exeRecPb = composeExeRecordPB(
             orderGroup.getAdministrationRouteCode(), orderGroup.getAdministrationRouteName(),
             isContinuous, dosageGroupPb, exeRec, updatedExeActions
         );
@@ -764,7 +769,7 @@ public class MedicationService {
         // 重新计算药物剩余量
         final Boolean isContinuous = medMonitoringService.isRouteContinuous(routeDetailsMap, orderGroup, exeRec);
         final MedicationDosageGroupPB dosageGroupPb = medMonitoringService.getDosageGroupPB(orderGroup, exeRec);
-        final ExecutionRecordPB exeRecPb = composeExeRecordPB(
+        final MedicationExecutionRecordViewPB exeRecPb = composeExeRecordPB(
             orderGroup.getAdministrationRouteCode(), orderGroup.getAdministrationRouteName(),
             isContinuous, dosageGroupPb, exeRec, exeActions
         );
@@ -1070,15 +1075,15 @@ public class MedicationService {
         return orderMetaService.lookupFreq(requestJson);
     }
 
-    public GetDosageGroupExtResp getDosageGroupExt(String getDosageGroupExtReqJson) {
-        final GetDosageGroupExtReq req;
+    public GetMedicationRateInputsResp getMedicationRateInputs(String requestJson) {
+        final GetMedicationRateInputsReq req;
         try {
-            GetDosageGroupExtReq.Builder builder = GetDosageGroupExtReq.newBuilder();
-            JsonFormat.parser().merge(getDosageGroupExtReqJson, builder);
+            GetMedicationRateInputsReq.Builder builder = GetMedicationRateInputsReq.newBuilder();
+            JsonFormat.parser().merge(requestJson, builder);
             req = builder.build();
         } catch (Exception e) {
             log.error("Failed to convert string to proto: ", e, "\n", e.getStackTrace());
-            return GetDosageGroupExtResp.newBuilder()
+            return GetMedicationRateInputsResp.newBuilder()
                 .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
                 .build();
         }
@@ -1091,7 +1096,7 @@ public class MedicationService {
         final PatientRecord patientRecord = patientReader.findById(pid).orElse(null);
         if (patientRecord == null) {
             log.error("PatientRecord not found: ", pid);
-            return GetDosageGroupExtResp.newBuilder()
+            return GetMedicationRateInputsResp.newBuilder()
                 .setRt(protoService.getReturnCode(StatusCode.PATIENT_NOT_FOUND))
                 .build();
         }
@@ -1137,7 +1142,7 @@ public class MedicationService {
                 unknownMedCount += 1;
             }
         }
-        DosageGroupExtPB dosageGroupExt = DosageGroupExtPB.newBuilder()
+        MedicationRateCalculationPB rateCalculation = MedicationRateCalculationPB.newBuilder()
             .setTotalMl(totalMl)
             .setSolidAmount(totalMg)
             .setSolidUnit(Consts.UNIT_MG)
@@ -1145,10 +1150,10 @@ public class MedicationService {
             .setWeightKg(patientRecord.getWeight())
             .build();
 
-        return GetDosageGroupExtResp.newBuilder()
+        return GetMedicationRateInputsResp.newBuilder()
             .setRt(protoService.getReturnCode(StatusCode.OK))
             .setDosageGroup(targetDosageGroup)
-            .setDosageGroupExt(dosageGroupExt)
+            .setRateCalculation(rateCalculation)
             .build();
     }
 
@@ -1167,12 +1172,12 @@ public class MedicationService {
 
         // 提取参数
         boolean useAdminRateAsInput = req.getUseInfusionRateAsInput();
-        DosageGroupExtPB dosageGroupExt = req.getDosageGroupExt();
+        MedicationRateCalculationPB rateCalculation = req.getRateCalculation();
 
         // 计算结果
-        DosageGroupExtPB resultDosageGroupExt =
-            MedicationDoseCalculator.calcMedRate(dosageGroupExt, useAdminRateAsInput);
-        if (resultDosageGroupExt == null) {
+        MedicationRateCalculationPB calculatedRate =
+            MedicationDoseCalculator.calcMedRate(rateCalculation, useAdminRateAsInput);
+        if (calculatedRate == null) {
             return CalcMedRateResp.newBuilder()
                 .setRt(protoService.getReturnCode(StatusCode.CALC_MED_RATE_FAILED))
                 .build();
@@ -1180,7 +1185,7 @@ public class MedicationService {
 
         return CalcMedRateResp.newBuilder()
             .setRt(protoService.getReturnCode(StatusCode.OK))
-            .setDosageGroupExt(resultDosageGroupExt)
+            .setRateCalculation(calculatedRate)
             .build();
     }
 
@@ -1203,7 +1208,7 @@ public class MedicationService {
 
         // 组装GetOrderGroupsResp
         GetOrderGroupsResp.Builder builder = GetOrderGroupsResp.newBuilder();
-        List<OrderGroupPB> orderGroupPBList = new ArrayList<>();
+        List<MedicationOrderGroupViewPB> orderGroupPBList = new ArrayList<>();
         for (int i = 0; i < groups.size(); ++i) {
             orderGroupPBList.add(composeOrderGroupPB(
                 groups.get(i),
@@ -1211,19 +1216,20 @@ public class MedicationService {
                 exeActionMap
             ));
         }
-        orderGroupPBList.sort(Comparator.comparing(OrderGroupPB::getRouteGroupId)
+        orderGroupPBList.sort(Comparator.comparing(MedicationOrderGroupViewPB::getRouteGroupId)
             .thenComparing(orderGroupPB -> orderGroupPB.getMedOrderGroup().getDosageGroup().getDisplayName()));
 
         return builder.setRt(protoService.getReturnCode(StatusCode.OK))
             .addAllOrderGroup(orderGroupPBList).build();
     }
 
-    private OrderGroupPB composeOrderGroupPB(
+    private MedicationOrderGroupViewPB composeOrderGroupPB(
         MedicationOrderGroup orderGroup,
         List<MedicationExecutionRecord> exeRecords,
         Map<Long, List<MedicationExecutionAction>> exeActionMap
     ) {
-        OrderGroupPB.Builder orderGroupBuilder = OrderGroupPB.newBuilder();
+        MedicationOrderGroupViewPB.Builder orderGroupBuilder =
+            MedicationOrderGroupViewPB.newBuilder();
         orderGroupBuilder.setRouteGroupId(administrationReader.resolveRouteGroupId(
             orderGroup.getDeptId(), orderGroup.getAdministrationRouteCode()));
         final MedicationOrderGroupPB medOrderGroupPb = convert(orderGroup);
@@ -1246,7 +1252,7 @@ public class MedicationService {
 
             MedicationDosageGroupPB dosageGroup = medMonitoringService
                 .getDosageGroupPBOrDefault(exeRec, medOrderGroupPb.getDosageGroup());
-            ExecutionRecordPB exeRecPb = composeExeRecordPB(
+            MedicationExecutionRecordViewPB exeRecPb = composeExeRecordPB(
                 orderGroup.getAdministrationRouteCode(), orderGroup.getAdministrationRouteName(),
                 isRouteContinuous, dosageGroup, exeRec, exeActions
             );
@@ -1260,7 +1266,7 @@ public class MedicationService {
         return orderGroupBuilder.build();
     }
 
-    private ExecutionRecordPB composeExeRecordPB(
+    private MedicationExecutionRecordViewPB composeExeRecordPB(
         String groupAdministrationRouteCode,
         String groupAdministrationRouteName,
         Boolean isRouteContinuous,
@@ -1268,7 +1274,8 @@ public class MedicationService {
         MedicationExecutionRecord exeRec,
         List<MedicationExecutionAction> exeActions
     ) {
-        ExecutionRecordPB.Builder exeRecBuilder = ExecutionRecordPB.newBuilder();
+        MedicationExecutionRecordViewPB.Builder exeRecBuilder =
+            MedicationExecutionRecordViewPB.newBuilder();
 
         MedicationExecutionRecordPB exeRecPb = convert(
             exeRec, groupAdministrationRouteCode, groupAdministrationRouteName, isRouteContinuous
@@ -1395,11 +1402,11 @@ public class MedicationService {
             .setDeleteAccountId(exeAction.getDeleteAccountId())
             .setDeleteTimeIso8601(TimeUtils.toIso8601String(exeAction.getDeleteTime(), ZONE_ID));
 
-        DosageGroupExtPB dosageGroupExtPb = null;
+        MedicationRateCalculationPB storedRate = null;
         if (!StrUtils.isBlank(exeAction.getMedicationRate())) {
-            dosageGroupExtPb = ProtoUtils.decodeDosageGroupExt(exeAction.getMedicationRate());
+            storedRate = ProtoUtils.decodeMedicationRateCalculation(exeAction.getMedicationRate());
         }
-        if (dosageGroupExtPb != null) builder.setDosageGroupExt(dosageGroupExtPb);
+        if (storedRate != null) builder.setRateCalculation(storedRate);
         return builder.build();
     }
 
@@ -1467,7 +1474,7 @@ public class MedicationService {
         return actions.stream().map(action -> action.toBuilder().build()).toList();
     }
 
-    private void updateExeRecordStats(ExecutionRecordPB exeRecPb) {
+    private void updateExeRecordStats(MedicationExecutionRecordViewPB exeRecPb) {
         if (exeRecPb == null) return;
 
         // 判断最后一个action是否为complete

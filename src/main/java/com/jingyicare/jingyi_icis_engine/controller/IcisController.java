@@ -718,9 +718,10 @@ public class IcisController {
             ProtoUtils.protoToJson(webApiService.updateMedOrderGroupSettings(requestJson)));
     }
 
-    @PostMapping("/medication/getdosagegroupext")
-    public ResponseEntity<String> getDosageGroupExt(@RequestBody String getDosageGroupExtReqJson) {
-        return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.getDosageGroupExt(getDosageGroupExtReqJson)));
+    @PostMapping("/medication/getmedicationrateinputs")
+    public ResponseEntity<String> getMedicationRateInputs(@RequestBody String requestJson) {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.getMedicationRateInputs(requestJson)));
     }
 
     @PostMapping("/medication/calcmedrate")

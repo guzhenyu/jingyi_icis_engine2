@@ -181,11 +181,12 @@ public class MedReportUtils {
             );
             // 首个执行动作的速度/药速
             MedicationExecutionAction firstAction = actions.get(0);
-            DosageGroupExtPB firstActionDGE = ProtoUtils.decodeDosageGroupExt(firstAction.getMedicationRate());
+            MedicationRateCalculationPB firstRate =
+                ProtoUtils.decodeMedicationRateCalculation(firstAction.getMedicationRate());
             String rateStr = "";
             if (route.getGroupId() == 0/*微泵组*/) {  // administration_route_group.id
-                if (firstActionDGE != null && firstActionDGE.getDoseRateAmount() > 0) {
-                    rateStr = (firstActionDGE.getDoseRateAmount() + firstActionDGE.getDoseRateUnit());
+                if (firstRate != null && firstRate.getDoseRateAmount() > 0) {
+                    rateStr = firstRate.getDoseRateAmount() + firstRate.getDoseRateUnit();
                 } else {
                     rateStr = (firstAction.getAdministrationRate() + "ml/h");
                 }

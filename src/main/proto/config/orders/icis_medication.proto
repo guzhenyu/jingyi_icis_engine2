@@ -5,7 +5,8 @@ import "shared/shared.proto";
 
 package com.jingyicare.jingyi_icis_engine.proto.config;
 
-////// 业务消息 icis_medication.proto
+////// 医嘱和执行记录使用的持久化协议
+// medication_order_groups.medical_order_ids
 message MedicalOrderIdsPB {
     repeated string id = 1;
 }
@@ -15,22 +16,6 @@ enum DosageFormTypeEnum {
     DFT_LIQUID = 1;   // 液体
     DFT_SOLID = 2;    // 固体
     DFT_UNKNOWN = 3;  // 不确定
-}
-
-message MedicationPB {
-    string code = 1;  // 药品编码
-    string name = 2; // 药品名称
-    string spec = 3;  // 药品规格
-    double dose = 4;  // 剂量
-    string dose_unit = 5;  // 剂量单位
-    int32 package_count = 6;  // 包装数量
-    string package_unit = 7;  // 包装单位
-    bool should_calculate_rate = 8;  // 是否需要计算药速
-    int32 medication_type = 9;  // 药品类型: medication_type_xxx
-    string company = 10;  // 药品生产厂家
-    double price = 11;  // 药品价格(元)
-
-    MedicationDosagePB dosage = 12;  // 药品使用量
 }
 
 message MedicationDosagePB {
@@ -56,12 +41,47 @@ message MedicationDosagePB {
     optional string company = 17;  // 选药时的厂家快照
 }
 
+// 医嘱组剂量与执行记录的剂量覆盖共用此消息。
 message MedicationDosageGroupPB {
     repeated MedicationDosagePB md = 1;
     string display_name = 2;
 }
 
-////// 配置消息
+// medication_execution_actions.medication_rate，同时用于药速计算接口。
+message MedicationRateCalculationPB {
+    double total_ml = 1;  // 总液体量，不可改动
+    double solid_amount = 2;  // 固体药量
+    string solid_unit = 3;  // 固体药量单位
+    bool solid_changable = 4;  // 固体药量与单位是否可改动
+    double weight_kg = 5;  // 病人体重，kg
+
+    // 速度：每小时输入病人的液体量
+    // 药速：根据病人的体重，单位时间(min/h/...)内，输入病人的药量(mg/ml/...)
+    double administration_rate = 6;  // 速度，ml/h
+    double dose_rate_amount = 7;  // 药速
+    string dose_rate_unit = 8;  // 药速单位，如 mg/kg/min
+}
+
+////// 医嘱元数据与配置
+
+// 药品目录接口使用的条目内容。
+message MedicationPB {
+    string code = 1;  // 药品编码
+    string name = 2; // 药品名称
+    string spec = 3;  // 药品规格
+    double dose = 4;  // 剂量
+    string dose_unit = 5;  // 剂量单位
+    int32 package_count = 6;  // 包装数量
+    string package_unit = 7;  // 包装单位
+    bool should_calculate_rate = 8;  // 是否需要计算药速
+    int32 medication_type = 9;  // 药品类型: medication_type_xxx
+    string company = 10;  // 药品生产厂家
+    double price = 11;  // 药品价格(元)
+
+    MedicationDosagePB dosage = 12;  // 药品使用量
+}
+
+// 兼容旧配置和 GetConfigResp 中的旧字典。
 message MEnums {
     shared.EnumValue medication_type_pending_confirmation = 1;  // 未确定
     shared.EnumValue medication_type_antibiotics = 2;  // 抗生素
@@ -132,6 +152,7 @@ message MedicationOrderEnumsPB {
     string superseded_label = 5;
 }
 
+// medication_frequencies.freq_spec，同时用于用药与护嘱排程和元数据接口。
 message MedicationFrequencySpec {
     string code = 1;
     string name = 2;
@@ -179,20 +200,7 @@ message AdministrationRoutePB {
     int32 id = 9;  // 数据库主键id
 }
 
-message DosageGroupExtPB {
-    double total_ml = 1;  // 总液体量，不可改动
-    double solid_amount = 2;  // 固体药量
-    string solid_unit = 3;  // 固体药量单位
-    bool solid_changable = 4;  // 固体药量与单位是否可改动
-    double weight_kg = 5;  // 病人体重，kg
-
-    // 速度：每小时输入病人的液体量
-    // 药速：根据病人的体重，单位时间(min/h/...)内，输入病人的药量(mg/ml/...)
-    double administration_rate = 6;  // 速度，ml/h
-    double dose_rate_amount = 7;  // 药速
-    string dose_rate_unit = 8;  // 药速单位，如 mg/kg/min
-}
-
+// dept_system_settings.settings_pb 中的用药规则，function_id = 6。
 // next id: 21
 message MedOrderGroupSettingsPB {
     // GET_MEDICAL_ORDER_SETTINGS
@@ -294,20 +302,7 @@ message IntakeTypesPB {
     repeated IntakeTypePB intake_type = 1;
 }
 
-// 执行用药摘要
-message MedExeRecordSummaryPB {
-    string dosage_group_display_name = 1;  // 药品分组显示名称
-    string start_time_iso8601 = 2;  // 执行开始时间，ISO8601格式
-    double intake_ml = 3;  // 入量，ml
-
-    int32 intake_group_id = 4;  // 用药途径分组id，MEnums.administration_route_group_*
-    string intake_group_name = 5;  // 用药途径分组名称
-    string admin_code = 6;  // 用药途径code
-    string admin_name = 7;  // 用药途径名称
-
-    string rate_str = 8;  // 首个执行动作的药速/速度
-}
-
+// 系统配置中的用药部分。
 message MedicationConfigPB {
     MEnums enums = 1;
 
@@ -335,4 +330,20 @@ message MedicationConfigPB {
 
     // 不计入入量的药物名称：当 MedicationDosageGroupPB.md.size()==1 且 md(0).name 命中本列表时生效
     repeated string medication_names_excluded_from_balance_in = 14;
+}
+
+////// 报表与护理快捷项视图
+
+// 执行用药摘要
+message MedExeRecordSummaryPB {
+    string dosage_group_display_name = 1;  // 药品分组显示名称
+    string start_time_iso8601 = 2;  // 执行开始时间，ISO8601格式
+    double intake_ml = 3;  // 入量，ml
+
+    int32 intake_group_id = 4;  // 用药途径分组id，MEnums.administration_route_group_*
+    string intake_group_name = 5;  // 用药途径分组名称
+    string admin_code = 6;  // 用药途径code
+    string admin_name = 7;  // 用药途径名称
+
+    string rate_str = 8;  // 首个执行动作的药速/速度
 }

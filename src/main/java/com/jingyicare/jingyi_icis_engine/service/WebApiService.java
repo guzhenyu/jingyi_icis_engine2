@@ -883,9 +883,9 @@ public class WebApiService {
         return metricService.recordApiMetrics(resp, GenericResp::getRt);
     }
 
-    public GetDosageGroupExtResp getDosageGroupExt(String getDosageGroupExtReqJson) {
-        GetDosageGroupExtResp resp = medicationService.getDosageGroupExt(getDosageGroupExtReqJson);
-        resp = metricService.recordApiMetrics(resp, GetDosageGroupExtResp::getRt);
+    public GetMedicationRateInputsResp getMedicationRateInputs(String requestJson) {
+        GetMedicationRateInputsResp resp = medicationService.getMedicationRateInputs(requestJson);
+        resp = metricService.recordApiMetrics(resp, GetMedicationRateInputsResp::getRt);
         return resp;
     }
 
@@ -2233,7 +2233,8 @@ public class WebApiService {
         );
 
         // String reqJson = "{\"pid\":\"1\",\"dosageGroup\":{\"md\":[{\"code\":\"单药物1-长嘱-一日2次-点滴\",\"name\":\"单药物1-长嘱-一日2次-点滴\",\"spec\":\"100ml/袋\",\"dose\":1000,\"doseUnit\":\"ml\",\"intakeVolMl\":1000},{\"code\":\"med006\",\"name\":\"广谱抗菌药1\",\"spec\":\"2mg/粒\",\"dose\":11,\"doseUnit\":\"mg\",\"nameInitials\":\"gpkjy1\"},{\"code\":\"单药物1-长嘱-一日2次-点滴\",\"name\":\"单药物1-长嘱-一日2次-点滴\",\"spec\":\"100ml/袋\",\"dose\":1000,\"doseUnit\":\"ml\",\"intakeVolMl\":1000,\"nameInitials\":\"dyw1-zz-yr2c-dd\"}],\"displayName\":\"单药物1-长嘱-一日2次-点滴\"}}";
-        // System.out.println("\n\n\n\n\n\n\n\n\n\n" + ProtoUtils.protoToJson(medicationService.getDosageGroupExt(reqJson)) + "\n\n");
+        // System.out.println(ProtoUtils.protoToJson(
+        //     medicationService.getMedicationRateInputs(reqJson)));
 
         // QcTablePB tbl = QcTablePB.newBuilder()
         //     .setTitle("test title")

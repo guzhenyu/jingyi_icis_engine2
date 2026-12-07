@@ -1,0 +1,181 @@
+syntax = "proto3";
+
+import "config/orders/icis_medication.proto";
+
+package com.jingyicare.jingyi_icis_engine.proto;
+
+// 医嘱组视图，包含 HIS 来源字段和本地组状态。
+message MedicationOrderGroupPB {
+    // 标识符
+    int64 id = 1;  // MedicationOrderGroup.id
+    string his_patient_id = 2;
+    int64 patient_id = 3;
+    string group_id = 4;
+
+    // 重复字段：多个医嘱ID
+    config.MedicalOrderIdsPB medical_order_ids = 5;
+
+    // 患者相关信息
+    string his_mrn = 6;
+
+    // 医生信息
+    string ordering_doctor = 7;
+    string ordering_doctor_id = 8;
+
+    // 部门信息
+    string department_id = 9;
+
+    // 医嘱类型与状态
+    string order_type = 10;
+    string status = 11;  // HIS 原始状态，补录医嘱可为空。
+
+    // 时间字段，ISO 8601 字符串表示
+    string order_time_iso8601 = 12;
+    string stop_time_iso8601 = 13;
+    string cancel_time_iso8601 = 14;
+
+    // 有效性标志（int 或 enum）
+    int32 order_validity = 15;
+
+    // 不一致性解释
+    string inconsistency_explanation = 16;
+
+    // 药品剂量信息
+    config.MedicationDosageGroupPB dosage_group = 17;
+
+    // 医嘱持续时间类型
+    int32 order_duration_type = 18;  // 0 长期，1 临时。
+
+    // 频率编码
+    string freq_code = 19;
+
+    // 频率名称
+    string freq_name = 20;
+
+    // 计划时间
+    string plan_time_iso8601 = 21;
+
+    // 首日执行次数
+    int32 first_day_exe_count = 22;
+
+    // 给药途径信息
+    string administration_route_code = 23;
+    string administration_route_name = 24;
+
+    // 其他
+    string note = 25;
+
+    // 审核人信息
+    string reviewer = 26;
+    string reviewer_id = 27;
+    string review_time_iso8601 = 28;
+
+    // 创建时间
+    string created_at_iso8601 = 29;
+    bool is_superseded = 30;  // 该版本已被覆盖
+    bool from_manual = 31;  // 人工补录
+}
+
+// 执行记录视图，包含已分解但尚未开始的记录。
+message MedicationExecutionRecordPB {
+    // 标识符
+    int64 id = 1;
+    int64 medication_order_group_id = 2;  // MedicationOrderGroup.id
+    string his_order_group_id = 3;  // MedicationOrderGroup.groupId
+
+    // 时间字段，ISO 8601 字符串表示
+    string plan_time_iso8601 = 4;
+    string start_time_iso8601 = 5;
+    string end_time_iso8601 = 6;
+
+    // 删除相关字段
+    int32 is_deleted = 7;
+    string delete_account_id = 8;
+    string delete_time_iso8601 = 9;
+    string delete_reason = 10;
+
+    // 用户操作相关字段
+    int32 user_touched = 11;
+    string bar_code = 12;
+    string his_execute_id = 13;
+
+    // 药品剂量组信息
+    config.MedicationDosageGroupPB dosage_group = 14;  // 执行记录自身的剂量覆盖，删除时可用于回显占位。
+    int32 is_personal_medications = 15;
+
+    // 给药途径信息
+    string administration_route_code = 16;
+    string administration_route_name = 17;
+    bool is_continuous = 18;  // 是否连续给药
+    bool should_calculate_rate = 19;
+
+    // 给药通道
+    int32 medication_channel = 20;
+    string medication_channel_name = 21;
+
+    // 备注和创建信息
+    string comments = 22;
+    string create_account_id = 23;
+    string created_at_iso8601 = 24;
+}
+
+message MedicationExecutionActionPB {
+    // 标识符
+    int64 id = 1;
+    int64 medication_execution_record_id = 2;
+
+    // 创建信息
+    string create_account_id = 3;
+    string create_account_name = 4;
+    string created_at_iso8601 = 5;
+
+    // 执行动作编码，由用药医嘱枚举字典说明。
+    int32 action_type = 6;
+
+    // 用药速度与摄入量
+    double administration_rate = 7;
+    config.MedicationRateCalculationPB rate_calculation = 8;  // 开启药速功能(ug/kg/min...)时启用该字段
+    double intake_vol_ml = 9;
+
+    // 删除信息
+    int32 is_deleted = 10;
+    string delete_account_id = 11;
+    string delete_time_iso8601 = 12;
+}
+
+message FluidIntakePB {
+    double total_ml = 1;
+
+    message IntakeRecord {
+        double ml = 1;
+        string ml_str = 2;
+        string time_iso8601 = 3;
+    }
+    repeated IntakeRecord intake_record = 2;
+
+    IntakeRecord remaining_intake = 3;
+
+    string estimated_completion_time_iso8601 = 4;
+}
+
+// 执行页视图，包含实时入量和当前可操作动作。
+message MedicationExecutionRecordViewPB {
+    MedicationExecutionRecordPB med_exe_rec = 1;
+    repeated MedicationExecutionActionPB med_exe_action = 2;
+
+    // 下一步可执行的动作编码，由当前记录和动作计算。
+    repeated int32 next_action_type = 3;
+
+    FluidIntakePB intake = 4;
+}
+
+message MedicationOrderGroupViewPB {
+    // MedicationOrderGroup.administrationRouteCode
+    // => AdministrationRoute.groupId
+    // => AdministrationRouteGroup.id
+    int32 route_group_id = 1;  // 前端展示为 用药途径分组
+
+    MedicationOrderGroupPB med_order_group = 2;
+    repeated MedicationExecutionRecordViewPB exe_record = 3;
+    string status = 4;  // 执行页聚合状态：未开始、进行中、已完成
+}

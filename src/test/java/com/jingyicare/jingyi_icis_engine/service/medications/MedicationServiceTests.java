@@ -3,6 +3,7 @@ package com.jingyicare.jingyi_icis_engine.service.medications;
 import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.IOException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -15,6 +16,9 @@ import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.FluidIntakePB;
+import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.MedicationExecutionActionPB;
+import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.MedicationOrderGroupViewPB;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
@@ -879,7 +883,7 @@ public class MedicationServiceTests extends TestsBase {
             ROUTE4
         );
         NewOrderGroupResp resp = medService.newOrderGroup(newOrderGroupReqJson);
-        OrderGroupPB orderGroupPb = resp.getOrderGroup();
+        MedicationOrderGroupViewPB orderGroupPb = resp.getOrderGroup();
         assertThat(orderGroupPb.getMedOrderGroup().getHisPatientId()).isEqualTo(patient.getHisPatientId());
         assertThat(orderGroupPb.getMedOrderGroup().getOrderValidity()).isEqualTo(0);
         assertThat(orderGroupPb.getMedOrderGroup().getOrderDurationType()).isEqualTo(1);
@@ -890,7 +894,7 @@ public class MedicationServiceTests extends TestsBase {
 
     // 获取单条医嘱记录
     @Test
-    public void testAddOrderExeAction() {
+    public void testAddOrderExeAction() throws IOException {
         List<GrantedAuthority> authorities = AuthorityUtils.createAuthorityList("ROLE_1");
         UsernamePasswordAuthenticationToken authentication = 
             new UsernamePasswordAuthenticationToken(accountId, null, authorities);
@@ -959,6 +963,50 @@ public class MedicationServiceTests extends TestsBase {
         assertThat(resp2.getExeRecord().getMedExeActionCount()).isEqualTo(2);
         assertThat(resp2.getExeRecord().getMedExeAction(0).getActionType()).isEqualTo(ACTION_TYPE_START);
         assertThat(resp2.getExeRecord().getMedExeAction(1).getActionType()).isEqualTo(ACTION_TYPE_PAUSE);
+
+        assertThat(resp2.getExeRecord().getMedExeAction(0).hasRateCalculation()).isFalse();
+
+        // 由改名前的 Proto 定义生成，模拟数据库已有的药速字节。
+        String legacyRate =
+            "CQAAAAAAAElAEQAAAAAAACRAGgJtZyABKQAAAAAAQE9AMQAAAAAAABJAObgehetRuM4/Qgl1Zy9rZy9taW4=";
+        long actionId = resp2.getExeRecord().getMedExeAction(0).getId();
+        MedicationExecutionAction oldAction = medExeActRepo.findById(actionId).orElseThrow();
+        oldAction.setMedicationRate(legacyRate);
+        medExeActRepo.save(oldAction);
+
+        GetOrderGroupReq detailReq = GetOrderGroupReq.newBuilder()
+            .setMedOrderGroupId(resp.getOrderGroup(0).getMedOrderGroup().getId())
+            .setQueryStartIso8601(getOrderGroupsReq.getQueryStartIso8601())
+            .setQueryEndIso8601(getOrderGroupsReq.getQueryEndIso8601())
+            .build();
+        GetOrderGroupResp detail = medService.getOrderGroup(ProtoUtils.protoToJson(detailReq));
+        assertThat(detail.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
+        String detailJson = ProtoUtils.protoToJson(detail);
+        assertThat(detailJson)
+            .contains("\"rateCalculation\"", "\"solidChangable\"")
+            .doesNotContain("\"dosageGroupExt\"");
+        GetOrderGroupResp roundTrip = ProtoUtils.parseJsonToProto(
+            detailJson, GetOrderGroupResp.newBuilder());
+        MedicationExecutionActionPB displayedAction = roundTrip.getOrderGroup().getExeRecordList()
+            .stream().filter(record -> record.getMedExeRec().getId() == medExeRecId).findFirst()
+            .orElseThrow().getMedExeActionList().stream()
+            .filter(action -> action.getId() == actionId).findFirst().orElseThrow();
+        assertThat(displayedAction.getAdministrationRate()).isEqualTo(10.0);
+        assertThat(displayedAction.getRateCalculation())
+            .isEqualTo(MedicationRateCalculationPB.newBuilder()
+                .setTotalMl(50.0)
+                .setSolidAmount(10.0)
+                .setSolidUnit("mg")
+                .setSolidChangable(true)
+                .setWeightKg(62.5)
+                .setAdministrationRate(4.5)
+                .setDoseRateAmount(0.24)
+                .setDoseRateUnit("ug/kg/min")
+                .build());
+        assertThat(ProtoUtils.encodeMedicationRateCalculation(displayedAction.getRateCalculation()))
+            .isEqualTo(legacyRate);
+        assertThat(medExeActRepo.findById(actionId).orElseThrow().getMedicationRate())
+            .isEqualTo(legacyRate);
     }
 
     // 删除单条执行过程

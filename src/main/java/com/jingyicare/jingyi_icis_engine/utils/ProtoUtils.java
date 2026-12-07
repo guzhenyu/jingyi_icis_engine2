@@ -14,6 +14,11 @@ import com.google.protobuf.util.JsonFormat;
 import lombok.*;
 import lombok.extern.slf4j.Slf4j;
 
+import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.FluidIntakePB;
+import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.MedicationExecutionActionPB;
+import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.MedicationExecutionRecordPB;
+import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.MedicationOrderGroupPB;
+import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.MedicationOrderGroupViewPB;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisArchive.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.*;
@@ -433,16 +438,16 @@ public class ProtoUtils {
         return Base64.getEncoder().encodeToString(pb.toByteArray());
     }
 
-    static public DosageGroupExtPB decodeDosageGroupExt(String base64) {
+    static public MedicationRateCalculationPB decodeMedicationRateCalculation(String base64) {
         try {
-            return DosageGroupExtPB.parseFrom(Base64.getDecoder().decode(base64));
+            return MedicationRateCalculationPB.parseFrom(Base64.getDecoder().decode(base64));
         } catch (Exception e) {
-            log.error("Failed to decode DosageGroupExtPB from base64 string ", e);
+            log.error("Failed to decode MedicationRateCalculationPB from base64 string ", e);
             return null;
         }
     }
 
-    static public String encodeDosageGroupExt(DosageGroupExtPB pb) {
+    static public String encodeMedicationRateCalculation(MedicationRateCalculationPB pb) {
         return Base64.getEncoder().encodeToString(pb.toByteArray());
     }
 
@@ -507,9 +512,9 @@ public class ProtoUtils {
         fields.add(GetUsernameResp.getDescriptor().findFieldByNumber(2));
         // EnumValue.id
         fields.add(EnumValue.getDescriptor().findFieldByNumber(1));
-        // OrderGroupPB
+        // MedicationOrderGroupViewPB
         //     route_group_id
-        fields.add(OrderGroupPB.getDescriptor().findFieldByNumber(1));
+        fields.add(MedicationOrderGroupViewPB.getDescriptor().findFieldByNumber(1));
 
         // FluidIntakePB
         //     .total_ml
