@@ -28,6 +28,7 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 @Service
@@ -58,62 +59,90 @@ public class MedicationExecutionRefresh {
 
     public void refresh(List<ExecutionChange> changes) {
         for (ExecutionChange change : changes) {
-            long patientId = change.orderGroup().getPatientId();
-            long recordId = change.record().getId();
+            LocalDateTime calcTimeUtc = TimeUtils.getNowUtc();
+            String stage = "计算影响范围";
+            Optional<MedicationIntakeRefreshService.IntakeRefreshPlan> plan = Optional.empty();
             try {
-                // 先完成观察项分组事务，再开启按患者串行的派生事务。
-                Optional<IntakeRefreshPB> intakeRefresh =
-                    intakeRefreshService.prepareIntakeRefresh(change.orderGroup(), change.record(),
-                        change.oldActions(), change.newActions(), change.routeDetails(),
-                        TimeUtils.getNowUtc(), change.accountId());
-                lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(patientId)), () -> {
-                    boolean completionChanged = endsWithCompletion(change.oldActions())
-                        || endsWithCompletion(change.newActions());
-                    if (completionChanged || change.newActions().isEmpty()) {
-                        List<MedicationExecutionAction> actions =
-                            executionStore.getExeActions(recordId);
-                        actions.sort(Comparator.comparing(MedicationExecutionAction::getId));
-                        if (completionChanged) {
-                            rebuildExeRecordStats(change, actions);
-                        }
+                plan = intakeRefreshService.planIntakeRefresh(change.orderGroup(), change.record(),
+                    change.oldActions(), change.newActions(), change.routeDetails(),
+                    calcTimeUtc, change.accountId());
+                stage = "准备观察项分组";
+                Optional<MedicationIntakeRefreshService.PreparedIntakeRefresh> intakeRefresh =
+                    plan.map(intakeRefreshService::prepareIntakeRefresh);
 
-                        // 保留原先删除最后一个动作时的入量清理。若已有新动作则按现状重算。
-                        if (change.newActions().isEmpty() && actions.isEmpty()) {
-                            RouteDetails route = intakeService.getRouteDetails(
-                                change.routeDetails(), change.orderGroup(), change.record());
-                            if (route != null) {
-                                intakeService.deleteIntakeRecords(patientId,
-                                    change.orderGroup().getDeptId(), route.getCode(),
-                                    change.record().getPlanTime().minusHours(8),
-                                    change.accountId());
-                            }
-                        }
-                    }
-                    intakeRefresh.ifPresent(refresh -> {
-                        MedicationIntakeTimeRange range =
-                            intakeRefreshService.refreshIntake(refresh);
-                        // 即使途径没有入量观察项，用药动作也会影响护理单。
-                        // 在锁内取失效时点，避免较早准备的请求晚执行时写回更早的时间。
-                        reportInvalidation.updateLatestDataTime(
-                            refresh.getPatientId(), refresh.getDeptId(),
-                            range.startUtc(), range.endUtc(), TimeUtils.getNowUtc());
+                stage = "派生事务";
+                long patientId = change.orderGroup().getPatientId();
+                lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(patientId),
+                    LockKeys.patientMonitoringRecord(patientId),
+                    LockKeys.patientNursingReport(patientId)), () -> {
+                        refreshLocked(change, intakeRefresh);
+                        return null;
                     });
-                    return null;
-                });
             } catch (RuntimeException e) {
-                log.error("用药动作已提交，执行入量或护理单重算失败：pid={}，recordId={}",
-                    patientId, recordId, e);
+                logRefreshFailure(change, plan, calcTimeUtc, stage, e);
             }
         }
     }
 
+    private void logRefreshFailure(
+        ExecutionChange change, Optional<MedicationIntakeRefreshService.IntakeRefreshPlan> plan,
+        LocalDateTime calcTimeUtc, String stage, RuntimeException failure
+    ) {
+        MedicationIntakeTimeRange.AffectedRanges ranges = plan
+            .map(MedicationIntakeRefreshService.IntakeRefreshPlan::ranges)
+            .orElseGet(() -> MedicationIntakeTimeRange.calculateAffectedRanges(
+                change.record(), change.oldActions(), change.newActions(), null, null,
+                calcTimeUtc));
+        log.error("用药动作已提交，派生重算待人工补算：pid={}，deptId={}，orderGroupId={}，recordId={}，"
+                + "阶段={}，范围来源={}，oldRangeUtc={}，newRangeUtc={}，affectedRangeUtc={}",
+            change.orderGroup().getPatientId(), change.orderGroup().getDeptId(),
+            change.orderGroup().getId(), change.record().getId(), stage,
+            plan.isPresent() ? "用药入量计算" : "执行动作时间",
+            formatUtcRange(ranges.previous()), formatUtcRange(ranges.current()),
+            formatUtcRange(ranges.combined()), failure);
+    }
+
+    private static String formatUtcRange(MedicationIntakeTimeRange range) {
+        return range == null ? "无" : "[" + range.startUtc() + ", " + range.endUtc() + "]";
+    }
+
+    private void refreshLocked(
+        ExecutionChange change,
+        Optional<MedicationIntakeRefreshService.PreparedIntakeRefresh> intakeRefresh
+    ) {
+        // 锁内读取计算时点，避免较早准备、较晚执行的刷新覆盖新汇总。
+        LocalDateTime calcTimeUtc = TimeUtils.getNowUtc();
+        boolean completionChanged = endsWithCompletion(change.oldActions())
+            || endsWithCompletion(change.newActions());
+        if (completionChanged) {
+            List<MedicationExecutionAction> actions =
+                executionStore.getExeActions(change.record().getId());
+            actions.sort(Comparator.comparing(MedicationExecutionAction::getId));
+            rebuildExeRecordStats(change, actions, calcTimeUtc);
+        }
+        intakeRefresh.ifPresent(prepared -> {
+            intakeRefreshService.refreshIntake(prepared, calcTimeUtc);
+            // 统计日由入量计划一次解析，锁内统一标记现有护理单失效。
+            IntakeRefreshPB refresh = prepared.refresh();
+            List<LocalDateTime> dayMidnightsUtc = prepared.days().stream()
+                .map(StatsDayWindow::dayMidnightUtc)
+                .distinct()
+                .toList();
+            reportInvalidation.invalidateDays(
+                refresh.getPatientId(), dayMidnightsUtc, TimeUtils.getNowUtc());
+        });
+    }
+
     private void rebuildExeRecordStats(
-        ExecutionChange change, List<MedicationExecutionAction> actions
+        ExecutionChange change, List<MedicationExecutionAction> actions, LocalDateTime calcTimeUtc
     ) {
         long recordId = change.record().getId();
-        List<MedicationExecutionRecordStat> existing =
-            exeRecordStatRepo.findByExeRecordId(recordId);
-        if (!endsWithCompletion(actions)) {
+        List<MedicationExecutionRecordStat> existing = exeRecordStatRepo.findByExeRecordId(recordId)
+            .stream()
+            .filter(stat -> !stat.getStatsTime().isAfter(calcTimeUtc))
+            .toList();
+        if (!endsWithCompletion(actions) || actions.getLast().getCreatedAt().isAfter(calcTimeUtc)) {
+            // 撤销原完成统计，后续按出入量查询的时点从动作恢复。
             exeRecordStatRepo.deleteAll(existing);
             return;
         }
@@ -127,8 +156,8 @@ public class MedicationExecutionRefresh {
         boolean continuous = intakeService.isRouteContinuous(
             change.routeDetails(), group, record);
         MedicationDosageGroupPB dosage = intakeService.getDosageGroupPB(group, record);
-        FluidIntakePB fluidIntake = intakeService.calcFluidIntake(
-            continuous, dosage, actions, null);
+        FluidIntakePB fluidIntake = intakeService.calcActualFluidIntake(
+            continuous, dosage, actions, calcTimeUtc).composeFluidIntake();
         Map<LocalDateTime, MedicationExecutionRecordStat> remaining = existing.stream()
             .collect(Collectors.toMap(MedicationExecutionRecordStat::getStatsTime, stat -> stat));
         List<MedicationExecutionRecordStat> stats = new ArrayList<>();

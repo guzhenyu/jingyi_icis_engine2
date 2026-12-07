@@ -7,11 +7,11 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,7 +22,6 @@ import org.springframework.transaction.annotation.Transactional;
 import lombok.extern.slf4j.Slf4j;
 
 import com.jingyicare.jingyi_icis_engine.entity.medications.AdministrationRoute;
-import com.jingyicare.jingyi_icis_engine.entity.medications.IntakeType;
 import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationExecutionAction;
 import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationExecutionRecord;
 import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationExecutionRecordStat;
@@ -82,61 +81,74 @@ public class MedicationIntakeService {
         Long patientId, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
         String accountId
     ) {
-        // 获取相关groups, records, 以及必要的actions(不需要获得已完成的actions)
+        return writePatientMedMonitoringRecords(
+            patientId, deptId, startUtc, endUtc, TimeUtils.getNowUtc(), accountId,
+            monitoringRecordUtils::saveRecordJdbc);
+    }
+
+    // 执行变更派生的入量随患者用药事务提交或回滚。
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<PatientMonitoringRecord> rebuildPatientMedMonitoringRecords(
+        Long patientId, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
+        LocalDateTime calcTimeUtc, String accountId
+    ) {
+        Objects.requireNonNull(calcTimeUtc, "calcTimeUtc");
+        return writePatientMedMonitoringRecords(
+            patientId, deptId, startUtc, endUtc, calcTimeUtc, accountId,
+            monitoringRecordUtils::saveRecordInTransaction);
+    }
+
+    private List<PatientMonitoringRecord> writePatientMedMonitoringRecords(
+        Long patientId, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
+        LocalDateTime calcTimeUtc, String accountId,
+        UnaryOperator<PatientMonitoringRecord> saveRecord
+    ) {
         Map<Long, MedicationExecutionRecord> recordMap = new HashMap<>();
-        List<Long> recordIdsForActions = new ArrayList<>();
-
-        Set<Long> orderGroupIds = new HashSet<>();
-        Map<Long, MedicationDosageGroupPB> groupDosageMap = new HashMap<>();
-        Map<Long, String> groupRouteCode = new HashMap<>();
-
-        Map<Long, List<MedicationExecutionAction>> actionMap = new HashMap<>();
-
-        // 获取records
-        List<MedicationExecutionRecord> inProgressRecords = exeRecordRepo
-            .findInProgressRecordsByPatientId(patientId, endUtc);
-        for (MedicationExecutionRecord record : inProgressRecords) {
+        for (MedicationExecutionRecord record :
+            exeRecordRepo.findInProgressRecordsByPatientId(patientId, endUtc)) {
             recordMap.put(record.getId(), record);
-            recordIdsForActions.add(record.getId());
-            orderGroupIds.add(record.getMedicationOrderGroupId());
         }
-
-        List<MedicationExecutionRecord> completedRecords = exeRecordRepo
-            .findCompletedRecordsByPatientId(patientId, startUtc, endUtc);
-        for (MedicationExecutionRecord record : completedRecords) {
+        for (MedicationExecutionRecord record :
+            exeRecordRepo.findCompletedRecordsByPatientId(patientId, startUtc, endUtc)) {
             recordMap.put(record.getId(), record);
-            orderGroupIds.add(record.getMedicationOrderGroupId());
         }
-
+        recordMap.values().removeIf(record -> record.getStartTime().isAfter(calcTimeUtc));
         if (recordMap.isEmpty()) return new ArrayList<>();
 
-        // 获取groups
-        for (MedicationOrderGroup group : orderGroupRepo
-            .findAllById(orderGroupIds.stream().collect(Collectors.toList()))
-        ) {
+        Set<Long> orderGroupIds = recordMap.values().stream()
+            .map(MedicationExecutionRecord::getMedicationOrderGroupId).collect(Collectors.toSet());
+        Map<Long, MedicationDosageGroupPB> groupDosageMap = new HashMap<>();
+        Map<Long, String> groupRouteCode = new HashMap<>();
+        for (MedicationOrderGroup group : orderGroupRepo.findAllById(orderGroupIds)) {
             groupDosageMap.put(group.getId(),
                 ProtoUtils.decodeDosageGroup(group.getMedicationDosageGroup()));
             groupRouteCode.put(group.getId(), group.getAdministrationRouteCode());
         }
 
-        // 获取actions
-        for (MedicationExecutionAction action : actionRepo
-            .findByMedicationExecutionRecordIdInAndIsDeletedFalse(recordIdsForActions)
-        ) {
-            List<MedicationExecutionAction> actions =
-                actionMap.get(action.getMedicationExecutionRecordId());
-            if (actions == null) {
-                actions = new ArrayList<>();
-                actionMap.put(action.getMedicationExecutionRecordId(), actions);
-            }
-            actions.add(action);
-        }
-
-        // 获取已完成的医嘱入量统计
         Map<Long, List<MedicationExecutionRecordStat>> recordStatMap = exeRecordStatRepo
-            .findAllByPatientIdAndStatsTimeRange(patientId, startUtc, endUtc)
-            .stream()
+            .findAllByPatientIdAndStatsTimeRange(patientId, startUtc, endUtc).stream()
+            .filter(stat -> !stat.getStatsTime().isAfter(calcTimeUtc))
             .collect(Collectors.groupingBy(MedicationExecutionRecordStat::getExeRecordId));
+        // 尚未到实际结束时间的记录从动作计算，避免使用包含未来动作的整次统计。
+        recordStatMap.keySet().removeIf(recordId -> {
+            MedicationExecutionRecord record = recordMap.get(recordId);
+            return record == null || record.getEndTime() == null
+                || record.getEndTime().isAfter(calcTimeUtc);
+        });
+
+        // 录入时间早于完成时点时没有生成完成统计，查询到时按实际动作补算。
+        List<Long> recordIdsForActions = recordMap.values().stream()
+            .filter(record -> !recordStatMap.containsKey(record.getId()))
+            .map(MedicationExecutionRecord::getId).toList();
+        Map<Long, List<MedicationExecutionAction>> actionMap = new HashMap<>();
+        if (!recordIdsForActions.isEmpty()) {
+            for (MedicationExecutionAction action :
+                actionRepo.findByMedicationExecutionRecordIdInAndIsDeletedFalse(
+                    recordIdsForActions)) {
+                actionMap.computeIfAbsent(action.getMedicationExecutionRecordId(),
+                    ignored -> new ArrayList<>()).add(action);
+            }
+        }
 
         // 获取用药途径信息&用药参数元数据
         Map<String, RouteDetails> routeDetailsMap =
@@ -196,9 +208,9 @@ public class MedicationIntakeService {
                 actions = actions.stream()
                     .sorted(Comparator.comparing(MedicationExecutionAction::getId)).toList();
 
-                for (Map.Entry<LocalDateTime, Double> statsEntry :
-                    calcFluidIntakeImpl(isContinuous, dosagePb, actions, null).intakeMap.entrySet()
-                ) {
+                FluidIntakeData intake =
+                    calcActualFluidIntake(isContinuous, dosagePb, actions, calcTimeUtc);
+                for (Map.Entry<LocalDateTime, Double> statsEntry : intake.intakeMap.entrySet()) {
                     Double consumedMl =
                         timeVolMap.getOrDefault(statsEntry.getKey(), 0.0) + statsEntry.getValue();
                     timeVolMap.put(statsEntry.getKey(), consumedMl);
@@ -240,31 +252,12 @@ public class MedicationIntakeService {
                         .modifiedBy(accountId)
                         .modifiedAt(nowUtc)
                         .build();
-                    record = monitoringRecordUtils.saveRecordJdbc(record);
+                    record = saveRecord.apply(record);
                     if (record != null) monitoringRecords.add(record);
                 }
             }
         }
         return monitoringRecords;
-    }
-
-    // 由执行派生入口取得患者用药锁后调用。
-    @Transactional(propagation = Propagation.MANDATORY)
-    public void deleteIntakeRecords(
-        Long pid, String deptId, String routeCode, LocalDateTime startUtc, String accountId
-    ) {
-        AdministrationRoute route = administrationReader.findRouteOrDefault(deptId, routeCode);
-        if (route == null) return;
-        IntakeType intakeType = administrationReader
-            .findConfiguredIntakeType(route.getIntakeTypeId()).orElse(null);
-        if (intakeType == null) return;
-        String paramCode = intakeType.getMonitoringParamCode();
-
-        // 删除指定患者的指定参数代码的入量记录（独立 JDBC，避免持锁跨事务）
-        LocalDateTime endUtc = TimeUtils.getNowUtc();
-        monitoringRecordUtils.deleteRecords(pid, paramCode, startUtc, endUtc, accountId);
-        log.info("Deleted intake records for patient {} with param code {} in range {} - {}",
-            pid, paramCode, startUtc, endUtc);
     }
 
     public Boolean isRouteContinuous(String deptId, String routeCode) {
@@ -385,6 +378,16 @@ public class MedicationIntakeService {
     ) {
         return calcFluidIntakeImpl(isRouteContinuous, dosageGroupPb, actions, calcTimeUtc)
             .composeFluidIntake();
+    }
+
+    public FluidIntakeData calcActualFluidIntake(
+        Boolean isRouteContinuous, MedicationDosageGroupPB dosageGroupPb,
+        List<MedicationExecutionAction> actions, LocalDateTime calcTimeUtc
+    ) {
+        Objects.requireNonNull(calcTimeUtc, "calcTimeUtc");
+        List<MedicationExecutionAction> observedActions = actions == null ? null : actions.stream()
+            .filter(action -> !action.getCreatedAt().isAfter(calcTimeUtc)).toList();
+        return calcFluidIntakeImpl(isRouteContinuous, dosageGroupPb, observedActions, calcTimeUtc);
     }
 
     public FluidIntakeData calcFluidIntakeImpl(

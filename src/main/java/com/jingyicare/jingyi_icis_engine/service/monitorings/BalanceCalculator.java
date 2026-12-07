@@ -1,11 +1,15 @@
 package com.jingyicare.jingyi_icis_engine.service.monitorings;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.*;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import lombok.*;
 import lombok.extern.slf4j.Slf4j;
@@ -20,6 +24,7 @@ import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.PatientNursingReportInvalidationService;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
 
@@ -556,8 +561,25 @@ public class BalanceCalculator {
         return groupRecordsBuilder.build();
     }
 
-    // 存储小时汇总数据，天汇总数据
+    // 由调用方持患者观察记录锁，保存小时和日汇总。
     public void storeGroupRecordsStats(GetGroupRecordsListArgs args) {
+        if (storeGroupRecordsStats(args, false, List.of())) {
+            pnrUtils.updateLatestDataTime(
+                args.pid, args.deptId, args.startTime, args.endTime, TimeUtils.getNowUtc());
+        }
+    }
+
+    // 用药派生共用上层准备的统计日窗口，护理单由上层统一失效。
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void rebuildGroupRecordsStats(
+        GetGroupRecordsListArgs args, List<StatsDayWindow> days
+    ) {
+        storeGroupRecordsStats(args, true, days);
+    }
+
+    private boolean storeGroupRecordsStats(
+        GetGroupRecordsListArgs args, boolean transactionalWrites, List<StatsDayWindow> days
+    ) {
         List<PatientMonitoringRecord> recordList = args.recordList == null ? new ArrayList<>() : args.recordList;
         Map<String /*param_code*/, List<PatientMonitoringRecord>> recordsMap =
              recordList.stream().collect(Collectors.groupingBy(
@@ -599,20 +621,20 @@ public class BalanceCalculator {
                 .build();
 
             // 存储小时合计值
-            if (monitoringRecordUtils.saveBalanceSumRecords(
-                args.startTime, args.endTime, args.modifiedBy, args.pid, args.deptId,
-                hourlySumCode, hourlySumValueMeta, sumAtValMap
-            )) sumRecordsUpdated = true;
+            boolean hourlySumUpdated = transactionalWrites
+                ? monitoringRecordUtils.saveBalanceSumRecordsInTransaction(
+                    args.startTime, args.endTime, args.modifiedBy, args.pid, args.deptId,
+                    hourlySumCode, hourlySumValueMeta, sumAtValMap)
+                : monitoringRecordUtils.saveBalanceSumRecords(
+                    args.startTime, args.endTime, args.modifiedBy, args.pid, args.deptId,
+                    hourlySumCode, hourlySumValueMeta, sumAtValMap);
+            sumRecordsUpdated |= hourlySumUpdated;
 
             // 存储对应的日平衡量
-            sumDailyBalanceStats(args, hourlySumCode, hourlySumValueMeta, sumAtValMap);
+            sumDailyBalanceStats(
+                args, hourlySumCode, hourlySumValueMeta, sumAtValMap, transactionalWrites, days);
         }
-
-        if (sumRecordsUpdated) {
-            pnrUtils.updateLatestDataTime(
-                args.pid, args.deptId, args.startTime, args.endTime, TimeUtils.getNowUtc()
-            );
-        }
+        return sumRecordsUpdated;
     }
 
     private static String getHourlySumCode(int balanceRole) {
@@ -625,7 +647,8 @@ public class BalanceCalculator {
 
     private void sumDailyBalanceStats(
         GetGroupRecordsListArgs args, String hourlySumCode, ValueMetaPB hourlySumValueMeta,
-        Map<LocalDateTime, GenericValuePB> sumAtValMap
+        Map<LocalDateTime, GenericValuePB> sumAtValMap, boolean transactionalWrites,
+        List<StatsDayWindow> days
     ) {
         // 从args中提取关键参数
         Long pid = args.pid;
@@ -646,6 +669,11 @@ public class BalanceCalculator {
             deptMonMetaReader.getMonitoringParam(deptId, dailySumCode);
         if (dailySumParam == null) return;
         ValueMetaPB dailySumValueMeta = dailySumParam.getValueMeta();
+        if (transactionalWrites) {
+            saveResolvedDailyStats(
+                args, days, dailySumCode, dailySumValueMeta, hourlySumValueMeta, sumAtValMap);
+            return;
+        }
 
         // 初始化每日合计Map, 将每小时合计转换为每日合计
         Map<LocalDateTime/*localMidnightUtc*/, Float> dailySumMap = new HashMap<>();
@@ -707,8 +735,39 @@ public class BalanceCalculator {
         }
         monitoringRecordUtils.saveDailyStats(
             startTimeMidnightUtc, endTimeMidnightUtc, modifiedBy, pid, deptId,
-            dailySumCode, dailySumValueMeta, dailySumMap
-        );
+            dailySumCode, dailySumValueMeta, dailySumMap);
+    }
+
+    private void saveResolvedDailyStats(
+        GetGroupRecordsListArgs args, List<StatsDayWindow> days, String dailySumCode,
+        ValueMetaPB dailyValueMeta, ValueMetaPB hourlyValueMeta,
+        Map<LocalDateTime, GenericValuePB> sumAtValMap
+    ) {
+        if (days.isEmpty()) return;
+        NavigableMap<LocalDateTime, GenericValuePB> hourlyTotals = new TreeMap<>(sumAtValMap);
+        Map<LocalDateTime, Float> dailyTotals = new HashMap<>();
+        for (StatsDayWindow day : days) {
+            LocalDateTime startUtc = day.balanceStartUtc();
+            if (hourlyTotals.ceilingKey(startUtc) == null) break;
+            LocalDateTime endUtc = day.balanceEndUtc().isBefore(args.endTime)
+                ? day.balanceEndUtc() : args.endTime;
+            float dailyTotal = 0;
+            Collection<GenericValuePB> dayValues =
+                hourlyTotals.subMap(startUtc, true, endUtc, false).values();
+            for (GenericValuePB value : dayValues) {
+                dailyTotal += ValueMetaUtils.convertToFloat(value, hourlyValueMeta);
+            }
+            dailyTotals.put(day.dayMidnightUtc(), dailyTotal);
+        }
+
+        LocalDateTime lastDayMidnightUtc = days.getLast().dayMidnightUtc();
+        LocalDate lastDay =
+            TimeUtils.getLocalDateTimeFromUtc(lastDayMidnightUtc, ZONE_ID).toLocalDate();
+        LocalDateTime endDayExclusive = TimeUtils.getDayMidnightUtc(
+            lastDay.plusDays(1), ZoneId.of(ZONE_ID));
+        monitoringRecordUtils.saveDailyStatsInTransaction(
+            days.getFirst().dayMidnightUtc(), endDayExclusive, args.modifiedBy,
+            args.pid, args.deptId, dailySumCode, dailyValueMeta, dailyTotals);
     }
 
     public List<BalanceGroupSummaryPB> summarizeBalanceGroups(GetGroupRecordsListArgs args) {

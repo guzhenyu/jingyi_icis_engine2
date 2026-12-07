@@ -4,11 +4,13 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.jingyicare.jingyi_icis_engine.entity.reports.PatientNursingReport;
@@ -62,6 +64,15 @@ public class PatientNursingReportInvalidationService {
             report.setLatestDataTime(calcUtc);
         }
         pnrRepo.saveAll(reportsToUpdate);
+    }
+
+    // 按已确定的统计日更新已有护理单，调用方须持有患者护理单锁。
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void invalidateDays(
+        long pid, Collection<LocalDateTime> dayMidnightsUtc, LocalDateTime calcUtc
+    ) {
+        if (dayMidnightsUtc.isEmpty()) return;
+        pnrRepo.updateLatestDataTimeForDays(pid, dayMidnightsUtc, calcUtc);
     }
 
     private List<LocalDateTime> getFallbackReportMidnightsUtc(LocalDateTime inputUtc) {

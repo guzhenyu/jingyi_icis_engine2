@@ -8,6 +8,7 @@ import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.google.protobuf.util.JsonFormat;
@@ -35,6 +36,7 @@ import com.jingyicare.jingyi_icis_engine.service.reports.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.PatientNursingReportInvalidationService;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingService;
 import com.jingyicare.jingyi_icis_engine.service.settings.ShiftDayResolver;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.shifts.*;
 import com.jingyicare.jingyi_icis_engine.service.tubes.*;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
@@ -342,37 +344,22 @@ public class PatientMonitoringService {
         return result;
     }
 
-    public Pair<StatusCode, GetMonitoringRecordsResult> refreshBalanceGroupRecordStats(
-        Map<String, MonitoringParamPB> paramMap,
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void refreshBalanceGroupRecordStats(
         long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
-        List<MonitoringGroupBetaPB> groupBetaList, String accountId
+        LocalDateTime calcTimeUtc, List<StatsDayWindow> days,
+        List<MonitoringGroupBetaPB> groups, String accountId
     ) {
-        log.info(">>>>>> patMon.refreshBalanceGroupRecordStats begin pid={} deptId={} range=[{}, {}] groupBetaSize={}",
-            pid, deptId, startUtc, endUtc, groupBetaList == null ? -1 : groupBetaList.size());
-        GetMonitoringRecordsResult recordsResult = getMonitoringRecordsWithMedicationLock(
-            pid, deptId, MonEnums.GROUP_TYPE_BALANCE,
-            startUtc, endUtc, false/*syncDeviceData*/, groupBetaList, accountId
-        );
-        if (recordsResult.statusCode != StatusCode.OK) {
-            log.error("Failed to get monitoring records: {}", recordsResult.statusCode);
-            return new Pair<>(recordsResult.statusCode, null);
-        }
-
-        BalanceCalculator.GetGroupRecordsListArgs args = new BalanceCalculator.GetGroupRecordsListArgs(
-            pid, deptId,
-            recordsResult.recordsQueryStartUtc,
-            recordsResult.recordsQueryEndUtc,
-            recordsResult.balanceStatTimeUtcHistory,
-            paramMap,
-            recordsResult.groupBetaList,
-            recordsResult.recordList,
-            accountId
-        );
-        balanceCalculator.storeGroupRecordsStats(args);
-        log.info(">>>>>> patMon.refreshBalanceGroupRecordStats end pid={} deptId={} recordsQueryRange=[{}, {}] recordCount={}",
-            pid, deptId, recordsResult.recordsQueryStartUtc, recordsResult.recordsQueryEndUtc,
-            recordsResult.recordList == null ? -1 : recordsResult.recordList.size());
-        return new Pair<>(StatusCode.OK, recordsResult);
+        medMonitoringService.rebuildPatientMedMonitoringRecords(
+            pid, deptId, startUtc, endUtc, calcTimeUtc, accountId);
+        List<PatientMonitoringRecord> records =
+            recordRepository.findByPidAndEffectiveTimeRange(pid, startUtc, endUtc);
+        BalanceCalculator.GetGroupRecordsListArgs args =
+            BalanceCalculator.GetGroupRecordsListArgs.builder()
+                .pid(pid).deptId(deptId).startTime(startUtc).endTime(endUtc)
+                .groupBetaList(groups).recordList(records).modifiedBy(accountId)
+                .build();
+        balanceCalculator.rebuildGroupRecordsStats(args, days);
     }
 
     @Transactional
