@@ -133,6 +133,14 @@ public final class LockKeys {
         return "patient_monitoring_groups:" + pid;
     }
 
+    // 同一患者的医嘱组、排程记录和执行动作共用此锁。
+    public static String medicationOrderGroup(long patientId) {
+        if (patientId <= 0) {
+            throw new IllegalArgumentException("patientId must be positive");
+        }
+        return "medication_order_groups:" + patientId;
+    }
+
     public static String medications() {
         return "medications";
     }

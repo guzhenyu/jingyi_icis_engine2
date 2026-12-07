@@ -4,17 +4,17 @@ import static com.jingyicare.jingyi_icis_engine.service.orders.medication.Medica
 
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import com.google.protobuf.util.JsonFormat;
 import lombok.*;
 import lombok.extern.slf4j.Slf4j;
 
-import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.entity.medications.*;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.entity.nursingorders.*;
@@ -37,6 +37,7 @@ import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.Admi
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.medications.MedicationDoseCalculator;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.medications.MedicationSelection;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
+import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.settings.ShiftDayResolver;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
@@ -58,6 +59,7 @@ public class MedicationService {
         @Autowired MedReportUtils medReportUtils,
         @Autowired MedicationExecutionRecordRepository medExeRecordRepo,
         @Autowired LockExecutor lockExecutor,
+        JdbcTemplate jdbcTemplate,
         @Autowired OrderMetaService orderMetaService,
         @Autowired AdministrationReader administrationReader,
         @Autowired AdministrationRouteRepository routeRepo,
@@ -84,6 +86,7 @@ public class MedicationService {
 
         this.medExeRecordRepo = medExeRecordRepo;
         this.lockExecutor = lockExecutor;
+        this.jdbcTemplate = jdbcTemplate;
         this.orderMetaService = orderMetaService;
         this.administrationReader = administrationReader;
         this.routeRepo = routeRepo;
@@ -114,9 +117,13 @@ public class MedicationService {
                 .build();
         }
 
-        return lockExecutor.execute(List.of(LockKeys.medications(),
-            LockKeys.administrationMetadata(), LockKeys.medicationFrequencies()),
-            () -> getOrderGroups(req, account));
+        if (req.getPatientId() <= 0) {
+            return GetOrderGroupsResp.newBuilder()
+                .setRt(protoService.getReturnCode(StatusCode.PATIENT_NOT_FOUND)).build();
+        }
+        return lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(req.getPatientId()),
+            LockKeys.medications(), LockKeys.administrationMetadata(),
+            LockKeys.medicationFrequencies()), () -> getOrderGroups(req, account));
     }
 
     private GetOrderGroupsResp getOrderGroups(GetOrderGroupsReq req, CurrentAccount account) {
@@ -178,7 +185,6 @@ public class MedicationService {
         return composeGetOrderGroupsResp(medOgSettings, patientRecord, queryStartUtc, queryEndUtc);
     }
 
-    @Transactional
     public GetOrderGroupResp getOrderGroup(String getOrderGroupReqJson) {
         final GetOrderGroupReq req;
         try {
@@ -201,6 +207,15 @@ public class MedicationService {
                 .build();
         }
 
+        return executeForPatientOrder(
+            () -> MedicationOrderJdbc.findPatientIdByGroupId(
+                jdbcTemplate, req.getMedOrderGroupId()),
+            List.of(), () -> getOrderGroup(req, account),
+            GetOrderGroupResp.newBuilder()
+                .setRt(protoService.getReturnCode(StatusCode.ORDER_GROUP_NOT_FOUND)).build());
+    }
+
+    private GetOrderGroupResp getOrderGroup(GetOrderGroupReq req, CurrentAccount account) {
         // 查找医嘱，执行记录，执行过程
         final Long medOrderGroupId = req.getMedOrderGroupId();
         MedicationOrderGroup orderGroup = ordGroupGenerator.getOrderGroup(medOrderGroupId);
@@ -330,9 +345,11 @@ public class MedicationService {
         }
 
         
+        List<ExecutionChange> executionChanges = new ArrayList<>(1);
         try {
             MedicationOrderGroupViewPB orderGroup = lockExecutor.execute(List.of(
-                LockKeys.medications(), LockKeys.administrationMetadata()), () -> {
+                LockKeys.medicationOrderGroup(req.getPatientId()), LockKeys.medications(),
+                LockKeys.administrationMetadata()), () -> {
                     Pair<StatusCode, MedicationDosageGroupPB> selection =
                         medicationSelection.prepare(req.getDosageGroup(), null);
                     if (selection.getFirst() != StatusCode.OK) {
@@ -345,12 +362,13 @@ public class MedicationService {
                         .collect(Collectors.toMap(RouteDetails::getCode, route -> route));
                     Pair<StatusCode, MedicationOrderGroupViewPB> result = newOrderGroupImpl(
                         prepared, patientRecord, medOgSettings, shiftSettings, routeDetailsMap,
-                        account.autoAcctId(), account.acctName(), deptId);
+                        account.autoAcctId(), account.acctName(), deptId, executionChanges);
                     if (result.getFirst() != StatusCode.OK) {
                         throw new NewOrderGroupRejected(result.getFirst());
                     }
                     return result.getSecond();
                 });
+            refreshExecutionDerivedData(executionChanges);
             return NewOrderGroupResp.newBuilder()
                 .setRt(protoService.getReturnCode(StatusCode.OK))
                 .setOrderGroup(orderGroup).build();
@@ -368,7 +386,8 @@ public class MedicationService {
         Map<String, RouteDetails> routeDetailsMap,
         String accountId,
         String accountName,
-        String deptId
+        String deptId,
+        /* OUT */ List<ExecutionChange> executionChanges
     ) {
         LocalDateTime nowUtc = TimeUtils.getNowUtc();
         LocalDateTime planTime = TimeUtils.fromIso8601String(req.getPlanTimeIso8601(), "UTC");
@@ -466,17 +485,13 @@ public class MedicationService {
         // 组装返回的 PB
         MedicationOrderGroupViewPB orderGroupPB =
             composeOrderGroupPB(orderGroup, records, actionMap);
-        for (MedicationExecutionRecordViewPB exeRecPb : orderGroupPB.getExeRecordList()) {
-            updateExeRecordStats(exeRecPb);
-        }
         if (!newlyAddedActions.isEmpty()) {
-            medReportUtils.setDirtyPatientNursingReports(
-                orderGroup, medExeRec, null, newlyAddedActions, routeDetailsMap, nowUtc, accountId);
+            executionChanges.add(new ExecutionChange(orderGroup, medExeRec, List.of(),
+                snapshotExeActions(newlyAddedActions), routeDetailsMap, accountId));
         }
         return new Pair<>(StatusCode.OK, orderGroupPB);
     }
 
-    @Transactional
     public SaveOrderExeActionResp saveOrderExeAction(String saveOrderExeActionReqJson) {
         final SaveOrderExeActionReq req;
         try {
@@ -499,10 +514,23 @@ public class MedicationService {
                 .build();
         }
 
-        // 查找 MedicationExecutionRecord, MedicationOrderGroup, List<MedicationExecutionAction>
+        List<ExecutionChange> executionChanges = new ArrayList<>(1);
+        SaveOrderExeActionResp response = executeForPatientOrder(
+            () -> MedicationOrderJdbc.findPatientIdByRecordId(jdbcTemplate, req.getMedExeRecId()),
+            List.of(), () -> saveOrderExeAction(req, account, executionChanges),
+            SaveOrderExeActionResp.newBuilder()
+                .setRt(protoService.getReturnCode(StatusCode.EXECUTION_RECORD_NOT_FOUND)).build());
+        refreshExecutionDerivedData(executionChanges);
+        return response;
+    }
+
+    private SaveOrderExeActionResp saveOrderExeAction(
+        SaveOrderExeActionReq req, CurrentAccount account,
+        /* OUT */ List<ExecutionChange> executionChanges
+    ) {
         final Long medExeRecId = req.getMedExeRecId();
-        MedicationExecutionRecord exeRec = ordExecutor.getExeRecordForUpdate(medExeRecId);
-        if (exeRec == null) {
+        MedicationExecutionRecord exeRec = ordExecutor.getExeRecord(medExeRecId);
+        if (exeRec == null || Boolean.TRUE.equals(exeRec.getIsDeleted())) {
             log.error("ExecutionRecord not found: ", medExeRecId);
             return SaveOrderExeActionResp.newBuilder()
                 .setRt(protoService.getReturnCode(StatusCode.EXECUTION_RECORD_NOT_FOUND))
@@ -644,26 +672,13 @@ public class MedicationService {
             ordExecutor.updateExeRecord(exeRec);
         }
 
-        if (actionId > 0) {
-            MedicationExecutionAction lastOldAction = oldExeActions.isEmpty()
-                ? null
-                : oldExeActions.get(oldExeActions.size() - 1);
-            if (lastOldAction != null
-                && Objects.equals(lastOldAction.getActionType(), ACTION_TYPE_COMPLETE)) {
-                exeRecordStatRepo.deleteByExeRecordId(medExeRecId);
-            }
-        }
-
-        // 重新计算药物剩余量, 更新小时输液统计
+        // 使用锁内动作计算本次响应，派生写入在提交后处理。
         MedicationExecutionRecordViewPB exeRecPb = composeExeRecordPB(
             orderGroup.getAdministrationRouteCode(), orderGroup.getAdministrationRouteName(),
             isContinuous, dosageGroupPb, exeRec, updatedExeActions
         );
-        updateExeRecordStats(exeRecPb);
-        medReportUtils.setDirtyPatientNursingReports(
-            orderGroup, exeRec, oldExeActions, updatedExeActions, routeDetailsMap,
-            TimeUtils.getNowUtc(), account.autoAcctId()
-        );
+        executionChanges.add(new ExecutionChange(orderGroup, exeRec, oldExeActions,
+            snapshotExeActions(updatedExeActions), routeDetailsMap, account.autoAcctId()));
 
         return SaveOrderExeActionResp.newBuilder()
             .setRt(protoService.getReturnCode(StatusCode.OK))
@@ -671,7 +686,6 @@ public class MedicationService {
             .build();
     }
 
-    @Transactional
     public DelOrderExeActionResp delOrderExeAction(String delOrderExeActionReqJson) {
         final DelOrderExeActionReq req;
         try {
@@ -694,14 +708,21 @@ public class MedicationService {
                 .build();
         }
 
-        // 查找MedicationExecutionAction, MedicationExecutionRecord, MedicationOrderGroup, List<MedicationExecutionAction>
-        MedicationExecutionRecord exeRec = ordExecutor.getExeRecordForUpdateByActionId(req.getMedExeActionId());
-        if (exeRec == null) {
-            log.error("ExecutionRecord not found by action: ", req.getMedExeActionId());
-            return DelOrderExeActionResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.EXECUTION_ACTION_NOT_FOUND))
-                .build();
-        }
+        List<ExecutionChange> executionChanges = new ArrayList<>(1);
+        DelOrderExeActionResp response = executeForPatientOrder(
+            () -> MedicationOrderJdbc.findPatientIdByActionId(
+                jdbcTemplate, req.getMedExeActionId()),
+            List.of(), () -> delOrderExeAction(req, account, executionChanges),
+            DelOrderExeActionResp.newBuilder()
+                .setRt(protoService.getReturnCode(StatusCode.EXECUTION_ACTION_NOT_FOUND)).build());
+        refreshExecutionDerivedData(executionChanges);
+        return response;
+    }
+
+    private DelOrderExeActionResp delOrderExeAction(
+        DelOrderExeActionReq req, CurrentAccount account,
+        /* OUT */ List<ExecutionChange> executionChanges
+    ) {
         MedicationExecutionAction targetDelAction = ordExecutor.getExeAction(req.getMedExeActionId());
         if (targetDelAction == null || Boolean.TRUE.equals(targetDelAction.getIsDeleted())) {
             log.error("ExecutionAction not found: ", req.getMedExeActionId());
@@ -709,7 +730,13 @@ public class MedicationService {
                 .setRt(protoService.getReturnCode(StatusCode.EXECUTION_ACTION_NOT_FOUND))
                 .build();
         }
-        final Long medExeRecId = exeRec.getId();
+        final Long medExeRecId = targetDelAction.getMedicationExecutionRecordId();
+        MedicationExecutionRecord exeRec = ordExecutor.getExeRecord(medExeRecId);
+        if (exeRec == null) {
+            log.error("ExecutionRecord not found by action: {}", req.getMedExeActionId());
+            return DelOrderExeActionResp.newBuilder()
+                .setRt(protoService.getReturnCode(StatusCode.EXECUTION_ACTION_NOT_FOUND)).build();
+        }
         boolean isCompleteAction = targetDelAction.getActionType().equals(ACTION_TYPE_COMPLETE);
 
         MedicationOrderGroup orderGroup = ordGroupGenerator.getOrderGroup(exeRec.getMedicationOrderGroupId());
@@ -742,29 +769,16 @@ public class MedicationService {
         if (isCompleteAction) {
             exeRec.setEndTime(null);
             updateExeRecord = true;
-            exeRecordStatRepo.deleteByExeRecordId(medExeRecId);
         }
-        if (exeActions.size() == 0) {
+        if (exeActions.isEmpty()) {
             exeRec.setStartTime(null);
             updateExeRecord = true;
-            // 删除对应的 医嘱入量
-            RouteDetails route = medMonitoringService.getRouteDetails(routeDetailsMap, orderGroup, exeRec);
-            if (route != null) {
-                medMonitoringService.deleteIntakeRecords(
-                    orderGroup.getPatientId(), orderGroup.getDeptId(), route.getCode(),
-                    // todo(guzhenyu): 为什么是8？
-                    exeRec.getPlanTime().minusHours(8), account.autoAcctId()
-                );
-            }
-            
         }
         if (updateExeRecord) {
             ordExecutor.updateExeRecord(exeRec);
         }
-        medReportUtils.setDirtyPatientNursingReports(
-            orderGroup, exeRec, oldExeActions, exeActions, routeDetailsMap,
-            TimeUtils.getNowUtc(), account.autoAcctId()
-        );
+        executionChanges.add(new ExecutionChange(orderGroup, exeRec, oldExeActions,
+            snapshotExeActions(exeActions), routeDetailsMap, account.autoAcctId()));
 
         // 重新计算药物剩余量
         final Boolean isContinuous = medMonitoringService.isRouteContinuous(routeDetailsMap, orderGroup, exeRec);
@@ -793,7 +807,11 @@ public class MedicationService {
                 .build();
         }
 
-        return lockExecutor.execute(List.of(LockKeys.medications()), () -> updateExeRecord(req));
+        return executeForPatientOrder(
+            () -> MedicationOrderJdbc.findPatientIdByRecordId(jdbcTemplate, req.getMedExeRecId()),
+            List.of(LockKeys.medications()), () -> updateExeRecord(req),
+            ReturnCodeUtils.genericResponse(
+                protoService.getReturnCode(StatusCode.EXECUTION_RECORD_NOT_FOUND)));
     }
 
     private GenericResp updateExeRecord(UpdateExeRecordReq req) {
@@ -936,7 +954,15 @@ public class MedicationService {
                 .build();
         }
 
-        // 没有对应的执行过程 的执行记录才能被更新
+        return executeForPatientOrder(
+            () -> MedicationOrderJdbc.findPatientIdByRecordId(jdbcTemplate, req.getMedExeRecId()),
+            List.of(), () -> delExeRecord(req),
+            ReturnCodeUtils.genericResponse(
+                protoService.getReturnCode(StatusCode.EXECUTION_RECORD_NOT_FOUND)));
+    }
+
+    private GenericResp delExeRecord(DelExeRecordReq req) {
+        // 没有执行动作的记录才能软删。
         final Long medExeRecId = req.getMedExeRecId();
         MedicationExecutionRecord exeRec = ordExecutor.getExeRecord(medExeRecId);
         if (exeRec == null) {
@@ -1048,6 +1074,14 @@ public class MedicationService {
                 .build();
         }
 
+        return executeForPatientOrder(
+            () -> MedicationOrderJdbc.findPatientIdByRecordId(jdbcTemplate, req.getMedExeRecId()),
+            List.of(), () -> revertDeletedExeRecord(req),
+            ReturnCodeUtils.genericResponse(
+                protoService.getReturnCode(StatusCode.EXECUTION_RECORD_NOT_FOUND)));
+    }
+
+    private GenericResp revertDeletedExeRecord(RevertDeletedExeRecordReq req) {
         // 查询执行记录是否处于被删除状态
         MedicationExecutionRecord exeRec = ordExecutor.getExeRecord(req.getMedExeRecId());
         if (exeRec == null || !exeRec.getIsDeleted()) {
@@ -1069,6 +1103,17 @@ public class MedicationService {
         return GenericResp.newBuilder()
             .setRt(protoService.getReturnCode(StatusCode.OK))
             .build();
+    }
+
+    private <T> T executeForPatientOrder(
+        Supplier<Long> findPatientId, List<String> otherKeys, Supplier<T> command, T missingResult
+    ) {
+        return lockExecutor.executePlannedIfPresent(findPatientId, patientId -> {
+            List<String> keys = new ArrayList<>(otherKeys);
+            keys.add(LockKeys.medicationOrderGroup(patientId));
+            return keys;
+        }, patientId -> Objects.equals(patientId, findPatientId.get()),
+            patientId -> command.get(), missingResult);
     }
 
     public LookupFreqResp lookupFreq(String requestJson) {
@@ -1474,57 +1519,110 @@ public class MedicationService {
         return actions.stream().map(action -> action.toBuilder().build()).toList();
     }
 
-    private void updateExeRecordStats(MedicationExecutionRecordViewPB exeRecPb) {
-        if (exeRecPb == null) return;
+    private void refreshExecutionDerivedData(List<ExecutionChange> changes) {
+        for (ExecutionChange change : changes) {
+            long patientId = change.orderGroup().getPatientId();
+            long recordId = change.record().getId();
+            try {
+                // 动作已经提交。派生重算重新按患者串行，并读取当前执行状态。
+                lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(patientId)), () -> {
+                    boolean completionChanged = endsWithCompletion(change.oldActions())
+                        || endsWithCompletion(change.newActions());
+                    if (completionChanged || change.newActions().isEmpty()) {
+                        List<MedicationExecutionAction> actions =
+                            ordExecutor.getExeActions(recordId);
+                        actions.sort(Comparator.comparing(MedicationExecutionAction::getId));
+                        if (completionChanged) {
+                            rebuildExeRecordStats(change, actions);
+                        }
 
-        // 判断最后一个action是否为complete
-        List<MedicationExecutionActionPB> actions = exeRecPb.getMedExeActionList();
-        boolean isComplete = false;
-        if (!actions.isEmpty()) {
-            MedicationExecutionActionPB lastAction = actions.get(actions.size() - 1);
-            if (lastAction.getActionType() == ACTION_TYPE_COMPLETE) {
-                isComplete = true;
+                        // 保留原先删除最后一个动作时的入量清理。若已有新动作则按现状重算。
+                        if (change.newActions().isEmpty() && actions.isEmpty()) {
+                            RouteDetails route = medMonitoringService.getRouteDetails(
+                                change.routeDetails(), change.orderGroup(), change.record());
+                            if (route != null) {
+                                medMonitoringService.deleteIntakeRecords(patientId,
+                                    change.orderGroup().getDeptId(), route.getCode(),
+                                    change.record().getPlanTime().minusHours(8),
+                                    change.accountId());
+                            }
+                        }
+                    }
+                    medReportUtils.setDirtyPatientNursingReports(
+                        change.orderGroup(), change.record(), change.oldActions(),
+                        change.newActions(), change.routeDetails(), TimeUtils.getNowUtc(),
+                        change.accountId());
+                    return null;
+                });
+            } catch (RuntimeException e) {
+                log.error("用药动作已提交，执行入量或护理单重算失败：pid={}，recordId={}",
+                    patientId, recordId, e);
             }
-        }
-
-        if (isComplete) {
-            Map<LocalDateTime, MedicationExecutionRecordStat> existingERStatMap =
-                exeRecordStatRepo.findByExeRecordId(exeRecPb.getMedExeRec().getId())
-                    .stream()
-                    .collect(Collectors.toMap(MedicationExecutionRecordStat::getStatsTime, stat -> stat));
-
-            FluidIntakePB fluidIntake = exeRecPb.getIntake();
-            List<MedicationExecutionRecordStat> statList = new ArrayList<>();
-            for (FluidIntakePB.IntakeRecord intakeRecord : fluidIntake.getIntakeRecordList()) {
-                LocalDateTime statsTime = TimeUtils.fromIso8601String(intakeRecord.getTimeIso8601(), "UTC");
-                MedicationExecutionRecordStat medExeRecStat = existingERStatMap.get(statsTime);
-                if (medExeRecStat != null) {
-                    // 已存在，更新
-                    medExeRecStat.setConsumedMl(intakeRecord.getMl());
-                    medExeRecStat.setIsFinal(false);
-                    medExeRecStat.setRemainMl(0.0);
-                } else {
-                    // 新增
-                    medExeRecStat = MedicationExecutionRecordStat.builder()
-                        .groupId(exeRecPb.getMedExeRec().getMedicationOrderGroupId())
-                        .exeRecordId(exeRecPb.getMedExeRec().getId())
-                        .statsTime(TimeUtils.fromIso8601String(intakeRecord.getTimeIso8601(), "UTC"))
-                        .consumedMl(intakeRecord.getMl())
-                        .isFinal(false)
-                        .remainMl(0.0)
-                        .build();
-                }
-                statList.add(medExeRecStat);
-            }
-            if (!statList.isEmpty()) {
-                MedicationExecutionRecordStat stat = statList.get(statList.size() - 1);
-                FluidIntakePB.IntakeRecord remainIntake = fluidIntake.getRemainingIntake();
-                stat.setIsFinal(true);
-                stat.setRemainMl(remainIntake.getMl());
-            }
-            exeRecordStatRepo.saveAll(statList);
         }
     }
+
+    private void rebuildExeRecordStats(
+        ExecutionChange change, List<MedicationExecutionAction> actions
+    ) {
+        long recordId = change.record().getId();
+        List<MedicationExecutionRecordStat> existing =
+            exeRecordStatRepo.findByExeRecordId(recordId);
+        if (!endsWithCompletion(actions)) {
+            exeRecordStatRepo.deleteAll(existing);
+            return;
+        }
+
+        MedicationExecutionRecord record = ordExecutor.getExeRecord(recordId);
+        if (record == null || Boolean.TRUE.equals(record.getIsDeleted())) {
+            exeRecordStatRepo.deleteAll(existing);
+            return;
+        }
+        MedicationOrderGroup group = change.orderGroup();
+        boolean continuous = medMonitoringService.isRouteContinuous(
+            change.routeDetails(), group, record);
+        MedicationDosageGroupPB dosage = medMonitoringService.getDosageGroupPB(group, record);
+        FluidIntakePB fluidIntake = medMonitoringService.calcFluidIntake(
+            continuous, dosage, actions, null);
+        Map<LocalDateTime, MedicationExecutionRecordStat> remaining = existing.stream()
+            .collect(Collectors.toMap(MedicationExecutionRecordStat::getStatsTime, stat -> stat));
+        List<MedicationExecutionRecordStat> stats = new ArrayList<>();
+        for (FluidIntakePB.IntakeRecord intake : fluidIntake.getIntakeRecordList()) {
+            LocalDateTime time = TimeUtils.fromIso8601String(intake.getTimeIso8601(), "UTC");
+            MedicationExecutionRecordStat stat = remaining.remove(time);
+            if (stat == null) {
+                stat = MedicationExecutionRecordStat.builder()
+                    .groupId(record.getMedicationOrderGroupId())
+                    .exeRecordId(recordId)
+                    .statsTime(time)
+                    .build();
+            }
+            stat.setConsumedMl(intake.getMl());
+            stat.setIsFinal(false);
+            stat.setRemainMl(0.0);
+            stats.add(stat);
+        }
+        exeRecordStatRepo.deleteAll(remaining.values());
+        if (!stats.isEmpty()) {
+            MedicationExecutionRecordStat last = stats.getLast();
+            last.setIsFinal(true);
+            last.setRemainMl(fluidIntake.getRemainingIntake().getMl());
+        }
+        exeRecordStatRepo.saveAll(stats);
+    }
+
+    private static boolean endsWithCompletion(List<MedicationExecutionAction> actions) {
+        return !actions.isEmpty()
+            && Objects.equals(actions.getLast().getActionType(), ACTION_TYPE_COMPLETE);
+    }
+
+    private record ExecutionChange(
+        MedicationOrderGroup orderGroup,
+        MedicationExecutionRecord record,
+        List<MedicationExecutionAction> oldActions,
+        List<MedicationExecutionAction> newActions,
+        Map<String, RouteDetails> routeDetails,
+        String accountId
+    ) {}
 
     private static final class NewOrderGroupRejected extends RuntimeException {
         private NewOrderGroupRejected(StatusCode code) {
@@ -1556,6 +1654,7 @@ public class MedicationService {
 
     private MedicationExecutionRecordRepository medExeRecordRepo;
     private final LockExecutor lockExecutor;
+    private final JdbcTemplate jdbcTemplate;
     private final OrderMetaService orderMetaService;
     private final AdministrationReader administrationReader;
     private AdministrationRouteRepository routeRepo;

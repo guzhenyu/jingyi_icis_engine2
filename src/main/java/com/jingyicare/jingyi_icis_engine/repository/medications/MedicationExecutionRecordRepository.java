@@ -4,9 +4,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
-import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -19,21 +17,23 @@ public interface MedicationExecutionRecordRepository extends JpaRepository<Medic
 
     Optional<MedicationExecutionRecord> findById(Long Id);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT r FROM MedicationExecutionRecord r WHERE r.id = :id")
-    Optional<MedicationExecutionRecord> findByIdForUpdate(@Param("id") Long id);
+    @Query("""
+        SELECT r FROM MedicationExecutionRecord r
+        WHERE r.patientId = :patientId AND r.hisOrderGroupId = :hisOrderGroupId
+          AND r.planTime >= :startUtc AND r.planTime < :endUtc
+        """)
+    List<MedicationExecutionRecord> findByPatientAndHisGroupIdAndTimeRange(
+        @Param("patientId") Long patientId, @Param("hisOrderGroupId") String hisOrderGroupId,
+        @Param("startUtc") LocalDateTime startUtc, @Param("endUtc") LocalDateTime endUtc);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT r FROM MedicationExecutionRecord r, MedicationExecutionAction a WHERE a.medicationExecutionRecordId = r.id AND a.id = :actionId")
-    Optional<MedicationExecutionRecord> findByActionIdForUpdate(@Param("actionId") Long actionId);
-
-    @Query("SELECT r FROM MedicationExecutionRecord r WHERE r.hisOrderGroupId = :hisOrdGroupId AND r.planTime >= :startUtcTime AND r.planTime < :endUtcTime")
-    List<MedicationExecutionRecord> findByHisGroupIdAndTimeRange(
-        @Param("hisOrdGroupId") String hisOrdGroupId, @Param("startUtcTime") LocalDateTime startUtcTime, @Param("endUtcTime") LocalDateTime endUtcTime);
-
-    @Query("SELECT r FROM MedicationExecutionRecord r WHERE r.medicationOrderGroupId = :medOrdGroupId AND r.planTime >= :startUtcTime AND r.planTime < :endUtcTime")
-    List<MedicationExecutionRecord> findByMedGroupIdAndTimeRange(
-        @Param("medOrdGroupId") Long medOrdGroupId, @Param("startUtcTime") LocalDateTime startUtcTime, @Param("endUtcTime") LocalDateTime endUtcTime);
+    @Query("""
+        SELECT r FROM MedicationExecutionRecord r
+        WHERE r.patientId = :patientId AND r.medicationOrderGroupId = :medOrderGroupId
+          AND r.planTime >= :startUtc AND r.planTime < :endUtc
+        """)
+    List<MedicationExecutionRecord> findByPatientAndGroupIdAndTimeRange(
+        @Param("patientId") Long patientId, @Param("medOrderGroupId") Long medOrderGroupId,
+        @Param("startUtc") LocalDateTime startUtc, @Param("endUtc") LocalDateTime endUtc);
 
     @Query(value = "SELECT er.* FROM medication_execution_records er " +
         "JOIN medication_order_groups og ON er.medication_order_group_id = og.id " +
@@ -44,8 +44,14 @@ public interface MedicationExecutionRecordRepository extends JpaRepository<Medic
     List<MedicationExecutionRecord> findDeletedRecordsByPatientIdAndTimeRange(
         @Param("patientId") Long patientId, @Param("startUtcTime") LocalDateTime startUtcTime, @Param("endUtcTime") LocalDateTime endUtcTime);
 
-    @Query(value = "SELECT * FROM medication_execution_records  WHERE his_order_group_id = :hisOrdGroupId AND is_deleted = false ORDER BY plan_time DESC LIMIT 1", nativeQuery = true)
-    Optional<MedicationExecutionRecord> findLatestValidRecord(@Param("hisOrdGroupId") String hisOrdGroupId);
+    @Query(value = """
+        SELECT * FROM medication_execution_records
+        WHERE patient_id = :patientId AND his_order_group_id = :hisOrderGroupId
+          AND is_deleted = false
+        ORDER BY plan_time DESC LIMIT 1
+        """, nativeQuery = true)
+    Optional<MedicationExecutionRecord> findLatestValidRecord(
+        @Param("patientId") Long patientId, @Param("hisOrderGroupId") String hisOrderGroupId);
 
     /*
      * 根据start_time和end_time查询执行记录

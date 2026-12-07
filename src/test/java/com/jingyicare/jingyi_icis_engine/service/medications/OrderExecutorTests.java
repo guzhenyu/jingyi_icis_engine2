@@ -246,6 +246,50 @@ public class OrderExecutorTests extends TestsBase {
     }
 
     @Test
+    void testScheduleAndCancelWithSameHisGroupIdForDifferentPatients() {
+        String hisGroupId = "shared_his_group_patient_scope";
+        LocalDateTime orderTime = TimeUtils.getUtcFromLocalDateTime(
+            TimeUtils.getLocalTime(2024, 10, 3, 8, 0), ZONE_ID);
+        LocalDateTime retrieveTime = orderTime.plusMinutes(10);
+        MedicationDosageGroupPB dosageGroup = MedicationDosageGroupPB.newBuilder()
+            .setDisplayName("测试药品").build();
+        MedicationOrderGroup firstGroup = ordGroupRepo.save(medTestUtils.newMedicationOrderGroup(
+            "scope-his-patient-1", 2201L, hisGroupId, List.of("scope-his-order-1"),
+            "scope-his-mrn-1", "doctor1", "doctor1", deptId, "西药", "已开立", orderTime,
+            null, null, VALIDITY_NORMAL, dosageGroup, DURATION_ONE_TIME, FREQ_CODE_ONCE,
+            orderTime, null, "intravenous_drip", "点滴", orderTime));
+        MedicationOrderGroup secondGroup = ordGroupRepo.save(medTestUtils.newMedicationOrderGroup(
+            "scope-his-patient-2", 2202L, hisGroupId, List.of("scope-his-order-2"),
+            "scope-his-mrn-2", "doctor1", "doctor1", deptId, "西药", "已开立", orderTime,
+            null, null, VALIDITY_NORMAL, dosageGroup, DURATION_ONE_TIME, FREQ_CODE_ONCE,
+            orderTime, null, "intravenous_drip", "点滴", orderTime));
+
+        List<MedicationExecutionRecord> firstRecords = orderExecutor.retrieveExeRecords(
+            true, shiftSettings, medOgSettings, accountId, firstGroup, retrieveTime, null);
+        List<MedicationExecutionRecord> secondRecords = orderExecutor.retrieveExeRecords(
+            true, shiftSettings, medOgSettings, accountId, secondGroup, retrieveTime, null);
+
+        assertThat(firstRecords).extracting(MedicationExecutionRecord::getMedicationOrderGroupId)
+            .containsExactly(firstGroup.getId());
+        assertThat(secondRecords).extracting(MedicationExecutionRecord::getMedicationOrderGroupId)
+            .containsExactly(secondGroup.getId());
+
+        secondGroup.setOrderValidity(VALIDITY_CANCELED);
+        secondGroup.setCancelTime(retrieveTime);
+        ordGroupRepo.save(secondGroup);
+        assertThat(orderExecutor.retrieveExeRecords(
+            true, shiftSettings, medOgSettings, accountId, secondGroup, retrieveTime, null))
+            .isEmpty();
+
+        MedicationExecutionRecord firstRecord =
+            exeRecordRepo.findById(firstRecords.get(0).getId()).orElseThrow();
+        MedicationExecutionRecord secondRecord =
+            exeRecordRepo.findById(secondRecords.get(0).getId()).orElseThrow();
+        assertThat(firstRecord.getIsDeleted()).isFalse();
+        assertThat(secondRecord.getIsDeleted()).isTrue();
+    }
+
+    @Test
     public void testRetrieveExistingExeOrders_CancelTouched() {
         lock.lock();  // 锁定部门配置
 

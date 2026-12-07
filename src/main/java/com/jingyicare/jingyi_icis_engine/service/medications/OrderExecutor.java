@@ -120,11 +120,12 @@ public class OrderExecutor {
         final LocalDateTime queryStartUtc = TimeUtils.getUtcFromLocalDateTime(
             retrieveShiftTime, ZONE_ID);
         final LocalDateTime queryEndUtc = queryStartUtc.plusDays(1);
+        final Long patientId = medOrdGroup.getPatientId();
         List<MedicationExecutionRecord> records = fromManual || superseded
-            ? medExeRecordRepo.findByMedGroupIdAndTimeRange(
-                medOrdGroup.getId(), queryStartUtc, queryEndUtc)
-            : medExeRecordRepo.findByHisGroupIdAndTimeRange(
-                medOrdGroup.getGroupId(), queryStartUtc, queryEndUtc);
+            ? medExeRecordRepo.findByPatientAndGroupIdAndTimeRange(
+                patientId, medOrdGroup.getId(), queryStartUtc, queryEndUtc)
+            : medExeRecordRepo.findByPatientAndHisGroupIdAndTimeRange(
+                patientId, medOrdGroup.getGroupId(), queryStartUtc, queryEndUtc);
         if (superseded) {
             return records.stream().filter(record -> !record.getIsDeleted()).toList();
         }
@@ -173,7 +174,6 @@ public class OrderExecutor {
         final Long medGroupId = medOrdGroup.getId();
         final String hisGroupId = medOrdGroup.getGroupId();
         final AdministrationRoute route = medMonitoringService.getRoute(medOrdGroup, null);
-        final Long patientId = medOrdGroup.getPatientId();
 
         // 过滤已存在的执行时间
         Set<LocalDateTime> existingExeTimes = medExeRecordRepo.findByPatientIdAndMedicationOrderGroupId(patientId, medGroupId).stream()
@@ -196,7 +196,7 @@ public class OrderExecutor {
 
         final Integer firstDayExeCount = medOrdGroup.getFirstDayExeCount();
         boolean retrieveDayQualified = isRetrieveDayQualified(
-            hisGroupId, freqSpec, retrieveShiftTime, shiftSettings
+            patientId, hisGroupId, freqSpec, retrieveShiftTime, shiftSettings
         );
         if (retrieveShiftTime.isEqual(orderShiftTime)) {
             if (!fromManual) {
@@ -230,16 +230,6 @@ public class OrderExecutor {
 
     public MedicationExecutionRecord getExeRecord(Long exeRecordId) {
         Optional<MedicationExecutionRecord> optRecord = medExeRecordRepo.findById(exeRecordId);
-        return optRecord.orElse(null);
-    }
-
-    public MedicationExecutionRecord getExeRecordForUpdate(Long exeRecordId) {
-        Optional<MedicationExecutionRecord> optRecord = medExeRecordRepo.findByIdForUpdate(exeRecordId);
-        return optRecord.orElse(null);
-    }
-
-    public MedicationExecutionRecord getExeRecordForUpdateByActionId(Long exeActionId) {
-        Optional<MedicationExecutionRecord> optRecord = medExeRecordRepo.findByActionIdForUpdate(exeActionId);
         return optRecord.orElse(null);
     }
 
@@ -455,7 +445,7 @@ public class OrderExecutor {
     }
 
     private boolean isRetrieveDayQualified(
-        String hisGroupId, MedicationFrequencySpec freqSpec,
+        Long patientId, String hisGroupId, MedicationFrequencySpec freqSpec,
         LocalDateTime retrieveShiftTime, ShiftSettingsPB shiftSettings
     ) {
         if (freqSpec == null) return true;
@@ -469,7 +459,8 @@ public class OrderExecutor {
             }
             return false;
         } else if (freqSpec.getSpecTypeCase() == MedicationFrequencySpec.SpecTypeCase.BY_INTERVAL) {
-            Optional<MedicationExecutionRecord> latestRecord = medExeRecordRepo.findLatestValidRecord(hisGroupId);
+            Optional<MedicationExecutionRecord> latestRecord =
+                medExeRecordRepo.findLatestValidRecord(patientId, hisGroupId);
 // TESTED
             if (!latestRecord.isPresent()) return true;
 
