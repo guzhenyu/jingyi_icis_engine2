@@ -34,9 +34,9 @@ import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.WebApiService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
-import com.jingyicare.jingyi_icis_engine.service.medications.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
@@ -50,7 +50,7 @@ public class PatientMonitoringServiceTests extends TestsBase {
         @Autowired DeptMonMetaService deptMonMetaService,
         @Autowired MonMetaService monMetaService,
         @Autowired PatientMonitoringService patientMonitoringService,
-        @Autowired MedicationService medService,
+        @Autowired WebApiService webApi,
         @Autowired PatientRecordRepository patientRepo,
         @Autowired AdministrationRouteRepository routeRepo,
         @Autowired MedicationFrequencyRepository freqRepo,
@@ -67,12 +67,10 @@ public class PatientMonitoringServiceTests extends TestsBase {
 
         this.CUSTOM_MONITORING_GROUP_NAME = "test_group";
 
-        this.FREQ_CODE_ONCE = protoService.getConfig().getMedication().getFreqSpec().getOnceCode();
         this.ROUTE_INFUSION = "test_route_6";
         this.ROUTE_NOSE = "test_route_7";
         this.ROUTE_MOUTH = "test_route_8";
         MedicationConfigPB medMeta = protoService.getConfig().getMedication();
-        this.ROUTE_GROUP_PUMP = medMeta.getEnums().getAdministrationRouteGroupInfusionPump().getId();
         this.INTAKE_TYPE_INTRAVENOUS = medMeta.getIntakeTypes().getIntakeType(1).getId();
         this.INTAKE_TYPE_GASTRIC = medMeta.getIntakeTypes().getIntakeType(3).getId();
 
@@ -80,7 +78,7 @@ public class PatientMonitoringServiceTests extends TestsBase {
         this.deptMonMetaService = deptMonMetaService;
         this.monMetaService = monMetaService;
         this.patientMonitoringService = patientMonitoringService;
-        this.medService = medService;
+        this.webApi = webApi;
 
         this.patientRepo = patientRepo;
         this.routeRepo = routeRepo;
@@ -285,13 +283,13 @@ public class PatientMonitoringServiceTests extends TestsBase {
 
         // His医嘱
         // group_id_329 (ROUTE_INFUSION: isContinuous = true)
-        //    order_id_331: "med_code_1", FREQ_CODE_ONCE, 100ml:mg, 1.0mg
+        //    order_id_331: "med_code_1", ONCE_CODE_DEFAULT, 100ml:mg, 1.0mg
         final LocalDateTime orderTime = TimeUtils.getLocalTime(2024, 10, 10, 1, 0);  // shanghai: 20241011 09:00
         MedicalOrder medOrd = medTestUtils.newMedicalOrder(
             "order_id_331", patient.getHisPatientId(), "group_id_329", "doctor_1",
             deptId, "西药", "已审核", orderTime /*order_time*/,
             "med_code_1", "med_name_1", "20ml:mg", 1.0, "mg",
-            0 /*长期医嘱*/, orderTime /*plan_time*/, FREQ_CODE_ONCE,
+            0 /*长期医嘱*/, orderTime /*plan_time*/, ONCE_CODE_DEFAULT,
             0 /* 首日分解次数 */, ROUTE_INFUSION/*route_code*/, ROUTE_INFUSION/*route_name*/,
             "reviewer_1", orderTime/*reviewer_time*/, orderTime/*created_at*/);
         medOrd = medOrdRepo.save(medOrd);
@@ -320,7 +318,7 @@ public class PatientMonitoringServiceTests extends TestsBase {
             .setExpandExeRecord(true)
             .build();
         String getOrderGroupsReqJson = ProtoUtils.protoToJson(getOrderGroupsReq);
-        GetOrderGroupsResp resp = medService.getOrderGroups(getOrderGroupsReqJson);
+        GetOrderGroupsResp resp = webApi.getOrderGroups(getOrderGroupsReqJson);
         assertThat(resp.getOrderGroupList()).hasSize(3);
         assertThat(resp.getOrderGroup(0).getExeRecordCount()).isEqualTo(1);
         final Long medExeRecId1 = resp.getOrderGroup(0).getExeRecord(0).getMedExeRec().getId();
@@ -340,20 +338,21 @@ public class PatientMonitoringServiceTests extends TestsBase {
             .setCreatedAtIso8601(TimeUtils.toIso8601String(actionUtc, ZONE_ID))
             .build();
         String saveOrderExeActionReqJson = ProtoUtils.protoToJson(saveOrderExeActionReq);
-        SaveOrderExeActionResp saveOrderExeActionResp = medService.saveOrderExeAction(saveOrderExeActionReqJson);
+        SaveOrderExeActionResp saveOrderExeActionResp =
+            webApi.saveOrderExeAction(saveOrderExeActionReqJson);
         assertThat(saveOrderExeActionResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
         saveOrderExeActionReq = saveOrderExeActionReq.toBuilder()
             .setMedExeRecId(medExeRecId2)
             .build();
         saveOrderExeActionReqJson = ProtoUtils.protoToJson(saveOrderExeActionReq);
-        saveOrderExeActionResp = medService.saveOrderExeAction(saveOrderExeActionReqJson);
+        saveOrderExeActionResp = webApi.saveOrderExeAction(saveOrderExeActionReqJson);
         assertThat(saveOrderExeActionResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
 
         saveOrderExeActionReq = saveOrderExeActionReq.toBuilder()
             .setMedExeRecId(medExeRecId3)
             .build();
         saveOrderExeActionReqJson = ProtoUtils.protoToJson(saveOrderExeActionReq);
-        saveOrderExeActionResp = medService.saveOrderExeAction(saveOrderExeActionReqJson);
+        saveOrderExeActionResp = webApi.saveOrderExeAction(saveOrderExeActionReqJson);
         assertThat(saveOrderExeActionResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
 
         // 结束执行过程(medExeRecId1, medExeRecId2在数据库中，medExeRecId3临时算)
@@ -366,13 +365,13 @@ public class PatientMonitoringServiceTests extends TestsBase {
             .setCreatedAtIso8601(TimeUtils.toIso8601String(actionUtc, ZONE_ID))
             .build();
         saveOrderExeActionReqJson = ProtoUtils.protoToJson(saveOrderExeActionReq);
-        saveOrderExeActionResp = medService.saveOrderExeAction(saveOrderExeActionReqJson);
+        saveOrderExeActionResp = webApi.saveOrderExeAction(saveOrderExeActionReqJson);
 
         saveOrderExeActionReq = saveOrderExeActionReq.toBuilder()
             .setMedExeRecId(medExeRecId2)
             .build();
         saveOrderExeActionReqJson = ProtoUtils.protoToJson(saveOrderExeActionReq);
-        saveOrderExeActionResp = medService.saveOrderExeAction(saveOrderExeActionReqJson);
+        saveOrderExeActionResp = webApi.saveOrderExeAction(saveOrderExeActionReqJson);
 
         // 查看结果
         GetPatientMonitoringGroupsReq getReq = GetPatientMonitoringGroupsReq.newBuilder()
@@ -646,7 +645,7 @@ public class PatientMonitoringServiceTests extends TestsBase {
     private void initRoutes() {
         AdministrationRoute route = MedicationTestUtils.newAdministrationRoute(
             deptId, ROUTE_INFUSION/*code*/, ROUTE_INFUSION/*name*/, true/*isContinuous*/,
-            ROUTE_GROUP_PUMP/*groupId*/, INTAKE_TYPE_INTRAVENOUS/*intakeTypeId*/, true/*isValid*/
+            ADMINISTRATION_ROUTE_GROUP_INFUSION_PUMP, INTAKE_TYPE_INTRAVENOUS, true
         );
         if (!routeRepo.findByDeptIdAndCode(deptId, ROUTE_INFUSION).isPresent()) {
             routeRepo.save(route);
@@ -675,11 +674,9 @@ public class PatientMonitoringServiceTests extends TestsBase {
     private final String ZONE_ID;
     private final String CUSTOM_MONITORING_GROUP_NAME;
 
-    private final String FREQ_CODE_ONCE;
     private final String ROUTE_INFUSION;
     private final String ROUTE_NOSE;
     private final String ROUTE_MOUTH;
-    private final Integer ROUTE_GROUP_PUMP;
     private final Integer INTAKE_TYPE_INTRAVENOUS;
     private final Integer INTAKE_TYPE_GASTRIC;
 
@@ -689,7 +686,7 @@ public class PatientMonitoringServiceTests extends TestsBase {
     private final MonMetaService monMetaService;
     private final PatientMonitoringService patientMonitoringService;
 
-    private final MedicationService medService;
+    private final WebApiService webApi;
 
     private final PatientRecordRepository patientRepo;
     private final AdministrationRouteRepository routeRepo;

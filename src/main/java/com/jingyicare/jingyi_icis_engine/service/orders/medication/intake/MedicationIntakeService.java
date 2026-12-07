@@ -1,4 +1,4 @@
-package com.jingyicare.jingyi_icis_engine.service.medications;
+package com.jingyicare.jingyi_icis_engine.service.orders.medication.intake;
 
 import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 
@@ -18,29 +18,39 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
-import lombok.*;
 import lombok.extern.slf4j.Slf4j;
 
+import com.jingyicare.jingyi_icis_engine.entity.medications.AdministrationRoute;
+import com.jingyicare.jingyi_icis_engine.entity.medications.IntakeType;
+import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationExecutionAction;
+import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationExecutionRecord;
+import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationExecutionRecordStat;
+import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationOrderGroup;
+import com.jingyicare.jingyi_icis_engine.entity.medications.RouteDetails;
+import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.FluidIntakePB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.*;
-import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
-
-import com.jingyicare.jingyi_icis_engine.entity.medications.*;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.*;
-import com.jingyicare.jingyi_icis_engine.entity.patients.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosageGroupPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosagePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
-import com.jingyicare.jingyi_icis_engine.service.patients.PatientService;
-import com.jingyicare.jingyi_icis_engine.utils.*;
+import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
+import com.jingyicare.jingyi_icis_engine.utils.Consts;
+import com.jingyicare.jingyi_icis_engine.utils.MonitoringRecordUtils;
+import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
+import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
+import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
+import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 
 @Component
 @Slf4j
-public class MedMonitoringService {
-    public MedMonitoringService(
+public class MedicationIntakeService {
+    public MedicationIntakeService(
         @Autowired ConfigProtoService protoService,
         @Autowired AdministrationReader administrationReader,
         @Autowired MonitoringRecordUtils monitoringRecordUtils,
@@ -48,49 +58,23 @@ public class MedMonitoringService {
         @Autowired MedicationExecutionRecordStatRepository exeRecordStatRepo,
         @Autowired MedicationOrderGroupRepository orderGroupRepo,
         @Autowired MedicationExecutionActionRepository actionRepo,
-        @Autowired AdministrationRouteRepository routeRepo,
-        @Autowired IntakeTypeRepository intakeTypeRepo,
-        @Autowired PatientMonitoringRecordRepository monitoringRecordRepo,
-        @Autowired DeptMonMetaReader deptMonMetaReader
+        @Autowired DeptMonMetaReader deptMonMetaReader,
+        @Autowired SettingsStore settingsStore
     ) {
-        this.protoService = protoService;
-
         this.ZONE_ID = protoService.getConfig().getZoneId();
-        this.medicationNamesExcludedFromBalanceIn = protoService.getConfig().getMedication()
-            .getMedicationNamesExcludedFromBalanceInList().stream()
-            .filter(name -> !StrUtils.isBlank(name))
-            .map(String::trim)
-            .collect(Collectors.toSet());
-
         this.administrationReader = administrationReader;
         this.monitoringRecordUtils = monitoringRecordUtils;
         this.exeRecordRepo = exeRecordRepo;
         this.exeRecordStatRepo = exeRecordStatRepo;
         this.orderGroupRepo = orderGroupRepo;
         this.actionRepo = actionRepo;
-        this.routeRepo = routeRepo;
-        this.intakeTypeRepo = intakeTypeRepo;
-        this.monitoringRecordRepo = monitoringRecordRepo;
         this.deptMonMetaReader = deptMonMetaReader;
+        this.settingsStore = settingsStore;
     }
 
     /**
-     * 获取患者的用药观察项记录
-     *  (patientId + startUtc + endUtc))
-     *   |--> inProgressRecords ------------------------------------------------------> recordIdsForActions
-     *   |    (List<MedicationExecutionRecord>) |               |              |
-     *   |--> completedRecords  ----------------|---------------|--------------|
-     *        (List<MedicationExecutionRecord>) |               |              |
-     *                                          |               |              |
-     *                                          |--> recordMap  |              |
-     *                                                          --> recordIds  |
-     *                                                                         --> orderGroupIds
-     * 
-     *  recordMap ----(*)--> MedicationExecutionRecord record --(已完成的通过recordStatMap)--> 用药剂量 paramVolMap
-     *                                                        |
-     *                                                        |--(未完成的通过actionMap和groupDosageMap)--> 用药剂量 paramVolMap
-     *
-     *  paramVolMap -(*)-> PatientMonitoringRecord(paramCode通过route得到) --> 保存到数据库
+     * 将指定患者的用药入量写入观察项记录。已完成的执行优先使用持久化统计，
+     * 进行中的执行按有效动作计算，再按观察项和小时汇总。
      */
     @Transactional
     public List<PatientMonitoringRecord> getPatientMedMonitoringRecords(
@@ -99,7 +83,6 @@ public class MedMonitoringService {
     ) {
         // 获取相关groups, records, 以及必要的actions(不需要获得已完成的actions)
         Map<Long, MedicationExecutionRecord> recordMap = new HashMap<>();
-        List<Long> recordIds = new ArrayList<>();
         List<Long> recordIdsForActions = new ArrayList<>();
 
         Set<Long> orderGroupIds = new HashSet<>();
@@ -113,7 +96,6 @@ public class MedMonitoringService {
             .findInProgressRecordsByPatientId(patientId, endUtc);
         for (MedicationExecutionRecord record : inProgressRecords) {
             recordMap.put(record.getId(), record);
-            recordIds.add(record.getId());
             recordIdsForActions.add(record.getId());
             orderGroupIds.add(record.getMedicationOrderGroupId());
         }
@@ -122,15 +104,17 @@ public class MedMonitoringService {
             .findCompletedRecordsByPatientId(patientId, startUtc, endUtc);
         for (MedicationExecutionRecord record : completedRecords) {
             recordMap.put(record.getId(), record);
-            recordIds.add(record.getId());
             orderGroupIds.add(record.getMedicationOrderGroupId());
         }
+
+        if (recordMap.isEmpty()) return new ArrayList<>();
 
         // 获取groups
         for (MedicationOrderGroup group : orderGroupRepo
             .findAllById(orderGroupIds.stream().collect(Collectors.toList()))
         ) {
-            groupDosageMap.put(group.getId(), ProtoUtils.decodeDosageGroup(group.getMedicationDosageGroup()));
+            groupDosageMap.put(group.getId(),
+                ProtoUtils.decodeDosageGroup(group.getMedicationDosageGroup()));
             groupRouteCode.put(group.getId(), group.getAdministrationRouteCode());
         }
 
@@ -138,7 +122,8 @@ public class MedMonitoringService {
         for (MedicationExecutionAction action : actionRepo
             .findByMedicationExecutionRecordIdInAndIsDeletedFalse(recordIdsForActions)
         ) {
-            List<MedicationExecutionAction> actions = actionMap.get(action.getMedicationExecutionRecordId());
+            List<MedicationExecutionAction> actions =
+                actionMap.get(action.getMedicationExecutionRecordId());
             if (actions == null) {
                 actions = new ArrayList<>();
                 actionMap.put(action.getMedicationExecutionRecordId(), actions);
@@ -153,10 +138,8 @@ public class MedMonitoringService {
             .collect(Collectors.groupingBy(MedicationExecutionRecordStat::getExeRecordId));
 
         // 获取用药途径信息&用药参数元数据
-        Map<String/*routeCode*/, RouteDetails> routeDetailsMap = new HashMap<>();
-        for (RouteDetails routeDetails : routeRepo.findRouteDetailsByDeptId(deptId)) {
-            routeDetailsMap.put(routeDetails.getCode(), routeDetails);
-        }
+        Map<String, RouteDetails> routeDetailsMap =
+            administrationReader.indexRouteDetailsByCode(deptId);
         Set<String> paramCodes = routeDetailsMap.values().stream()
             .map(RouteDetails::getMonitoringParamCode)
             .filter(paramCode -> paramCode != null)
@@ -164,7 +147,13 @@ public class MedMonitoringService {
         Map<String, MonitoringParamPB> paramsByCode =
             deptMonMetaReader.getMonitoringParams(deptId, paramCodes);
 
-        // 获取Map<ExeRecordId, ParamCode>
+        Set<String> excludedMedicationNames = settingsStore.getMedOrderGroupSettingsPB(deptId)
+            .getMedicationNamesExcludedFromBalanceInList().stream()
+            .filter(name -> !StrUtils.isBlank(name))
+            .map(String::trim)
+            .collect(Collectors.toSet());
+
+        // 按观察项和时间累计用药入量。
         Map<String/*paramCode*/, Map<LocalDateTime, Double>> paramVolMap = new HashMap<>();
         for (Map.Entry<Long, MedicationExecutionRecord> entry : recordMap.entrySet()) {
             final Long recordId = entry.getKey();
@@ -172,11 +161,12 @@ public class MedMonitoringService {
             final MedicationDosageGroupPB dosagePb = getDosageGroupPBOrDefault(
                 record, groupDosageMap.get(record.getMedicationOrderGroupId())
             );
-            if (isExcludedFromBalanceIn(dosagePb)) continue;
+            if (isExcludedFromBalanceIn(dosagePb, excludedMedicationNames)) continue;
 
             // 获取用药途径信息
-            final String routeCode = StrUtils.isBlank(record.getAdministrationRouteCode()) ?
-                groupRouteCode.get(record.getMedicationOrderGroupId()) : record.getAdministrationRouteCode();
+            final String routeCode = StrUtils.isBlank(record.getAdministrationRouteCode())
+                ? groupRouteCode.get(record.getMedicationOrderGroupId())
+                : record.getAdministrationRouteCode();
             final RouteDetails routeDetails = routeDetailsMap.getOrDefault(routeCode, null);
             if (routeDetails == null) {
                 log.error("RouteDetails not found for routeCode: {}", routeCode);
@@ -184,7 +174,8 @@ public class MedMonitoringService {
             }
             final Boolean isContinuous = routeDetails.getIsContinuous();
             final String paramCode = routeDetails.getMonitoringParamCode();
-            Map<LocalDateTime, Double> timeVolMap = paramVolMap.computeIfAbsent(paramCode, k -> new HashMap<>());
+            Map<LocalDateTime, Double> timeVolMap =
+                paramVolMap.computeIfAbsent(paramCode, key -> new HashMap<>());
 
             // 获取用药剂量信息
             if (recordStatMap.containsKey(recordId)) {
@@ -192,7 +183,8 @@ public class MedMonitoringService {
                 for (MedicationExecutionRecordStat recordStat : recordStats) {
                     LocalDateTime statsTime = recordStat.getStatsTime();
                     if (timeVolMap.containsKey(statsTime)) {
-                        timeVolMap.put(statsTime, timeVolMap.get(statsTime) + recordStat.getConsumedMl());
+                        timeVolMap.put(statsTime,
+                            timeVolMap.get(statsTime) + recordStat.getConsumedMl());
                     } else {
                         timeVolMap.put(statsTime, recordStat.getConsumedMl());
                     }
@@ -200,12 +192,14 @@ public class MedMonitoringService {
             } else {
                 List<MedicationExecutionAction> actions = actionMap.get(recordId);
                 if (actions == null) continue;
-                actions = actions.stream().sorted(Comparator.comparing(MedicationExecutionAction::getId)).toList();
+                actions = actions.stream()
+                    .sorted(Comparator.comparing(MedicationExecutionAction::getId)).toList();
 
                 for (Map.Entry<LocalDateTime, Double> statsEntry :
                     calcFluidIntakeImpl(isContinuous, dosagePb, actions, null).intakeMap.entrySet()
                 ) {
-                    Double consumedMl = timeVolMap.getOrDefault(statsEntry.getKey(), 0.0) + statsEntry.getValue();
+                    Double consumedMl =
+                        timeVolMap.getOrDefault(statsEntry.getKey(), 0.0) + statsEntry.getValue();
                     timeVolMap.put(statsEntry.getKey(), consumedMl);
                 }
             }
@@ -259,7 +253,8 @@ public class MedMonitoringService {
     ) {
         AdministrationRoute route = administrationReader.findRouteOrDefault(deptId, routeCode);
         if (route == null) return;
-        IntakeType intakeType = intakeTypeRepo.findById(route.getIntakeTypeId()).orElse(null);
+        IntakeType intakeType = administrationReader
+            .findConfiguredIntakeType(route.getIntakeTypeId()).orElse(null);
         if (intakeType == null) return;
         String paramCode = intakeType.getMonitoringParamCode();
 
@@ -279,7 +274,9 @@ public class MedMonitoringService {
         return route.getIsContinuous();
     }
 
-    public Boolean isRouteContinuous(Map<String, RouteDetails> routeDetailsMap, String deptId, String routeCode) {
+    public Boolean isRouteContinuous(
+        Map<String, RouteDetails> routeDetailsMap, String deptId, String routeCode
+    ) {
         RouteDetails routeDetails = routeDetailsMap.get(routeCode);
         if (routeDetails != null) {
             return routeDetails.getIsContinuous();
@@ -292,25 +289,30 @@ public class MedMonitoringService {
         return isRouteContinuous(orderGroup.getDeptId(), routeCode);
     }
 
-    public Boolean isRouteContinuous(MedicationOrderGroup orderGroup, MedicationExecutionRecord exeRec) {
+    public Boolean isRouteContinuous(
+        MedicationOrderGroup orderGroup, MedicationExecutionRecord exeRec
+    ) {
         if (exeRec != null && exeRec.getIsContinuous() != null) {
             return exeRec.getIsContinuous();
         }
 
-        String routeCode = (exeRec != null && !StrUtils.isBlank(exeRec.getAdministrationRouteCode())) ?
-            exeRec.getAdministrationRouteCode() :
-            (orderGroup != null ? orderGroup.getAdministrationRouteCode() : "");
+        String routeCode = exeRec != null && !StrUtils.isBlank(exeRec.getAdministrationRouteCode())
+            ? exeRec.getAdministrationRouteCode()
+            : (orderGroup != null ? orderGroup.getAdministrationRouteCode() : "");
         return isRouteContinuous(orderGroup.getDeptId(), routeCode);
     }
 
-    public Boolean isRouteContinuous(Map<String, RouteDetails> routeDetailsMap, MedicationOrderGroup orderGroup, MedicationExecutionRecord exeRec) {
+    public Boolean isRouteContinuous(
+        Map<String, RouteDetails> routeDetailsMap, MedicationOrderGroup orderGroup,
+        MedicationExecutionRecord exeRec
+    ) {
         if (exeRec != null && exeRec.getIsContinuous() != null) {
             return exeRec.getIsContinuous();
         }
 
-        String routeCode = (exeRec != null && !StrUtils.isBlank(exeRec.getAdministrationRouteCode())) ?
-            exeRec.getAdministrationRouteCode() :
-            (orderGroup != null ? orderGroup.getAdministrationRouteCode() : "");
+        String routeCode = exeRec != null && !StrUtils.isBlank(exeRec.getAdministrationRouteCode())
+            ? exeRec.getAdministrationRouteCode()
+            : (orderGroup != null ? orderGroup.getAdministrationRouteCode() : "");
         RouteDetails routeDetails = routeDetailsMap.get(routeCode);
         if (routeDetails != null) {
             return routeDetails.getIsContinuous();
@@ -318,17 +320,22 @@ public class MedMonitoringService {
         return false;
     }
 
-    public AdministrationRoute getRoute(MedicationOrderGroup orderGroup, MedicationExecutionRecord exeRec) {
-        String routeCode = (exeRec != null && !StrUtils.isBlank(exeRec.getAdministrationRouteCode())) ?
-            exeRec.getAdministrationRouteCode() :
-            (orderGroup != null ? orderGroup.getAdministrationRouteCode() : "");
+    public AdministrationRoute getRoute(
+        MedicationOrderGroup orderGroup, MedicationExecutionRecord exeRec
+    ) {
+        String routeCode = exeRec != null && !StrUtils.isBlank(exeRec.getAdministrationRouteCode())
+            ? exeRec.getAdministrationRouteCode()
+            : (orderGroup != null ? orderGroup.getAdministrationRouteCode() : "");
         return administrationReader.findRouteOrDefault(orderGroup.getDeptId(), routeCode);
     }
 
-    public RouteDetails getRouteDetails(Map<String, RouteDetails> routeDetailsMap, MedicationOrderGroup orderGroup, MedicationExecutionRecord exeRec) {
-        String routeCode = (exeRec != null && !StrUtils.isBlank(exeRec.getAdministrationRouteCode())) ?
-            exeRec.getAdministrationRouteCode() :
-            (orderGroup != null ? orderGroup.getAdministrationRouteCode() : "");
+    public RouteDetails getRouteDetails(
+        Map<String, RouteDetails> routeDetailsMap, MedicationOrderGroup orderGroup,
+        MedicationExecutionRecord exeRec
+    ) {
+        String routeCode = exeRec != null && !StrUtils.isBlank(exeRec.getAdministrationRouteCode())
+            ? exeRec.getAdministrationRouteCode()
+            : (orderGroup != null ? orderGroup.getAdministrationRouteCode() : "");
 
         return routeDetailsMap.get(routeCode);
     }
@@ -358,12 +365,14 @@ public class MedMonitoringService {
         return defaultDosageGroup;
     }
 
-    private Boolean isExcludedFromBalanceIn(MedicationDosageGroupPB dosageGroupPb) {
+    private boolean isExcludedFromBalanceIn(
+        MedicationDosageGroupPB dosageGroupPb, Set<String> excludedMedicationNames
+    ) {
         if (dosageGroupPb == null || dosageGroupPb.getMdCount() != 1) return false;
 
         String medicationName = dosageGroupPb.getMd(0).getName();
         return !StrUtils.isBlank(medicationName)
-            && medicationNamesExcludedFromBalanceIn.contains(medicationName.trim());
+            && excludedMedicationNames.contains(medicationName.trim());
     }
 
     public FluidIntakePB calcFluidIntake(
@@ -372,7 +381,8 @@ public class MedMonitoringService {
         List<MedicationExecutionAction> actions,
         LocalDateTime calcTimeUtc
     ) {
-        return calcFluidIntakeImpl(isRouteContinuous, dosageGroupPb, actions, calcTimeUtc).composeFluidIntake();
+        return calcFluidIntakeImpl(isRouteContinuous, dosageGroupPb, actions, calcTimeUtc)
+            .composeFluidIntake();
     }
 
     public FluidIntakeData calcFluidIntakeImpl(
@@ -381,9 +391,9 @@ public class MedMonitoringService {
         List<MedicationExecutionAction> actions,
         LocalDateTime calcTimeUtc
     ) {
-        FluidIntakeData inData = new FluidIntakeData(
-            dosageGroupPb.getMdList().stream().mapToDouble(MedicationDosagePB::getIntakeVolMl).sum(),
-            calcTimeUtc, ZONE_ID);
+        double totalMl = dosageGroupPb.getMdList().stream()
+            .mapToDouble(MedicationDosagePB::getIntakeVolMl).sum();
+        FluidIntakeData inData = new FluidIntakeData(totalMl, calcTimeUtc, ZONE_ID);
         if (actions == null) return inData;
 
         if (isRouteContinuous) {
@@ -400,7 +410,7 @@ public class MedMonitoringService {
                     continue;
                 }
                 if (Objects.equals(action.getActionType(), ACTION_TYPE_FAST_PUSH)) {
-                   if (inData.addIntakeStats(actionUtc, action.getIntakeVolMl(), 0L)) break;
+                    if (inData.addIntakeStats(actionUtc, action.getIntakeVolMl(), 0L)) break;
                 } else {  // ACTION_TYPE_START, ACTION_TYPE_ADJUST_SPEED, ACTION_TYPE_RESUME
                     inData.mlPerHour = actions.get(i).getAdministrationRate();
                 }
@@ -411,9 +421,9 @@ public class MedMonitoringService {
                 }
 
                 LocalDateTime actionEndUtc = (i + 1 < actions.size()) ?
-                    actions.get(i+1).getCreatedAt() : inData.calcTimeUtc;
+                    actions.get(i + 1).getCreatedAt() : inData.calcTimeUtc;
                 while (actionUtc.isBefore(actionEndUtc) && !inData.isLeftZero()) {
-                    LocalDateTime nextHour = actionUtc.plusHours(1).truncatedTo(ChronoUnit.HOURS); // 下一个整点
+                    LocalDateTime nextHour = actionUtc.plusHours(1).truncatedTo(ChronoUnit.HOURS);
 
                     // 计算当前时间段的有效分钟数
                     long minutesInThisHour = ChronoUnit.MINUTES.between(
@@ -428,7 +438,9 @@ public class MedMonitoringService {
             }
         } else {
             for (MedicationExecutionAction action : actions) {
-                if (inData.addIntakeStats(action.getCreatedAt(), action.getIntakeVolMl(), 0L)) break;
+                boolean finished =
+                    inData.addIntakeStats(action.getCreatedAt(), action.getIntakeVolMl(), 0L);
+                if (finished) break;
             }
         }
 
@@ -436,17 +448,6 @@ public class MedMonitoringService {
     }
 
     public static class FluidIntakeData {
-        String ZONE_ID;
-        Double totalMl;
-        LocalDateTime calcTimeUtc;
-        public Map<LocalDateTime, Double> intakeMap;
-
-        // leftMl影响的相关变量
-        Double leftMl;
-        LocalDateTime finishTime;
-        Double mlPerHour;  // 只对持续用药有效，表示最后一个有效动作后对应的速度
-        public LocalDateTime estimatedFinishTime;
-
         public FluidIntakeData(Double totalMl, LocalDateTime calcTimeUtc, String ZONE_ID) {
             this.ZONE_ID = ZONE_ID;
             this.totalMl = totalMl;
@@ -461,6 +462,10 @@ public class MedMonitoringService {
 
         public Boolean isLeftZero() {
             return leftMl <= Consts.EPS;
+        }
+
+        public Double getRemainingMl() {
+            return leftMl;
         }
 
         public Double getUsedMl() {
@@ -482,7 +487,9 @@ public class MedMonitoringService {
                 consumedMl = Math.min((intakeMinutes / 60.0) * mlPerHour, leftMl);
             } else if (intakeMl > 0) {
                 Double roughLeftMl = leftMl - intakeMl;
-                if (roughLeftMl < -Consts.EPS) log.error("Invalid intake: {}, leftMl: {}", intakeMl, leftMl);
+                if (roughLeftMl < -Consts.EPS) {
+                    log.error("Invalid intake: {}, leftMl: {}", intakeMl, leftMl);
+                }
                 if (roughLeftMl < Consts.EPS) consumedMl = leftMl;
                 else consumedMl = intakeMl;
             }
@@ -542,21 +549,27 @@ public class MedMonitoringService {
                 )
                 .build();
         }
+
+        String ZONE_ID;
+        Double totalMl;
+        LocalDateTime calcTimeUtc;
+        public Map<LocalDateTime, Double> intakeMap;
+
+        // leftMl影响的相关变量
+        Double leftMl;
+        LocalDateTime finishTime;
+        Double mlPerHour;  // 只对持续用药有效，表示最后一个有效动作后对应的速度
+        public LocalDateTime estimatedFinishTime;
     }
 
     private final String ZONE_ID;
 
-    private final Set<String> medicationNamesExcludedFromBalanceIn;
-
-    private final ConfigProtoService protoService;
     private final AdministrationReader administrationReader;
     private final MonitoringRecordUtils monitoringRecordUtils;
     private final MedicationExecutionRecordRepository exeRecordRepo;
     private final MedicationExecutionRecordStatRepository exeRecordStatRepo;
     private final MedicationOrderGroupRepository orderGroupRepo;
     private final MedicationExecutionActionRepository actionRepo;
-    private final AdministrationRouteRepository routeRepo;
-    private final IntakeTypeRepository intakeTypeRepo;
-    private final PatientMonitoringRecordRepository monitoringRecordRepo;
     private final DeptMonMetaReader deptMonMetaReader;
+    private final SettingsStore settingsStore;
 }

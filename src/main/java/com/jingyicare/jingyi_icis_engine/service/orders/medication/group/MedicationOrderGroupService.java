@@ -1,9 +1,8 @@
-package com.jingyicare.jingyi_icis_engine.service.medications;
+package com.jingyicare.jingyi_icis_engine.service.orders.medication.group;
 
 import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 
 import java.time.LocalDateTime;
-import java.util.function.Consumer;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
@@ -15,40 +14,43 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import lombok.*;
 import lombok.extern.slf4j.Slf4j;
 
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
-
-import com.jingyicare.jingyi_icis_engine.entity.medications.*;
+import com.jingyicare.jingyi_icis_engine.entity.medications.MedicalOrder;
+import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationOrderGroup;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
-import com.jingyicare.jingyi_icis_engine.repository.medications.*;
-import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicalOrderIdsPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosageGroupPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosagePB;
+import com.jingyicare.jingyi_icis_engine.repository.medications.MedicalOrderRepository;
+import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationOrderGroupRepository;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderRules;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationCommand;
-import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.MedicationFrequencyCommand;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.*;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.medications.MedicationCommand;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.medications.MedicationDoseCalculator;
-import com.jingyicare.jingyi_icis_engine.utils.*;
+import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
+import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
+import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 @Service
 @Slf4j
-public class OrderGroupGenerator {
-    public OrderGroupGenerator(
-        @Autowired ConfigProtoService protoService,
-        @Autowired MedicationConfig config,
-        @Autowired MedicationCommand medications,
-        @Autowired MedicationFrequencyCommand frequencies,
-        @Autowired AdministrationCommand administration,
-        @Autowired MedicalOrderRepository medOrdRepo,
-        @Autowired MedicationOrderGroupRepository medOrdGroupRepo
+public class MedicationOrderGroupService {
+    public MedicationOrderGroupService(
+        MedicationOrderRules rules,
+        MedicationCommand medications,
+        MedicationFrequencyCommand frequencies,
+        AdministrationCommand administration,
+        MedicalOrderRepository medOrdRepo,
+        MedicationOrderGroupRepository medOrdGroupRepo
     ) {
-        this.FREQ_CODE_ONCE = protoService.getConfig().getMedication().getFreqSpec().getOnceCode();
-        this.config = config;
+        this.rules = rules;
         this.medications = medications;
         this.frequencies = frequencies;
         this.administration = administration;
@@ -56,8 +58,9 @@ public class OrderGroupGenerator {
         this.medOrdGroupRepo = medOrdGroupRepo;
     }
 
+    // 由调用方持患者用药锁，创建时加入调用方事务。
     @Transactional
-    public MedicationOrderGroup generateNonHisOrderGroup(
+    public MedicationOrderGroup createManualOrder(
         PatientRecord patient, MedOrderGroupSettingsPB medOgSettings,
         String accountId/*ordering doctor*/, String accountName,
         LocalDateTime planTime, LocalDateTime orderTime,
@@ -82,9 +85,10 @@ public class OrderGroupGenerator {
 
         // 药物成分
         dosageGroup = dosageGroup.toBuilder()
-            .setDisplayName(config.getDosageGroupDisplayName(medOgSettings, dosageGroup))
+            .setDisplayName(rules.getDosageGroupDisplayName(medOgSettings, dosageGroup))
             .build();
-        group.setMedicationDosageGroup(Base64.getEncoder().encodeToString(dosageGroup.toByteArray()));
+        group.setMedicationDosageGroup(
+            Base64.getEncoder().encodeToString(dosageGroup.toByteArray()));
         if (!StrUtils.isBlank(routeCode) && !StrUtils.isBlank(routeName)) {
             administration.ensureRouteExists(patient.getDeptId(), routeCode, routeName);
         }
@@ -103,21 +107,19 @@ public class OrderGroupGenerator {
         return medOrdGroupRepo.save(group);
     }
 
-    public List<MedicationOrderGroup> getNonHisOrderGroup(Long patientId) {
+    public List<MedicationOrderGroup> listManualOrders(Long patientId) {
         return medOrdGroupRepo.findByPatientIdAndFromManualTrueOrderByIdDesc(patientId);
     }
 
-    // 生成医嘱，并根据需要分解医嘱
-    // generate => (getMedicalOrdersByGroupId, 查数据库并分组) => Map<String/*group_id*/, List<MedicalOrder>> ordersMap
-    //    *<orderGroupId, List<MedicalOrder>> entry
-    //         => (mergeOrders, 将his医嘱合并到 重症医嘱) => MedicationOrderGroup group
-    //         => (updateOrderGroups, 如果根据his生成的医嘱和数据库中的不一致，则更新数据库中的医嘱) => MedicationOrderGroup group
+    // 由调用方持患者用药锁同步 HIS。内容变更时保留旧组并创建新版本。
     @Transactional
-    public List<MedicationOrderGroup> generate(PatientRecord patient, MedOrderGroupSettingsPB medOgSettings) {
+    public List<MedicationOrderGroup> syncFromHis(
+        PatientRecord patient, MedOrderGroupSettingsPB medOgSettings
+    ) {
         List<MedicationOrderGroup> resultGroups = new ArrayList<>();
-        for (Map.Entry<String, List<MedicalOrder>> entry : 
-            getMedicalOrdersByGroupId(patient.getHisPatientId(), patient.getAdmissionTime()).entrySet()
-        ) {
+        Map<String, List<MedicalOrder>> groupsById =
+            getMedicalOrdersByGroupId(patient.getHisPatientId(), patient.getAdmissionTime());
+        for (Map.Entry<String, List<MedicalOrder>> entry : groupsById.entrySet()) {
             String groupId = entry.getKey();
             MedicationOrderGroup current = medOrdGroupRepo
                 .findCurrentByPatientIdAndGroupId(patient.getId(), groupId).orElse(null);
@@ -141,34 +143,35 @@ public class OrderGroupGenerator {
         String hisPatientId, LocalDateTime admissionTime
     ) {
         Map<String /*group_id*/, List<MedicalOrder>> orderGroups = new HashMap<>();
-        for (MedicalOrder order : medOrdRepo.findByHisPatientIdAndAdmissionTime(hisPatientId, admissionTime)) {
+        List<MedicalOrder> medicalOrders =
+            medOrdRepo.findByHisPatientIdAndAdmissionTime(hisPatientId, admissionTime);
+        for (MedicalOrder order : medicalOrders) {
             if (StrUtils.isBlank(order.getGroupId())) {
                 log.error("Group id not found for order: {}", order);
                 continue;
             }
-            final String groupId = order.getGroupId();
-            if (!orderGroups.containsKey(groupId)) {
-               orderGroups.put(groupId, new ArrayList<>());
-            }
-            orderGroups.get(groupId).add(order);
+            orderGroups.computeIfAbsent(order.getGroupId(), groupId -> new ArrayList<>())
+                .add(order);
         }
 
         return orderGroups;
     }
 
-    private boolean isOrderValid(MedOrderGroupSettingsPB medOgSettings, MedicalOrder order) {
-        if (!config.isOrderTypeValid(medOgSettings, order.getOrderType(), order.getOrderName())) {
+    private boolean isOrderValid(
+        MedOrderGroupSettingsPB medOgSettings, MedicalOrder order, String frequencyCode
+    ) {
+        if (!rules.isOrderTypeValid(medOgSettings, order.getOrderType(), order.getOrderName())) {
             log.warn("order type is not qualified, order_type {}, setting.order_types {}",
                 order.getOrderType(), medOgSettings.getAllowOrderTypeList());
             return false;
         }
 
-        if (!config.isOrderStatusValid(medOgSettings, order.getStatus())) {
+        if (!rules.isOrderStatusValid(medOgSettings, order.getStatus())) {
             log.warn("order status is not qualified.");
             return false;
         }
 
-        if (!config.isOrderRouteValid(medOgSettings, order.getAdministrationRouteCode())) {
+        if (!rules.isOrderRouteValid(medOgSettings, order.getAdministrationRouteCode())) {
             log.warn("administration route code is not qualified.");
             return false;
         }
@@ -192,7 +195,7 @@ public class OrderGroupGenerator {
             return false;
         }
 
-        if (order.getPlanTime() == null || StrUtils.isBlank(getFrequencyCode(order))) {
+        if (order.getPlanTime() == null || StrUtils.isBlank(frequencyCode)) {
             log.warn("some order exe arg is missed.");
             return false;
         }
@@ -207,12 +210,12 @@ public class OrderGroupGenerator {
         return true;
     }
 
-    private String getFrequencyCode(MedicalOrder order) {
+    private String getFrequencyCode(MedicalOrder order, String onceCode) {
         // HIS 临时医嘱可能不提供频次，合并时按一次执行处理，保留源医嘱字段。
         if (normalizeDurationType(order.getOrderDurationType()) == DURATION_ONE_TIME &&
             StrUtils.isBlank(order.getFreqCode())
         ) {
-            return FREQ_CODE_ONCE;
+            return onceCode;
         }
         return order.getFreqCode();
     }
@@ -225,7 +228,6 @@ public class OrderGroupGenerator {
             return;
         }
         if (fieldvals.size() > 1) inconsistentFields.add(fieldName);
-        // Apply the consumer function
         setter.accept(fieldvals.iterator().next());
     }
 
@@ -261,8 +263,10 @@ public class OrderGroupGenerator {
         Set<String> reviewerIdSet = new HashSet<>();
         Set<LocalDateTime> reviewTimeSet = new HashSet<>();
 
+        String onceCode = MedicationFrequencyReader.resolveOnceCode(medOgSettings);
         for (MedicalOrder order : orders) {
-            if (!isOrderValid(medOgSettings, order)) {
+            String frequencyCode = getFrequencyCode(order, onceCode);
+            if (!isOrderValid(medOgSettings, order, frequencyCode)) {
                 log.warn("medical order is filtered {}", order);
                 continue;
             }
@@ -276,8 +280,8 @@ public class OrderGroupGenerator {
                     .findFirst().map(MedicationDosagePB::getShouldCalculateRate).orElse(false));
             administration.ensureRouteExists(patient.getDeptId(),
                 order.getAdministrationRouteCode(), order.getAdministrationRouteName());
-            if (!Objects.equals(FREQ_CODE_ONCE, order.getFreqCode())) {
-                frequencies.ensureHisFrequency(order.getFreqCode());
+            if (!MedicationFrequencyReader.isOnceCode(frequencyCode, onceCode)) {
+                frequencies.ensureHisFrequency(frequencyCode);
             }
             orderIdsBuilder.addId(order.getOrderId());
 
@@ -299,14 +303,20 @@ public class OrderGroupGenerator {
                     order.getSpec(), order.getDose(), order.getDoseUnit()))
                 .setRecommendSpeed(order.getRecommendSpeed())
                 .setShouldCalculateRate(shouldCalculateRate);
-            if (!StrUtils.isBlank(order.getMedicationNote())) dosageBuilder.setNote(order.getMedicationNote());
-            if (!StrUtils.isBlank(order.getMedicationType())) dosageBuilder.setType(order.getMedicationType());
-            if (!StrUtils.isBlank(order.getPaymentType())) dosageBuilder.setPaymentType(order.getPaymentType());
+            if (!StrUtils.isBlank(order.getMedicationNote())) {
+                dosageBuilder.setNote(order.getMedicationNote());
+            }
+            if (!StrUtils.isBlank(order.getMedicationType())) {
+                dosageBuilder.setType(order.getMedicationType());
+            }
+            if (!StrUtils.isBlank(order.getPaymentType())) {
+                dosageBuilder.setPaymentType(order.getPaymentType());
+            }
             dosageGroupBuilder.addMd(dosageBuilder.build());
 
             orderDurationTypeSet.add(normalizeDurationType(order.getOrderDurationType()));
             planTimeSet.add(order.getPlanTime().withSecond(0).withNano(0));
-            freqCodeSet.add(getFrequencyCode(order));
+            freqCodeSet.add(frequencyCode);
             firstDayExeCountSet.add(order.getFirstDayExeCount());
             administrationRouteCodeSet.add(order.getAdministrationRouteCode());
             administrationRouteNameSet.add(order.getAdministrationRouteName());
@@ -324,14 +334,16 @@ public class OrderGroupGenerator {
         group.setHisPatientId(patient.getHisPatientId());
         group.setPatientId(patient.getId());
         group.setGroupId(groupId);
-        group.setMedicalOrderIds(Base64.getEncoder().encodeToString(orderIdsBuilder.build().toByteArray()));
+        group.setMedicalOrderIds(
+            Base64.getEncoder().encodeToString(orderIdsBuilder.build().toByteArray()));
         group.setHisMrn(patient.getHisMrn());
         group.setDeptId(patient.getDeptId());
 
         Set<String> inconsistentFields = new LinkedHashSet<>();
         LocalDateTime now = TimeUtils.getNowUtc();
         checkAndSet("ordering_doctor", doctorSet, inconsistentFields, group::setOrderingDoctor);
-        checkAndSet("ordering_doctor_id", doctorIdSet, inconsistentFields, group::setOrderingDoctorId);
+        checkAndSet("ordering_doctor_id", doctorIdSet, inconsistentFields,
+            group::setOrderingDoctorId);
         checkAndSet("order_type", orderTypeSet, inconsistentFields, group::setOrderType);
         checkAndSet("status", statusSet, inconsistentFields, group::setStatus);
         checkAndSet("order_time", orderTimeSet, inconsistentFields, group::setOrderTime);
@@ -360,20 +372,34 @@ public class OrderGroupGenerator {
 
         MedicationDosageGroupPB dosageGroup = dosageGroupBuilder.build();
         dosageGroup = dosageGroup.toBuilder().setDisplayName(
-            config.getDosageGroupDisplayName(medOgSettings, dosageGroup)).build();
-        group.setMedicationDosageGroup(Base64.getEncoder().encodeToString(dosageGroup.toByteArray()));
+            rules.getDosageGroupDisplayName(medOgSettings, dosageGroup)).build();
+        group.setMedicationDosageGroup(
+            Base64.getEncoder().encodeToString(dosageGroup.toByteArray()));
 
-        checkAndSet("order_duration_type", orderDurationTypeSet, inconsistentFields, group::setOrderDurationType);
+        checkAndSet("order_duration_type", orderDurationTypeSet, inconsistentFields,
+            group::setOrderDurationType);
 
         checkAndSet("plan_time", planTimeSet, inconsistentFields, group::setPlanTime);
-        checkAndSet("freq_code", freqCodeSet, inconsistentFields, group::setFreqCode);
-        checkAndSet("first_day_exe_count", firstDayExeCountSet, inconsistentFields, group::setFirstDayExeCount);
-        checkAndSet("administration_route_code", administrationRouteCodeSet, inconsistentFields, group::setAdministrationRouteCode);
-        checkAndSet("administration_route_name", administrationRouteNameSet, inconsistentFields, group::setAdministrationRouteName);
+        if (freqCodeSet.size() == 2 && freqCodeSet.contains(ONCE_CODE_DEFAULT)
+            && freqCodeSet.contains(onceCode)) {
+            // 同组包含两种单次编码时，优先沿用已有医嘱组的编码。
+            group.setFreqCode(current != null && freqCodeSet.contains(current.getFreqCode())
+                ? current.getFreqCode() : onceCode);
+        } else {
+            checkAndSet("freq_code", freqCodeSet, inconsistentFields, group::setFreqCode);
+        }
+        checkAndSet("first_day_exe_count", firstDayExeCountSet, inconsistentFields,
+            group::setFirstDayExeCount);
+        checkAndSet("administration_route_code", administrationRouteCodeSet, inconsistentFields,
+            group::setAdministrationRouteCode);
+        checkAndSet("administration_route_name", administrationRouteNameSet, inconsistentFields,
+            group::setAdministrationRouteName);
         checkAndSet("reviewer", reviewerSet, inconsistentFields, group::setReviewer);
         checkAndSet("reviewer_id", reviewerIdSet, inconsistentFields, group::setReviewerId);
         checkAndSet("review_time", reviewTimeSet, inconsistentFields, group::setReviewTime);
-        if (inconsistentFields.size() > 0) group.setInconsistencyExplanation(String.join(",", inconsistentFields));
+        if (!inconsistentFields.isEmpty()) {
+            group.setInconsistencyExplanation(String.join(",", inconsistentFields));
+        }
         group.setCreatedAt(now);
 
         return group;
@@ -397,15 +423,18 @@ public class OrderGroupGenerator {
             !Objects.equals(curMog.getOrderType(), orderGroup.getOrderType()) ||
             !Objects.equals(curMog.getStatus(), orderGroup.getStatus()) ||
             !Objects.equals(curMog.getOrderTime(), orderGroup.getOrderTime()) ||
-            !Objects.equals(curMog.getInconsistencyExplanation(), orderGroup.getInconsistencyExplanation()) ||
+            !Objects.equals(curMog.getInconsistencyExplanation(),
+                orderGroup.getInconsistencyExplanation()) ||
             (dosageGroupChanged &&
                 !sameDosageGroupIgnoringDisplayName(currentDosageGroup, nextDosageGroup)) ||
             currentDurationType != orderGroup.getOrderDurationType() ||
             !Objects.equals(curMog.getPlanTime(), orderGroup.getPlanTime()) ||
             !Objects.equals(curMog.getFreqCode(), orderGroup.getFreqCode()) ||
             !Objects.equals(curMog.getFirstDayExeCount(), orderGroup.getFirstDayExeCount()) ||
-            !Objects.equals(curMog.getAdministrationRouteCode(), orderGroup.getAdministrationRouteCode()) ||
-            !Objects.equals(curMog.getAdministrationRouteName(), orderGroup.getAdministrationRouteName()) ||
+            !Objects.equals(curMog.getAdministrationRouteCode(),
+                orderGroup.getAdministrationRouteCode()) ||
+            !Objects.equals(curMog.getAdministrationRouteName(),
+                orderGroup.getAdministrationRouteName()) ||
             !Objects.equals(curMog.getReviewer(), orderGroup.getReviewer()) ||
             !Objects.equals(curMog.getReviewerId(), orderGroup.getReviewerId()) ||
             !Objects.equals(curMog.getReviewTime(), orderGroup.getReviewTime())
@@ -445,11 +474,10 @@ public class OrderGroupGenerator {
                 .equals(nextGroup.toBuilder().clearDisplayName().build());
     }
 
-    private final String FREQ_CODE_ONCE;
-    private MedicationConfig config;
+    private final MedicationOrderRules rules;
     private final MedicationCommand medications;
     private final MedicationFrequencyCommand frequencies;
     private final AdministrationCommand administration;
-    private MedicalOrderRepository medOrdRepo;
-    private MedicationOrderGroupRepository medOrdGroupRepo;
+    private final MedicalOrderRepository medOrdRepo;
+    private final MedicationOrderGroupRepository medOrdGroupRepo;
 }

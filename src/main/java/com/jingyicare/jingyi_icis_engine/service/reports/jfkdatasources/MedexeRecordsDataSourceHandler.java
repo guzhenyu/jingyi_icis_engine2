@@ -35,13 +35,13 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosageGroupPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
-import com.jingyicare.jingyi_icis_engine.repository.medications.AdministrationRouteRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionActionRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionRecordStatRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationOrderGroupRepository;
-import com.jingyicare.jingyi_icis_engine.service.medications.MedMonitoringService;
-import com.jingyicare.jingyi_icis_engine.service.medications.MedicationConfig;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderRules;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.JfkPdfUtils;
@@ -62,10 +62,10 @@ public class MedexeRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
         MedicationExecutionRecordStatRepository statRepo,
         MedicationOrderGroupRepository orderGroupRepo,
         MedicationExecutionActionRepository actionRepo,
-        AdministrationRouteRepository routeRepo,
-        MedicationConfig medConfig,
+        AdministrationReader administrationReader,
+        MedicationOrderRules medicationOrderRules,
         SettingsStore settingsStore,
-        MedMonitoringService medMonitoringService,
+        MedicationIntakeService medMonitoringService,
         ReportProperties reportProperties,
         ResourceLoader resourceLoader
     ) {
@@ -74,8 +74,8 @@ public class MedexeRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
         this.statRepo = statRepo;
         this.orderGroupRepo = orderGroupRepo;
         this.actionRepo = actionRepo;
-        this.routeRepo = routeRepo;
-        this.medConfig = medConfig;
+        this.administrationReader = administrationReader;
+        this.medicationOrderRules = medicationOrderRules;
         this.settingsStore = settingsStore;
         this.medMonitoringService = medMonitoringService;
         this.reportProperties = reportProperties;
@@ -271,7 +271,7 @@ public class MedexeRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
             }
         }
         if (routeCodes.isEmpty()) return Map.of();
-        return routeRepo.findByDeptIdAndCodeIn(deptId, new ArrayList<>(routeCodes)).stream()
+        return administrationReader.listConfiguredRoutes(deptId, routeCodes).stream()
             .filter(route -> !StrUtils.isBlank(route.getCode()))
             .collect(Collectors.toMap(
                 AdministrationRoute::getCode,
@@ -361,14 +361,16 @@ public class MedexeRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
             if (recordDosageGroup.getMdCount() == 0) {
                 return recordDosageGroup.getDisplayName();
             }
-            return medConfig.getDosageGroupDisplayName(medOrderGroupSettings, recordDosageGroup);
+            return medicationOrderRules.getDosageGroupDisplayName(
+                medOrderGroupSettings, recordDosageGroup);
         }
 
         if (effectiveDosageGroup == null) return "";
         if (effectiveDosageGroup.getMdCount() == 0) {
             return effectiveDosageGroup.getDisplayName();
         }
-        return medConfig.getDosageGroupDisplayName(medOrderGroupSettings, effectiveDosageGroup);
+        return medicationOrderRules.getDosageGroupDisplayName(
+            medOrderGroupSettings, effectiveDosageGroup);
     }
 
     private MedicationDosageGroupPB decodeRecordDosageGroup(MedicationExecutionRecord record) {
@@ -391,7 +393,7 @@ public class MedexeRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
                 addHourValue(row, stat.getStatsTime(), stat.getConsumedMl(), startUtc, endUtc);
             }
         } else if (!actions.isEmpty()) {
-            MedMonitoringService.FluidIntakeData intake =
+            MedicationIntakeService.FluidIntakeData intake =
                 medMonitoringService.calcFluidIntakeImpl(Boolean.TRUE.equals(isContinuous), dosageGroup, actions, endUtc);
             if (intake != null && intake.intakeMap != null) {
                 for (Map.Entry<LocalDateTime, Double> entry : intake.intakeMap.entrySet()) {
@@ -733,10 +735,10 @@ public class MedexeRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
     private final MedicationExecutionRecordStatRepository statRepo;
     private final MedicationOrderGroupRepository orderGroupRepo;
     private final MedicationExecutionActionRepository actionRepo;
-    private final AdministrationRouteRepository routeRepo;
-    private final MedicationConfig medConfig;
+    private final AdministrationReader administrationReader;
+    private final MedicationOrderRules medicationOrderRules;
     private final SettingsStore settingsStore;
-    private final MedMonitoringService medMonitoringService;
+    private final MedicationIntakeService medMonitoringService;
     private final ReportProperties reportProperties;
     private final ResourceLoader resourceLoader;
 }

@@ -1,4 +1,4 @@
-package com.jingyicare.jingyi_icis_engine.service.medications;
+package com.jingyicare.jingyi_icis_engine.service.orders.medication.group;
 
 import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -27,6 +27,7 @@ import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 
 import com.jingyicare.jingyi_icis_engine.testutils.MedicationTestUtils;
@@ -34,10 +35,10 @@ import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
-public class OrderExecutorTests extends TestsBase {
-    public OrderExecutorTests(
-        @Autowired OrderExecutor orderExecutor,
-        @Autowired MedMonitoringService medMonitoringService,
+public class MedicationOrderSchedulerTests extends TestsBase {
+    public MedicationOrderSchedulerTests(
+        @Autowired MedicationOrderScheduler orderScheduler,
+        @Autowired MedicationIntakeService medicationIntakeService,
         @Autowired MedicationOrderGroupRepository ordGroupRepo,
         @Autowired MedicationExecutionRecordRepository exeRecordRepo,
         @Autowired MedicationExecutionActionRepository exeActionRepo,
@@ -51,20 +52,15 @@ public class OrderExecutorTests extends TestsBase {
         this.ZONE_ID = protoService.getConfig().getZoneId();
         this.shiftSettings = protoService.getConfig().getShift().getDefaultSetting();
 
-        MEnums mEnums = protoService.getConfig().getMedication().getEnums();
-        this.ONE_TIME_EXECUTION_STOP_STRATEGY_DELETE_ALL = mEnums.getOneTimeExecutionStopStrategyDeleteAll().getId();
-        this.ONE_TIME_EXECUTION_STOP_STRATEGY_DELETE_AFTER = mEnums.getOneTimeExecutionStopStrategyDeleteAfter().getId();
-        this.ONE_TIME_EXECUTION_STOP_STRATEGY_IGNORE = mEnums.getOneTimeExecutionStopStrategyIgnore().getId();
         this.STATUS_CANCELED_TXT = "已取消";
 
         MedicationConfigPB medicationPb = protoService.getConfig().getMedication();
-        this.FREQ_CODE_ONCE = medicationPb.getFreqSpec().getOnceCode();
         this.DELETE_REASON_CANCELED = medicationPb.getDeleteReasonCanceled();
         this.DELETE_REASON_STOPPED = medicationPb.getDeleteReasonStopped();
         this.DELETE_REASON_MANUALLY = medicationPb.getDeleteReasonManually();
 
-        this.orderExecutor = orderExecutor;
-        this.medMonitoringService = medMonitoringService;
+        this.orderScheduler = orderScheduler;
+        this.medicationIntakeService = medicationIntakeService;
         this.ordGroupRepo = ordGroupRepo;
         this.exeRecordRepo = exeRecordRepo;
         this.exeActionRepo = exeActionRepo;
@@ -109,7 +105,7 @@ public class OrderExecutorTests extends TestsBase {
             TimeUtils.getLocalTime(2024, 10, 3, 8, 8), ZONE_ID);
 
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -130,7 +126,7 @@ public class OrderExecutorTests extends TestsBase {
         List<MedicationExecutionRecord> exeRecords = exeRecordRepo.findByMedGroupId(ordGroup.getId());
         assertThat(exeRecords).isEmpty();
 
-        Boolean isRouteContinuous = medMonitoringService.isRouteContinuous(ordGroup);
+        Boolean isRouteContinuous = medicationIntakeService.isRouteContinuous(ordGroup);
         MedicationExecutionRecord exeRecord = medTestUtils.newMedicationExecutionRecord(
             ordGroup.getId(), ordGroup.getGroupId(), patientId, ordTime,
             null/*start_time*/, null/*end_time*/, false/*is_deleted*/,
@@ -145,7 +141,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).hasSize(1);
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, medOgSettings, accountId, ordGroup, retrieveAt, null);
 
         // 校验结果
@@ -186,7 +182,7 @@ public class OrderExecutorTests extends TestsBase {
             TimeUtils.getLocalTime(2024, 10, 3, 8, 8), ZONE_ID);
 
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -197,7 +193,8 @@ public class OrderExecutorTests extends TestsBase {
             hisPatientId, patientId, "group_id_201" /*group_id*/, Arrays.asList("order_id_201", "order_id_202") /*order_ids*/,
             hisMrn, "doctor1", "doctor1", deptId, "西药", "已开立", ordTime,
             null /*stop_time*/, null /*cancel_time*/, VALIDITY_TYPE_VALID,
-            dosageGroup, DURATION_TYPE_ONE_TIME, FREQ_CODE_ONCE/*freqCode*/, ordTime, null/*first_day_cnt*/,
+            dosageGroup, DURATION_TYPE_ONE_TIME, ONCE_CODE_DEFAULT/*freqCode*/,
+            ordTime, null/*first_day_cnt*/,
             "intravenous_drip", "点滴", createdAt
         );
         ordGroup = ordGroupRepo.save(ordGroup);
@@ -206,7 +203,7 @@ public class OrderExecutorTests extends TestsBase {
         List<MedicationExecutionRecord> exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
         assertThat(exeRecords).isEmpty();
 
-        Boolean isRouteContinuous = medMonitoringService.isRouteContinuous(ordGroup);
+        Boolean isRouteContinuous = medicationIntakeService.isRouteContinuous(ordGroup);
         MedicationExecutionRecord exeRecord = medTestUtils.newMedicationExecutionRecord(
             ordGroup.getId(), ordGroup.getGroupId(), patientId, ordTime,
             null/*start_time*/, null/*end_time*/, false/*is_deleted*/,
@@ -221,7 +218,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).hasSize(1);
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, medOgSettings, accountId, ordGroup, retrieveAt, null);
 
         // 校验结果
@@ -256,17 +253,17 @@ public class OrderExecutorTests extends TestsBase {
         MedicationOrderGroup firstGroup = ordGroupRepo.save(medTestUtils.newMedicationOrderGroup(
             "scope-his-patient-1", 2201L, hisGroupId, List.of("scope-his-order-1"),
             "scope-his-mrn-1", "doctor1", "doctor1", deptId, "西药", "已开立", orderTime,
-            null, null, VALIDITY_NORMAL, dosageGroup, DURATION_ONE_TIME, FREQ_CODE_ONCE,
+            null, null, VALIDITY_NORMAL, dosageGroup, DURATION_ONE_TIME, ONCE_CODE_DEFAULT,
             orderTime, null, "intravenous_drip", "点滴", orderTime));
         MedicationOrderGroup secondGroup = ordGroupRepo.save(medTestUtils.newMedicationOrderGroup(
             "scope-his-patient-2", 2202L, hisGroupId, List.of("scope-his-order-2"),
             "scope-his-mrn-2", "doctor1", "doctor1", deptId, "西药", "已开立", orderTime,
-            null, null, VALIDITY_NORMAL, dosageGroup, DURATION_ONE_TIME, FREQ_CODE_ONCE,
+            null, null, VALIDITY_NORMAL, dosageGroup, DURATION_ONE_TIME, ONCE_CODE_DEFAULT,
             orderTime, null, "intravenous_drip", "点滴", orderTime));
 
-        List<MedicationExecutionRecord> firstRecords = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> firstRecords = orderScheduler.retrieveExeRecords(
             true, shiftSettings, medOgSettings, accountId, firstGroup, retrieveTime, null);
-        List<MedicationExecutionRecord> secondRecords = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> secondRecords = orderScheduler.retrieveExeRecords(
             true, shiftSettings, medOgSettings, accountId, secondGroup, retrieveTime, null);
 
         assertThat(firstRecords).extracting(MedicationExecutionRecord::getMedicationOrderGroupId)
@@ -277,7 +274,7 @@ public class OrderExecutorTests extends TestsBase {
         secondGroup.setOrderValidity(VALIDITY_CANCELED);
         secondGroup.setCancelTime(retrieveTime);
         ordGroupRepo.save(secondGroup);
-        assertThat(orderExecutor.retrieveExeRecords(
+        assertThat(orderScheduler.retrieveExeRecords(
             true, shiftSettings, medOgSettings, accountId, secondGroup, retrieveTime, null))
             .isEmpty();
 
@@ -287,6 +284,29 @@ public class OrderExecutorTests extends TestsBase {
             exeRecordRepo.findById(secondRecords.get(0).getId()).orElseThrow();
         assertThat(firstRecord.getIsDeleted()).isFalse();
         assertThat(secondRecord.getIsDeleted()).isTrue();
+    }
+
+    @Test
+    void configuredOnceCodeUsesPlanTimeEvenWhenTheDictionaryHasASchedule() {
+        String code = MedicationTestUtils.FREQ_CODE_TID;
+        LocalDateTime orderTime = TimeUtils.getUtcFromLocalDateTime(
+            TimeUtils.getLocalTime(2024, 10, 3, 8, 0), ZONE_ID);
+        LocalDateTime planTime = orderTime.plusMinutes(15);
+        MedicationDosageGroupPB dosage = MedicationDosageGroupPB.newBuilder()
+            .setDisplayName("单次频次测试药品").build();
+        MedicationOrderGroup group = ordGroupRepo.save(medTestUtils.newMedicationOrderGroup(
+            "once-code-his-patient", 22990L, "once-code-group", List.of("once-code-order"),
+            "once-code-his-mrn", "doctor1", "doctor1", deptId, "西药", "已开立", orderTime,
+            null, null, VALIDITY_NORMAL, dosage, DURATION_ONE_TIME, code, planTime, null,
+            "intravenous_drip", "点滴", orderTime));
+        MedOrderGroupSettingsPB settings = medOgSettings.toBuilder().setOnceCode(code).build();
+
+        List<MedicationExecutionRecord> records = orderScheduler.retrieveExeRecords(
+            true, shiftSettings, settings, accountId, group, orderTime.plusMinutes(30), null);
+
+        assertThat(records).extracting(MedicationExecutionRecord::getPlanTime)
+            .containsExactly(planTime);
+        assertThat(exeRecordRepo.findByHisGroupId(group.getGroupId())).hasSize(1);
     }
 
     @Test
@@ -308,7 +328,7 @@ public class OrderExecutorTests extends TestsBase {
             TimeUtils.getLocalTime(2024, 10, 3, 8, 2), ZONE_ID);
 
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -319,7 +339,8 @@ public class OrderExecutorTests extends TestsBase {
             hisPatientId, patientId, "group_id_202" /*group_id*/, Arrays.asList("order_id_203") /*order_ids*/,
             hisMrn, "doctor1", "doctor1", deptId, "西药", STATUS_CANCELED_TXT, ordTime,
             null /*stop_time*/, canceledAt /*cancel_time*/, VALIDITY_TYPE_CANCELED,
-            dosageGroup, DURATION_TYPE_ONE_TIME, FREQ_CODE_ONCE/*freqCode*/, ordTime, null/*first_day_cnt*/,
+            dosageGroup, DURATION_TYPE_ONE_TIME, ONCE_CODE_DEFAULT/*freqCode*/,
+            ordTime, null/*first_day_cnt*/,
             "intravenous_drip", "点滴", createdAt
         );
         ordGroup = ordGroupRepo.save(ordGroup);
@@ -329,7 +350,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // userTouched == true
-        Boolean isRouteContinuous = medMonitoringService.isRouteContinuous(ordGroup);
+        Boolean isRouteContinuous = medicationIntakeService.isRouteContinuous(ordGroup);
         MedicationExecutionRecord exeRecord = medTestUtils.newMedicationExecutionRecord(
             ordGroup.getId(), ordGroup.getGroupId(), patientId, ordTime,
             null/*start_time*/, null/*end_time*/, false/*is_deleted*/,
@@ -345,7 +366,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords.get(0).getIsDeleted()).isFalse();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, medOgSettings, accountId, ordGroup, retrieveAt, null);
 
         // 校验结果
@@ -375,7 +396,7 @@ public class OrderExecutorTests extends TestsBase {
             TimeUtils.getLocalTime(2024, 10, 3, 8, 2), ZONE_ID);
 
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -386,7 +407,8 @@ public class OrderExecutorTests extends TestsBase {
             hisPatientId, patientId, "group_id_203" /*group_id*/, Arrays.asList("order_id_204") /*order_ids*/,
             hisMrn, "doctor1", "doctor1", deptId, "西药", STATUS_CANCELED_TXT, ordTime,
             null /*stop_time*/, canceledAt /*cancel_time*/, VALIDITY_TYPE_CANCELED,
-            dosageGroup, DURATION_TYPE_ONE_TIME, FREQ_CODE_ONCE/*freqCode*/, ordTime, null/*first_day_cnt*/,
+            dosageGroup, DURATION_TYPE_ONE_TIME, ONCE_CODE_DEFAULT/*freqCode*/,
+            ordTime, null/*first_day_cnt*/,
             "intravenous_drip", "点滴", createdAt
         );
         ordGroup = ordGroupRepo.save(ordGroup);
@@ -395,7 +417,7 @@ public class OrderExecutorTests extends TestsBase {
         List<MedicationExecutionRecord> exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
         assertThat(exeRecords).isEmpty();
 
-        Boolean isRouteContinuous = medMonitoringService.isRouteContinuous(ordGroup);
+        Boolean isRouteContinuous = medicationIntakeService.isRouteContinuous(ordGroup);
         MedicationExecutionRecord exeRecord = medTestUtils.newMedicationExecutionRecord(
             ordGroup.getId(), ordGroup.getGroupId(), patientId, ordTime,
             null/*start_time*/, null/*end_time*/, false/*is_deleted*/,
@@ -411,7 +433,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords.get(0).getIsDeleted()).isFalse();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, medOgSettings, accountId, ordGroup, retrieveAt, null);
 
         // 校验结果
@@ -449,7 +471,7 @@ public class OrderExecutorTests extends TestsBase {
             TimeUtils.getLocalTime(2024, 10, 3, 8, 2), ZONE_ID);
 
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -461,7 +483,8 @@ public class OrderExecutorTests extends TestsBase {
             hisPatientId, patientId, "group_id_204" /*group_id*/, Arrays.asList("order_id_205") /*order_ids*/,
             hisMrn, "doctor1", "doctor1", deptId, "西药", STATUS_CANCELED_TXT, ordTime,
             null /*stop_time*/, canceledAt /*cancel_time*/, VALIDITY_TYPE_CANCELED,
-            dosageGroup, DURATION_TYPE_LONG_TERM, FREQ_CODE_ONCE/*freqCode*/, ordTime, null/*first_day_cnt*/,
+            dosageGroup, DURATION_TYPE_LONG_TERM, ONCE_CODE_DEFAULT/*freqCode*/,
+            ordTime, null/*first_day_cnt*/,
             "intravenous_drip", "点滴", createdAt
         );
         ordGroup = ordGroupRepo.save(ordGroup);
@@ -471,7 +494,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录0条
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(0);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -507,7 +530,7 @@ public class OrderExecutorTests extends TestsBase {
             TimeUtils.getLocalTime(2024, 10, 3, 8, 2), ZONE_ID);
 
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -519,7 +542,8 @@ public class OrderExecutorTests extends TestsBase {
             hisPatientId, patientId, "group_id_205" /*group_id*/, Arrays.asList("order_id_206") /*order_ids*/,
             hisMrn, "doctor1", "doctor1", deptId, "西药", STATUS_CANCELED_TXT, ordTime,
             null /*stop_time*/, canceledAt /*cancel_time*/, VALIDITY_TYPE_CANCELED,
-            dosageGroup, DURATION_TYPE_LONG_TERM, FREQ_CODE_ONCE/*freqCode*/, ordTime, null/*first_day_cnt*/,
+            dosageGroup, DURATION_TYPE_LONG_TERM, ONCE_CODE_DEFAULT/*freqCode*/,
+            ordTime, null/*first_day_cnt*/,
             "intravenous_drip", "点滴", createdAt
         );
         ordGroup = ordGroupRepo.save(ordGroup);
@@ -529,7 +553,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录0条
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(0);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -563,7 +587,7 @@ public class OrderExecutorTests extends TestsBase {
             TimeUtils.getLocalTime(2024, 10, 4, 8, 8), ZONE_ID);
 
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -574,7 +598,8 @@ public class OrderExecutorTests extends TestsBase {
             hisPatientId, patientId, groupId, List.of("order_id_207"),
             hisMrn, "doctor1", "doctor1", deptId, "西药", "已开立", ordTime,
             null /*stop_time*/, null /*cancel_time*/, VALIDITY_TYPE_VALID,
-            dosageGroup, DURATION_TYPE_LONG_TERM, FREQ_CODE_ONCE/*freqCode*/, ordTime, null/*first_day_cnt*/,
+            dosageGroup, DURATION_TYPE_LONG_TERM, ONCE_CODE_DEFAULT/*freqCode*/,
+            ordTime, null/*first_day_cnt*/,
             "intravenous_drip", "点滴", createdAt
         );
         ordGroup = ordGroupRepo.save(ordGroup);
@@ -584,7 +609,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
 
         // 校验结果
@@ -608,7 +633,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(ordGroupId2).isNotEqualTo(ordGroupId1);
 
         // 已取消和异常有效性均按取消清理未更改的执行记录。
-        retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(0);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -642,7 +667,7 @@ public class OrderExecutorTests extends TestsBase {
             TimeUtils.getLocalTime(2024, 10, 4, 8, 8), ZONE_ID);
 
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -654,7 +679,8 @@ public class OrderExecutorTests extends TestsBase {
             hisPatientId, patientId, "group_id_207" /*group_id*/, Arrays.asList("order_id_208") /*order_ids*/,
             hisMrn, "doctor1", "doctor1", deptId, "西药", STATUS_CANCELED_TXT, ordTime,
             null /*stop_time*/, null /*cancel_time*/, VALIDITY_TYPE_CANCELED,
-            dosageGroup, DURATION_TYPE_LONG_TERM, FREQ_CODE_ONCE/*freqCode*/, ordTime, null/*first_day_cnt*/,
+            dosageGroup, DURATION_TYPE_LONG_TERM, ONCE_CODE_DEFAULT/*freqCode*/,
+            ordTime, null/*first_day_cnt*/,
             "intravenous_drip", "点滴", createdAt
         );
         ordGroup = ordGroupRepo.save(ordGroup);
@@ -664,7 +690,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录0条
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(0);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -698,7 +724,7 @@ public class OrderExecutorTests extends TestsBase {
             TimeUtils.getLocalTime(2024, 10, 5, 8, 8), ZONE_ID);
 
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -710,7 +736,8 @@ public class OrderExecutorTests extends TestsBase {
             hisPatientId, patientId, "group_id_208" /*group_id*/, Arrays.asList("order_id_209") /*order_ids*/,
             hisMrn, "doctor1", "doctor1", deptId, "西药", "已开立", ordTime,
             stoppedAt /*stop_time*/, null /*cancel_time*/, VALIDITY_TYPE_STOPPED,
-            dosageGroup, DURATION_TYPE_LONG_TERM, FREQ_CODE_ONCE/*freqCode*/, ordTime, null/*first_day_cnt*/,
+            dosageGroup, DURATION_TYPE_LONG_TERM, ONCE_CODE_DEFAULT/*freqCode*/,
+            ordTime, null/*first_day_cnt*/,
             "intravenous_drip", "点滴", createdAt
         );
         ordGroup = ordGroupRepo.save(ordGroup);
@@ -720,7 +747,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录0条
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(1);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -756,7 +783,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个长期医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -768,7 +795,8 @@ public class OrderExecutorTests extends TestsBase {
             hisPatientId, patientId, "group_id_209" /*group_id*/, Arrays.asList("order_id_210") /*order_ids*/,
             hisMrn, "doctor1", "doctor1", deptId, "西药", "已开立", ordTime,
             null /*stop_time*/, null /*cancel_time*/, VALIDITY_TYPE_VALID,
-            dosageGroup, DURATION_TYPE_LONG_TERM, FREQ_CODE_ONCE/*freqCode*/, ordTime, null/*first_day_cnt*/,
+            dosageGroup, DURATION_TYPE_LONG_TERM, ONCE_CODE_DEFAULT/*freqCode*/,
+            ordTime, null/*first_day_cnt*/,
             "intravenous_drip", "点滴", createdAt
         );
         ordGroup = ordGroupRepo.save(ordGroup);
@@ -779,7 +807,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建一条未被干预的执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(1);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -796,7 +824,7 @@ public class OrderExecutorTests extends TestsBase {
         final Long ordGroupId2 = ordGroup.getId();
 
         // 更新执行记录
-        retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(0);
 
@@ -833,7 +861,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个临时医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -845,7 +873,8 @@ public class OrderExecutorTests extends TestsBase {
             hisPatientId, patientId, "group_id_210" /*group_id*/, Arrays.asList("order_id_211") /*order_ids*/,
             hisMrn, "doctor1", "doctor1", deptId, "西药", "已停止", ordTime,
             stoppedAt /*stop_time*/, null /*cancel_time*/, VALIDITY_TYPE_STOPPED,
-            dosageGroup, DURATION_TYPE_ONE_TIME, FREQ_CODE_ONCE/*freqCode*/, ordTime, null/*first_day_cnt*/,
+            dosageGroup, DURATION_TYPE_ONE_TIME, ONCE_CODE_DEFAULT/*freqCode*/,
+            ordTime, null/*first_day_cnt*/,
             "intravenous_drip", "点滴", createdAt
         );
         ordGroup = ordGroupRepo.save(ordGroup);
@@ -855,7 +884,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(0);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -889,7 +918,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个临时医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -911,7 +940,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(2);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -951,7 +980,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个临时医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -963,7 +992,8 @@ public class OrderExecutorTests extends TestsBase {
             hisPatientId, patientId, "group_id_212" /*group_id*/, Arrays.asList("order_id_213") /*order_ids*/,
             hisMrn, "doctor1", "doctor1", deptId, "西药", "已停止", ordTime,
             stoppedAt /*stop_time*/, null /*cancel_time*/, VALIDITY_TYPE_STOPPED,
-            dosageGroup, DURATION_TYPE_ONE_TIME, FREQ_CODE_ONCE/*freqCode*/, ordTime, null/*first_day_cnt*/,
+            dosageGroup, DURATION_TYPE_ONE_TIME, ONCE_CODE_DEFAULT/*freqCode*/,
+            ordTime, null/*first_day_cnt*/,
             "intravenous_drip", "点滴", createdAt
         );
         ordGroup = ordGroupRepo.save(ordGroup);
@@ -973,7 +1003,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(1);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -1005,7 +1035,7 @@ public class OrderExecutorTests extends TestsBase {
             TimeUtils.getLocalTime(2024, 10, 3, 8, 10), ZONE_ID);
 
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -1028,7 +1058,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, settings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(1);
         assertThat(retrievedExeRecs.get(0).getMedicationOrderGroupId()).isEqualTo(ordGroupId);
@@ -1047,7 +1077,7 @@ public class OrderExecutorTests extends TestsBase {
         );
         otherGroup.setFromManual(true);
         otherGroup = ordGroupRepo.save(otherGroup);
-        List<MedicationExecutionRecord> otherRecords = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> otherRecords = orderScheduler.retrieveExeRecords(
             true, shiftSettings, medOgSettings, accountId, otherGroup, retrieveAt, null);
         assertThat(otherRecords).extracting(MedicationExecutionRecord::getMedicationOrderGroupId)
             .containsExactly(otherGroup.getId());
@@ -1055,7 +1085,7 @@ public class OrderExecutorTests extends TestsBase {
         // 再次调用，不会重复生成执行记录
         retrieveAt = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 3, 16, 0), ZONE_ID);
-        retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, medOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(1);
         assertThat(retrievedExeRecs.get(0).getMedicationOrderGroupId()).isEqualTo(ordGroupId);
@@ -1068,7 +1098,7 @@ public class OrderExecutorTests extends TestsBase {
         // 非当日调用，不会生成重复执行记录
         retrieveAt = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 4, 8, 0), ZONE_ID);
-        retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, medOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(0);
         exeRecords = exeRecordRepo.findByMedGroupId(ordGroupId);
@@ -1101,7 +1131,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个临时医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -1113,7 +1143,8 @@ public class OrderExecutorTests extends TestsBase {
             hisPatientId, patientId, "group_id_213" /*group_id*/, Arrays.asList("order_id_214") /*order_ids*/,
             hisMrn, "doctor1", "doctor1", deptId, "西药", "已开立", ordTime,
             null /*stop_time*/, null /*cancel_time*/, VALIDITY_TYPE_CANCELED,
-            dosageGroup, DURATION_TYPE_ONE_TIME, FREQ_CODE_ONCE/*freqCode*/, ordTime, null/*first_day_cnt*/,
+            dosageGroup, DURATION_TYPE_ONE_TIME, ONCE_CODE_DEFAULT/*freqCode*/,
+            ordTime, null/*first_day_cnt*/,
             "intravenous_drip", "点滴", createdAt
         );
         ordGroup.setSuperseded(true);
@@ -1124,7 +1155,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 被覆盖的组不分解。
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(0);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -1134,11 +1165,12 @@ public class OrderExecutorTests extends TestsBase {
         MedicationOrderGroup currentGroup = medTestUtils.newMedicationOrderGroup(
             hisPatientId, patientId, ordGroup.getGroupId(), List.of("order_id_214"), hisMrn,
             "doctor1", "doctor1", deptId, "西药", "已开立", ordTime, null, null,
-            VALIDITY_TYPE_VALID, dosageGroup, DURATION_TYPE_ONE_TIME, FREQ_CODE_ONCE, ordTime, null,
+            VALIDITY_TYPE_VALID, dosageGroup, DURATION_TYPE_ONE_TIME, ONCE_CODE_DEFAULT,
+            ordTime, null,
             "intravenous_drip", "点滴", createdAt
         );
         currentGroup = ordGroupRepo.save(currentGroup);
-        List<MedicationExecutionRecord> currentRecords = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> currentRecords = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, currentGroup, retrieveAt, null);
         assertThat(currentRecords).hasSize(1);
 
@@ -1147,7 +1179,7 @@ public class OrderExecutorTests extends TestsBase {
             false, null, null, null, false, "intravenous_drip", "点滴", true, accountId, createdAt
         );
         oldRecord = exeRecordRepo.save(oldRecord);
-        retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).extracting(MedicationExecutionRecord::getId)
             .containsExactly(oldRecord.getId());
@@ -1176,7 +1208,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个长期医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -1188,7 +1220,8 @@ public class OrderExecutorTests extends TestsBase {
             hisPatientId, patientId, "group_id_214" /*group_id*/, Arrays.asList("order_id_215") /*order_ids*/,
             hisMrn, "doctor1", "doctor1", deptId, "西药", "已开立", ordTime,
             null /*stop_time*/, null /*cancel_time*/, VALIDITY_TYPE_VALID,
-            dosageGroup, DURATION_TYPE_LONG_TERM, FREQ_CODE_ONCE/*freqCode*/, ordTime, null/*first_day_cnt*/,
+            dosageGroup, DURATION_TYPE_LONG_TERM, ONCE_CODE_DEFAULT/*freqCode*/,
+            ordTime, null/*first_day_cnt*/,
             "intravenous_drip", "点滴", createdAt
         );
         ordGroup = ordGroupRepo.save(ordGroup);
@@ -1198,7 +1231,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, medOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(0);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -1228,7 +1261,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个长期医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -1240,7 +1273,8 @@ public class OrderExecutorTests extends TestsBase {
             hisPatientId, patientId, "group_id_215" /*group_id*/, Arrays.asList("order_id_216") /*order_ids*/,
             hisMrn, "doctor1", "doctor1", deptId, "西药", "已开立", ordTime,
             null /*stop_time*/, null /*cancel_time*/, VALIDITY_TYPE_VALID,
-            dosageGroup, DURATION_TYPE_LONG_TERM, FREQ_CODE_ONCE/*freqCode*/, ordTime, null/*first_day_cnt*/,
+            dosageGroup, DURATION_TYPE_LONG_TERM, ONCE_CODE_DEFAULT/*freqCode*/,
+            ordTime, null/*first_day_cnt*/,
             "intravenous_drip", "点滴", createdAt
         );
         ordGroup = ordGroupRepo.save(ordGroup);
@@ -1250,7 +1284,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(0);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -1259,7 +1293,7 @@ public class OrderExecutorTests extends TestsBase {
 
         final LocalDateTime retrieveAt2 = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 4, 8, 10), ZONE_ID);
-        retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt2, null);
         assertThat(retrievedExeRecs).hasSize(1);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -1295,7 +1329,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个长期医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -1307,7 +1341,8 @@ public class OrderExecutorTests extends TestsBase {
             hisPatientId, patientId, "group_id_216" /*group_id*/, Arrays.asList("order_id_217") /*order_ids*/,
             hisMrn, "doctor1", "doctor1", deptId, "西药", "已开立", ordTime,
             null /*stop_time*/, null /*cancel_time*/, VALIDITY_TYPE_VALID,
-            dosageGroup, DURATION_TYPE_LONG_TERM, FREQ_CODE_ONCE/*freqCode*/, ordTime, 2/*first_day_cnt*/,
+            dosageGroup, DURATION_TYPE_LONG_TERM, ONCE_CODE_DEFAULT/*freqCode*/,
+            ordTime, 2/*first_day_cnt*/,
             "intravenous_drip", "点滴", createdAt
         );
         ordGroup = ordGroupRepo.save(ordGroup);
@@ -1317,7 +1352,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(1);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -1337,7 +1372,7 @@ public class OrderExecutorTests extends TestsBase {
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
         assertThat(exeRecords).isEmpty();
 
-        retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(2);
         retrievedExeRecs.sort(Comparator.comparing(MedicationExecutionRecord::getPlanTime));
@@ -1375,7 +1410,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个临时医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -1397,7 +1432,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(1);
         assertThat(retrievedExeRecs.get(0).getIsDeleted()).isFalse();
@@ -1437,7 +1472,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个临时医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -1459,7 +1494,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(3);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -1497,7 +1532,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个长期医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -1519,7 +1554,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(1);
         assertThat(retrievedExeRecs.get(0).getIsDeleted()).isFalse();
@@ -1559,7 +1594,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个长期医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -1581,7 +1616,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(3);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -1620,7 +1655,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个长期医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -1642,7 +1677,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(1);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -1681,7 +1716,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个长期医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -1703,7 +1738,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(0);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -1742,7 +1777,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个长期医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -1764,7 +1799,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(0);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -1785,7 +1820,7 @@ public class OrderExecutorTests extends TestsBase {
     public void testRetrieveDay_ByWeekUnFiltered_OrderDay() {
         lock.lock();  // 锁定部门配置
         MedOrderGroupSettingsPB localMedOgSettings = medOgSettings.toBuilder()
-            .setCheckOrderTimeForLongTermExecution(false) 
+            .setCheckOrderTimeForLongTermExecution(false)
             .build();
         settingsStore.saveMedOrderGroupSettingsPB(deptId, localMedOgSettings, accountId);
 
@@ -1803,7 +1838,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个长期医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -1825,7 +1860,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(3);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -1864,7 +1899,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个长期医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -1886,7 +1921,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录0
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(0);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -1917,7 +1952,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个长期医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -1939,7 +1974,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(3);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -1970,7 +2005,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个长期医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -1992,7 +2027,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(3);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -2001,7 +2036,7 @@ public class OrderExecutorTests extends TestsBase {
         // 2024-10-2第一天，隔2天执行一次，2024-10-3不符合，不生成新的记录
         final LocalDateTime retrieveAt2 = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 3, 8, 10), ZONE_ID);
-        retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt2, null);
         assertThat(retrievedExeRecs).hasSize(0);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -2010,7 +2045,7 @@ public class OrderExecutorTests extends TestsBase {
         // 2024-10-2第一天，隔2天执行一次，2024-10-4不符合，不生成新的记录
         final LocalDateTime retrieveAt3 = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 4, 8, 10), ZONE_ID);
-        retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt3, null);
         assertThat(retrievedExeRecs).hasSize(0);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -2019,7 +2054,7 @@ public class OrderExecutorTests extends TestsBase {
         // 2024-10-2第一天，隔2天执行一次，2024-10-5符合，生成新的记录
         final LocalDateTime retrieveAt4 = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 5, 8, 10), ZONE_ID);
-        retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt4, null);
         assertThat(retrievedExeRecs).hasSize(3);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -2050,7 +2085,7 @@ public class OrderExecutorTests extends TestsBase {
 
         // 创建一个长期医嘱
         MedicationDosageGroupPB dosageGroup = medTestUtils.createMedicationDosageGroup(
-            3, 
+            3,
             Arrays.asList("med_code_1", "med_code_2", "med_code_3"),
             Arrays.asList("med_name_1", "med_name_2", "med_name_3"),
             Arrays.asList("spec_1", "spec_2", "spec_3"),
@@ -2072,7 +2107,7 @@ public class OrderExecutorTests extends TestsBase {
         assertThat(exeRecords).isEmpty();
 
         // 创建执行记录
-        List<MedicationExecutionRecord> retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        List<MedicationExecutionRecord> retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt, null);
         assertThat(retrievedExeRecs).hasSize(3);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -2081,7 +2116,7 @@ public class OrderExecutorTests extends TestsBase {
         // 2024-10-2创建医嘱，2024-10-3第一天创建执行记录，隔2天执行一次，2024-10-4不符合，不生成新的记录
         final LocalDateTime retrieveAt2 = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 4, 8, 10), ZONE_ID);
-        retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt2, null);
         assertThat(retrievedExeRecs).hasSize(0);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -2090,7 +2125,7 @@ public class OrderExecutorTests extends TestsBase {
         // 2024-10-2创建医嘱，2024-10-3第一天创建执行记录，隔2天执行一次，2024-10-5不符合，不生成新的记录
         final LocalDateTime retrieveAt3 = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 5, 8, 10), ZONE_ID);
-        retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt3, null);
         assertThat(retrievedExeRecs).hasSize(0);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -2099,7 +2134,7 @@ public class OrderExecutorTests extends TestsBase {
         // 2024-10-2创建医嘱，2024-10-3第一天创建执行记录，隔2天执行一次，2024-10-6符合，生成新的记录
         final LocalDateTime retrieveAt4 = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 6, 8, 10), ZONE_ID);
-        retrievedExeRecs = orderExecutor.retrieveExeRecords(
+        retrievedExeRecs = orderScheduler.retrieveExeRecords(
             true, shiftSettings, localMedOgSettings, accountId, ordGroup, retrieveAt4, null);
         assertThat(retrievedExeRecs).hasSize(3);
         exeRecords = exeRecordRepo.findByHisGroupId(ordGroup.getGroupId());
@@ -2120,12 +2155,7 @@ public class OrderExecutorTests extends TestsBase {
     private static final int VALIDITY_TYPE_CANCELED = VALIDITY_CANCELED;
     private static final int DURATION_TYPE_LONG_TERM = DURATION_LONG_TERM;
     private static final int DURATION_TYPE_ONE_TIME = DURATION_ONE_TIME;
-    private final Integer ONE_TIME_EXECUTION_STOP_STRATEGY_DELETE_ALL;
-    private final Integer ONE_TIME_EXECUTION_STOP_STRATEGY_DELETE_AFTER;
-    private final Integer ONE_TIME_EXECUTION_STOP_STRATEGY_IGNORE;
     private final String STATUS_CANCELED_TXT;
-
-    private final String FREQ_CODE_ONCE;
 
     private final String DELETE_REASON_CANCELED;
     private final String DELETE_REASON_STOPPED;
@@ -2133,8 +2163,8 @@ public class OrderExecutorTests extends TestsBase {
 
     private MedOrderGroupSettingsPB medOgSettings;
 
-    private OrderExecutor orderExecutor;
-    private MedMonitoringService medMonitoringService;
+    private MedicationOrderScheduler orderScheduler;
+    private MedicationIntakeService medicationIntakeService;
     private MedicationOrderGroupRepository ordGroupRepo;
     private MedicationExecutionRecordRepository exeRecordRepo;
     private MedicationExecutionActionRepository exeActionRepo;

@@ -228,6 +228,9 @@ class MedicationFrequencyMetadataTests extends TestsBase {
             .containsExactly(deleted.getId());
         assertThat(reader.findActiveByCode("deleted")).isEmpty();
         assertThat(reader.findActiveByCode("missing")).isEmpty();
+        assertThat(reader.resolveDisplayName("deleted")).isEqualTo("deleted");
+        assertThat(reader.resolveDisplayName("missing")).isEqualTo("missing");
+        assertThat(reader.resolveDisplayName(" ")).isEmpty();
     }
 
     @Test
@@ -246,6 +249,7 @@ class MedicationFrequencyMetadataTests extends TestsBase {
     void reportsTheDatabaseRowWhenAnActiveFrequencyCannotBeDecoded() {
         MedicationFrequency stored = store("broken-active", "损坏", "not-base64!", false);
 
+        assertThat(reader.resolveDisplayName(stored.getCode())).isEqualTo(stored.getName());
         assertThatThrownBy(() -> reader.findActiveByCode(stored.getCode()))
             .isInstanceOf(IllegalStateException.class)
             .hasMessageContaining("id=" + stored.getId())

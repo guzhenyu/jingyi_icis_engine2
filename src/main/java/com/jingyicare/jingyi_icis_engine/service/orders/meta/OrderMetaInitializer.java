@@ -5,7 +5,6 @@ import org.springframework.stereotype.Service;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationConfigPB;
 import com.jingyicare.jingyi_icis_engine.service.ProtoConfig;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationCommand;
-import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationMapper;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.MedicationChannelCommand;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.MedicationFrequencyCommand;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.MedicationFrequencyReader;
@@ -34,9 +33,7 @@ public class OrderMetaInitializer {
         medicationChannelCommand.initialize();
         frequencyCommand.initializeIfEmpty(config.getFreqSpec().getSpecList());
         frequencyReader.checkIntegrity();
-        administrationCommand.initializeIfEmpty(
-            AdministrationMapper.requiredRouteGroups(config.getEnums()),
-            config.getIntakeTypes().getIntakeTypeList());
+        administrationCommand.initializeIfEmpty(config.getIntakeTypes().getIntakeTypeList());
     }
 
     private final MedicationConfigPB config;

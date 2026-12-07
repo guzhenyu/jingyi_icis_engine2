@@ -556,46 +556,6 @@ medication {
             id: 3
             name: "镇痛药"
         }
-        administration_route_group_infusion_pump {
-            id: 0
-            name: "微泵"
-        }
-        administration_route_group_intravenous_drip {
-            id: 1
-            name: "点滴"
-        }
-        administration_route_group_intravenous_push {
-            id: 2
-            name: "静推"
-        }
-        administration_route_group_enteral {
-            id: 3
-            name: "肠胃"
-        }
-        administration_route_group_others {
-            id: 4
-            name: "其他"
-        }
-        administration_route_group {
-            id: 0
-            name: "微泵"
-        }
-        administration_route_group {
-            id: 1
-            name: "点滴"
-        }
-        administration_route_group {
-            id: 2
-            name: "静推"
-        }
-        administration_route_group {
-            id: 3
-            name: "肠胃"
-        }
-        administration_route_group {
-            id: 4
-            name: "其他"
-        }
         order_duration_type_long_term {
             id: 0
             name: "长期"
@@ -619,30 +579,6 @@ medication {
         medication_channel_nasointestinal {
             id: 2
             name: "鼻肠管"
-        }
-        medication_execution_action_type_start {
-            id: 0
-            name: "开始"
-        }
-        medication_execution_action_type_pause {
-            id: 1
-            name: "暂停"
-        }
-        medication_execution_action_type_resume {
-            id: 2
-            name: "恢复"
-        }
-        medication_execution_action_type_adjust_speed {
-            id: 3
-            name: "调速"
-        }
-        medication_execution_action_type_fast_push {
-            id: 4
-            name: "快推"
-        }
-        medication_execution_action_type_complete {
-            id: 5
-            name: "完成"
         }
         medication_order_validity_type_valid {
             id: 0
@@ -668,18 +604,6 @@ medication {
             id: 5
             name: "补录医嘱"
         }
-        one_time_execution_stop_strategy_ignore {
-            id: 0
-            name: "忽略停止时间"
-        }
-        one_time_execution_stop_strategy_delete_all {
-            id: 1
-            name: "删除所有停止的执行记录"
-        }
-        one_time_execution_stop_strategy_delete_after {
-            id: 2
-            name: "删除停止时间之后的执行记录"
-        }
         dose_rate_unit: "μg/kg/min"
         dose_rate_unit: "μg/kg/h"
         dose_rate_unit: "mg/kg/h"
@@ -690,6 +614,22 @@ medication {
         solid_unit: "μg"
         solid_unit: "mg"
         solid_unit: "g"
+        order_labels {
+            one_time_execution_stop_strategy_ignore_txt: "忽略停止时间"
+            one_time_execution_stop_strategy_delete_all_txt: "删除所有停止的执行记录"
+            one_time_execution_stop_strategy_delete_after_txt: "删除停止时间之后的执行记录"
+            medication_execution_action_type_start_txt: "开始"
+            medication_execution_action_type_pause_txt: "暂停"
+            medication_execution_action_type_resume_txt: "恢复"
+            medication_execution_action_type_adjust_speed_txt: "调速"
+            medication_execution_action_type_fast_push_txt: "快推"
+            medication_execution_action_type_complete_txt: "完成"
+            administration_route_group_infusion_pump_txt: "微泵"
+            administration_route_group_intravenous_drip_txt: "点滴"
+            administration_route_group_intravenous_push_txt: "静推"
+            administration_route_group_enteral_txt: "肠胃"
+            administration_route_group_others_txt: "其他"
+        }
     }
     intake_types {
         intake_type {

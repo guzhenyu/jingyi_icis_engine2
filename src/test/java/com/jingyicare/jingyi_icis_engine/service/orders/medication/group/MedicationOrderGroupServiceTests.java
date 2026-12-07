@@ -1,5 +1,6 @@
-package com.jingyicare.jingyi_icis_engine.service.medications;
+package com.jingyicare.jingyi_icis_engine.service.orders.medication.group;
 
+import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 import static com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -22,36 +23,36 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGro
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderRules;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.testutils.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
-public class OrderGroupGeneratorTests extends TestsBase {
-    public OrderGroupGeneratorTests(
-        @Autowired OrderGroupGenerator orderGroupGenerator,
+public class MedicationOrderGroupServiceTests extends TestsBase {
+    public MedicationOrderGroupServiceTests(
+        @Autowired MedicationOrderGroupService orderGroupService,
         @Autowired PatientRecordRepository patientRecordRepo,
         @Autowired MedicalOrderRepository medOrdRepo,
         @Autowired MedicationOrderGroupRepository medOrdGroupRepo,
         @Autowired MedicationFrequencyRepository freqRepo,
         @Autowired ConfigProtoService configProtoService,
         @Autowired SettingsStore settingsStore,
-        @Autowired MedicationConfig medCfg,
+        @Autowired MedicationOrderRules orderRules,
         @Autowired MedicationCatalogRepository catalogRepo
     ) {
         this.deptId = "10003";
 
-        this.orderGroupGenerator = orderGroupGenerator;
+        this.orderGroupService = orderGroupService;
         this.patientRecordRepo = patientRecordRepo;
         this.medOrdRepo = medOrdRepo;
         this.medOrdGroupRepo = medOrdGroupRepo;
+        this.freqRepo = freqRepo;
         this.configProtoService = configProtoService;
         this.settingsStore = settingsStore;
-        this.medCfg = medCfg;
+        this.orderRules = orderRules;
         this.catalogRepo = catalogRepo;
         this.patientTestUtils = new PatientTestUtils();
         this.medTestUtils = new MedicationTestUtils(configProtoService.getConfig().getMedication(), freqRepo);
-        this.ONE_TIME_EXECUTION_STOP_STRATEGY_IGNORE = configProtoService.getConfig()
-            .getMedication().getEnums().getOneTimeExecutionStopStrategyIgnore().getId();
 
         initMedOrderGroupSettings();
     }
@@ -65,13 +66,13 @@ public class OrderGroupGeneratorTests extends TestsBase {
         patient = patientRecordRepo.save(patient);
 
         // SystemSetting
-        assertThat(medCfg.isOrderTypeValid(medOgSettings, "西药", "")).isTrue();
-        assertThat(medCfg.isOrderTypeValid(medOgSettings, "中药", "")).isTrue();
-        assertThat(medCfg.isOrderTypeValid(medOgSettings, "其他", "")).isFalse();
-        assertThat(medCfg.isOrderStatusValid(medOgSettings, "未审核")).isFalse();
-        assertThat(medCfg.isOrderStatusValid(medOgSettings, "已审核")).isTrue();
-        assertThat(medCfg.isOrderRouteValid(medOgSettings, "不允许的口服")).isFalse();
-        assertThat(medCfg.isOrderRouteValid(medOgSettings, "静推")).isTrue();
+        assertThat(orderRules.isOrderTypeValid(medOgSettings, "西药", "")).isTrue();
+        assertThat(orderRules.isOrderTypeValid(medOgSettings, "中药", "")).isTrue();
+        assertThat(orderRules.isOrderTypeValid(medOgSettings, "其他", "")).isFalse();
+        assertThat(orderRules.isOrderStatusValid(medOgSettings, "未审核")).isFalse();
+        assertThat(orderRules.isOrderStatusValid(medOgSettings, "已审核")).isTrue();
+        assertThat(orderRules.isOrderRouteValid(medOgSettings, "不允许的口服")).isFalse();
+        assertThat(orderRules.isOrderRouteValid(medOgSettings, "静推")).isTrue();
 
         MedicalOrder medOrd = medTestUtils.newMedicalOrder(
             "order_id_1", patient.getHisPatientId(), "group_id_1", "doctor_1",
@@ -82,7 +83,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
             "reviewer_1", TimeUtils.getLocalTime(2024, 9, 11), TimeUtils.getLocalTime(2024, 9, 11));
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupGenerator.generate(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId101");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_1");
@@ -98,19 +99,18 @@ public class OrderGroupGeneratorTests extends TestsBase {
             1102L, ADMISSION_STATUS_ADMITTED, deptId);
         patient.setAdmissionTime(TimeUtils.getLocalTime(2024, 9, 10));
         patient = patientRecordRepo.save(patient);
-        String onceCode = configProtoService.getConfig().getMedication().getFreqSpec().getOnceCode();
         MedicalOrder order = newOrderWithFrequency(patient, "missing_frequency", 1, frequency);
         medOrdRepo.save(order);
-        medOrdRepo.save(newOrderWithFrequency(patient, "explicit_once", 1, onceCode));
+        medOrdRepo.save(newOrderWithFrequency(patient, "explicit_once", 1, ONCE_CODE_DEFAULT));
         MedicalOrder invalidDuration = newOrderWithFrequency(patient, "invalid_duration", 99,
             frequency);
         medOrdRepo.save(invalidDuration);
 
-        List<MedicationOrderGroup> groups = orderGroupGenerator.generate(patient, medOgSettings);
+        List<MedicationOrderGroup> groups = orderGroupService.syncFromHis(patient, medOgSettings);
 
         assertThat(groups).hasSize(1);
         assertThat(groups.get(0).getOrderDurationType()).isEqualTo(1);
-        assertThat(groups.get(0).getFreqCode()).isEqualTo(onceCode);
+        assertThat(groups.get(0).getFreqCode()).isEqualTo(ONCE_CODE_DEFAULT);
         assertThat(groups.get(0).getInconsistencyExplanation()).isEmpty();
         assertThat(ProtoUtils.decodeDosageGroup(groups.get(0).getMedicationDosageGroup()).getMdCount())
             .isEqualTo(3);
@@ -121,6 +121,40 @@ public class OrderGroupGeneratorTests extends TestsBase {
             .orElseThrow();
         assertThat(storedInvalidDuration.getOrderDurationType()).isEqualTo(99);
         assertThat(storedInvalidDuration.getFreqCode()).isEqualTo(frequency);
+
+        MedOrderGroupSettingsPB changedSettings =
+            medOgSettings.toBuilder().setOnceCode("his-once-new").build();
+        MedicationOrderGroup updated =
+            orderGroupService.syncFromHis(patient, changedSettings).getFirst();
+        assertThat(updated.getId()).isEqualTo(groups.getFirst().getId());
+        assertThat(updated.getFreqCode()).isEqualTo(ONCE_CODE_DEFAULT);
+        assertThat(updated.getInconsistencyExplanation()).isEmpty();
+    }
+
+    @Test
+    @Transactional
+    public void usesConfiguredOnceCodeForMissingHisFrequency() {
+        PatientRecord patient = patientTestUtils.newPatientRecord(
+            1102L, ADMISSION_STATUS_ADMITTED, deptId);
+        patient.setAdmissionTime(TimeUtils.getLocalTime(2024, 9, 10));
+        patient = patientRecordRepo.save(patient);
+        String onceCode = "his-once-configured";
+        MedOrderGroupSettingsPB settings = medOgSettings.toBuilder()
+            .setOnceCode("  " + onceCode + " ").build();
+        settingsStore.saveMedOrderGroupSettingsPB(deptId, settings, "tester");
+        MedicalOrder missing = medOrdRepo.save(
+            newOrderWithFrequency(patient, "missing_custom_frequency", DURATION_ONE_TIME, null));
+        medOrdRepo.save(
+            newOrderWithFrequency(patient, "explicit_custom_frequency", DURATION_ONE_TIME, onceCode));
+
+        MedicationOrderGroup group = orderGroupService.syncFromHis(
+            patient, settingsStore.getMedOrderGroupSettingsPB(deptId)).getFirst();
+
+        assertThat(group.getFreqCode()).isEqualTo(onceCode);
+        assertThat(group.getInconsistencyExplanation()).isEmpty();
+        assertThat(freqRepo.existsByCode(onceCode)).isFalse();
+        assertThat(medOrdRepo.findByOrderId(missing.getOrderId()).orElseThrow().getFreqCode())
+            .isNull();
     }
 
     @ParameterizedTest
@@ -134,7 +168,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
         patient = patientRecordRepo.save(patient);
         medOrdRepo.save(newOrderWithFrequency(patient, "missing_frequency", 0, frequency));
 
-        assertThat(orderGroupGenerator.generate(patient, medOgSettings)).isEmpty();
+        assertThat(orderGroupService.syncFromHis(patient, medOgSettings)).isEmpty();
     }
 
     @Test
@@ -146,7 +180,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
         patient = patientRecordRepo.save(patient);
         medOrdRepo.save(newOrderWithFrequency(patient, "explicit_frequency", 1, "explicit_frequency_code"));
 
-        List<MedicationOrderGroup> groups = orderGroupGenerator.generate(patient, medOgSettings);
+        List<MedicationOrderGroup> groups = orderGroupService.syncFromHis(patient, medOgSettings);
 
         assertThat(groups).hasSize(1);
         assertThat(groups.get(0).getFreqCode()).isEqualTo("explicit_frequency_code");
@@ -200,7 +234,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
 
         assertThat(medOrdRepo.findByHisPatientIdAndAdmissionTime(
             "hisPatientId102", TimeUtils.getLocalTime(2024, 9, 10))).hasSize(3);
-        List<MedicationOrderGroup> orderGroups = orderGroupGenerator.generate(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
         assertThat(orderGroups).hasSize(0);
     }
 
@@ -311,7 +345,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
         assertThat(medOrdRepo.findByHisPatientIdAndAdmissionTime(
             "hisPatientId103", TimeUtils.getLocalTime(2024, 9, 10))).hasSize(15);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupGenerator.generate(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId103");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_3");
@@ -365,7 +399,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
         assertThat(medOrdRepo.findByHisPatientIdAndAdmissionTime(
             "hisPatientId104", TimeUtils.getLocalTime(2024, 9, 10))).hasSize(2);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupGenerator.generate(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId104");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_4");
@@ -424,7 +458,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
         medOrd.setCancelTime(TimeUtils.getLocalTime(2024, 9, 13));
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupGenerator.generate(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         // test running date should be after 2024-9-15
         assertThat(orderGroups.get(0).getOrderValidity()).isEqualTo(2);  // medication_order_validity_type_canceled
@@ -452,7 +486,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
 
         MedOrderGroupSettingsPB settings = medOgSettings.toBuilder()
             .setStatusCanceledTxt(canceledStatus).build();
-        List<MedicationOrderGroup> orderGroups = orderGroupGenerator.generate(patient, settings);
+        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, settings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getCancelTime()).isNull();
         assertThat(orderGroups.get(0).getOrderValidity()).isEqualTo(2);  // medication_order_validity_type_canceled
@@ -477,7 +511,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
         medOrd.setCancelTime(null);
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupGenerator.generate(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         // test running date should be after 2024-9-15
         assertThat(orderGroups.get(0).getOrderValidity()).isEqualTo(1);  // medication_order_validity_type_stopped
@@ -500,7 +534,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
             "reviewer_1", TimeUtils.getLocalTime(2024, 9, 11), TimeUtils.getLocalTime(2024, 9, 11));
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupGenerator.generate(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId107");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_7");
@@ -527,7 +561,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
         medOrd.setMedicationType("med_type_2");
         medOrd = medOrdRepo.save(medOrd);
 
-        orderGroups = orderGroupGenerator.generate(patient, medOgSettings);
+        orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId107");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_7");
@@ -573,7 +607,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
             "reviewer_1", TimeUtils.getLocalTime(2024, 9, 11), TimeUtils.getLocalTime(2024, 9, 11));
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupGenerator.generate(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId108");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_8");
@@ -585,7 +619,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
         assertThat(medOrdRepo.findByHisPatientIdAndAdmissionTime(
             "hisPatientId108", TimeUtils.getLocalTime(2024, 9, 10))).hasSize(1);
 
-        orderGroups = orderGroupGenerator.generate(patient, medOgSettings);
+        orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId108");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_8");
@@ -616,7 +650,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
             "reviewer_1", TimeUtils.getLocalTime(2024, 9, 11), TimeUtils.getLocalTime(2024, 9, 11));
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupGenerator.generate(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId110");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_9");
@@ -652,7 +686,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
                 .build())
             .build();
         final LocalDateTime orderTime = TimeUtils.getLocalTime(2024, 9, 11);
-        MedicationOrderGroup mog = orderGroupGenerator.generateNonHisOrderGroup(
+        MedicationOrderGroup mog = orderGroupService.createManualOrder(
             patient, medOgSettings, "doctor_1", "doctor_1", orderTime, orderTime, dosageGroup, "route_code_1", "route_name_1", "");
         assertThat(mog.getHisPatientId()).isEqualTo("hisPatientId109");
         assertThat(StrUtils.isBlank(mog.getGroupId())).isTrue();
@@ -717,7 +751,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
             "reviewer_1", TimeUtils.getLocalTime(2024, 9, 11), TimeUtils.getLocalTime(2024, 9, 11));
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupGenerator.generate(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId112");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_11");
@@ -762,7 +796,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
             "reviewer_1", TimeUtils.getLocalTime(2024, 9, 11), TimeUtils.getLocalTime(2024, 9, 11));
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupGenerator.generate(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId113");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_12");
@@ -792,7 +826,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
             0, "route_dose_display", "剂量显示测试途径", "reviewer_1", orderTime, orderTime));
         settingsStore.saveMedOrderGroupSettingsPB(
             deptId, medOgSettings.toBuilder().setDoseDecimalPlaces(2).build(), "admin");
-        MedicationOrderGroup original = orderGroupGenerator.generate(
+        MedicationOrderGroup original = orderGroupService.syncFromHis(
             patient, settingsStore.getMedOrderGroupSettingsPB(deptId)).getFirst();
         Long originalId = original.getId();
         int valid = enums.getMedicationOrderValidityTypeValid().getId();
@@ -804,7 +838,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
 
         settingsStore.saveMedOrderGroupSettingsPB(
             deptId, medOgSettings.toBuilder().setDoseDecimalPlaces(1).build(), "admin");
-        MedicationOrderGroup renamed = orderGroupGenerator.generate(
+        MedicationOrderGroup renamed = orderGroupService.syncFromHis(
             patient, settingsStore.getMedOrderGroupSettingsPB(deptId)).getFirst();
         assertThat(renamed.getId()).isEqualTo(originalId);
         assertThat(renamed.getOrderValidity()).isEqualTo(valid);
@@ -821,7 +855,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
 
         order.setDose(1.24);
         medOrdRepo.saveAndFlush(order);
-        MedicationOrderGroup updated = orderGroupGenerator.generate(
+        MedicationOrderGroup updated = orderGroupService.syncFromHis(
             patient, settingsStore.getMedOrderGroupSettingsPB(deptId)).getFirst();
         assertThat(updated.getId()).isNotEqualTo(originalId);
         assertThat(updated.getOrderValidity()).isEqualTo(valid);
@@ -871,13 +905,13 @@ public class OrderGroupGeneratorTests extends TestsBase {
         patient.setAdmissionTime(TimeUtils.getLocalTime(2024, 9, 10));
         patient = patientRecordRepo.save(patient);
 
-        assertThat(medCfg.isOrderTypeValid(medOgSettings, "西药", "")).isTrue();
-        assertThat(medCfg.isOrderTypeValid(medOgSettings, "中药", "")).isTrue();
-        assertThat(medCfg.isOrderTypeValid(medOgSettings, "其他", "")).isFalse();
-        assertThat(medCfg.isOrderStatusValid(medOgSettings, "未审核")).isFalse();
-        assertThat(medCfg.isOrderStatusValid(medOgSettings, "已审核")).isTrue();
-        assertThat(medCfg.isOrderRouteValid(medOgSettings, "不允许的口服")).isFalse();
-        assertThat(medCfg.isOrderRouteValid(medOgSettings, "静推")).isTrue();
+        assertThat(orderRules.isOrderTypeValid(medOgSettings, "西药", "")).isTrue();
+        assertThat(orderRules.isOrderTypeValid(medOgSettings, "中药", "")).isTrue();
+        assertThat(orderRules.isOrderTypeValid(medOgSettings, "其他", "")).isFalse();
+        assertThat(orderRules.isOrderStatusValid(medOgSettings, "未审核")).isFalse();
+        assertThat(orderRules.isOrderStatusValid(medOgSettings, "已审核")).isTrue();
+        assertThat(orderRules.isOrderRouteValid(medOgSettings, "不允许的口服")).isFalse();
+        assertThat(orderRules.isOrderRouteValid(medOgSettings, "静推")).isTrue();
 
         MedicalOrder medOrd = medTestUtils.newMedicalOrder(
             "order_id_34", patient.getHisPatientId(), "group_id_13", "doctor_1",
@@ -888,7 +922,7 @@ public class OrderGroupGeneratorTests extends TestsBase {
             "reviewer_1", TimeUtils.getLocalTime(2024, 9, 11), TimeUtils.getLocalTime(2024, 9, 11));
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupGenerator.generate(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId114");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_13");
@@ -912,18 +946,18 @@ public class OrderGroupGeneratorTests extends TestsBase {
         order.setShouldCalculateRate(false);
         medOrdRepo.save(order);
 
-        orderGroupGenerator.generate(patient, medOgSettings);
+        orderGroupService.syncFromHis(patient, medOgSettings);
         MedicationCatalog entry = catalogRepo.findByCodeAndNameAndSpecAndCompanyAndDeletedFalse(
             order.getOrderCode(), order.getOrderName(), order.getSpec(), null).orElseThrow();
         entry.setShouldCalculateRate(true);
         catalogRepo.save(entry);
-        MedicationOrderGroup configured = orderGroupGenerator.generate(patient, medOgSettings).get(0);
+        MedicationOrderGroup configured = orderGroupService.syncFromHis(patient, medOgSettings).get(0);
         assertThat(ProtoUtils.decodeDosageGroup(configured.getMedicationDosageGroup())
             .getMd(0).getShouldCalculateRate()).isTrue();
 
         entry.setDeleted(true);
         catalogRepo.save(entry);
-        MedicationOrderGroup refreshed = orderGroupGenerator.generate(patient, medOgSettings).get(0);
+        MedicationOrderGroup refreshed = orderGroupService.syncFromHis(patient, medOgSettings).get(0);
         assertThat(refreshed.getId()).isEqualTo(configured.getId());
         assertThat(refreshed.getMedicationDosageGroup())
             .isEqualTo(configured.getMedicationDosageGroup());
@@ -935,23 +969,23 @@ public class OrderGroupGeneratorTests extends TestsBase {
 
     @Test
     public void testSpecialOrderType() {
-        assertThat(medCfg.isOrderTypeValid(medOgSettings, "输血", "白蛋白")).isTrue();
-        assertThat(medCfg.isOrderTypeValid(medOgSettings, "输血", "血浆")).isTrue();
-        assertThat(medCfg.isOrderTypeValid(medOgSettings, "输血", "其他")).isFalse();
+        assertThat(orderRules.isOrderTypeValid(medOgSettings, "输血", "白蛋白")).isTrue();
+        assertThat(orderRules.isOrderTypeValid(medOgSettings, "输血", "血浆")).isTrue();
+        assertThat(orderRules.isOrderTypeValid(medOgSettings, "输血", "其他")).isFalse();
     }
 
     final private String deptId;
-    final private Integer ONE_TIME_EXECUTION_STOP_STRATEGY_IGNORE;
 
     private MedOrderGroupSettingsPB medOgSettings;
 
-    private OrderGroupGenerator orderGroupGenerator;
+    private MedicationOrderGroupService orderGroupService;
     private PatientRecordRepository patientRecordRepo;
     private MedicalOrderRepository medOrdRepo;
     private MedicationOrderGroupRepository medOrdGroupRepo;
+    private final MedicationFrequencyRepository freqRepo;
     private ConfigProtoService configProtoService;
     private final SettingsStore settingsStore;
-    private MedicationConfig medCfg;
+    private MedicationOrderRules orderRules;
     private final MedicationCatalogRepository catalogRepo;
     private PatientTestUtils patientTestUtils;
     private MedicationTestUtils medTestUtils;

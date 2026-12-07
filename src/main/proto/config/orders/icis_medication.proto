@@ -88,13 +88,6 @@ message MEnums {
     shared.EnumValue medication_type_anti_inflammatory = 3;  // 抗炎药
     shared.EnumValue medication_type_analgesics = 4;  // 镇痛药
 
-    shared.EnumValue administration_route_group_infusion_pump = 5;  // 微泵
-    shared.EnumValue administration_route_group_intravenous_drip = 6;  // 点滴
-    shared.EnumValue administration_route_group_intravenous_push = 7;  // 静推
-    shared.EnumValue administration_route_group_enteral = 8;  // 肠胃 (口服，鼻饲等都属于这一组)
-    shared.EnumValue administration_route_group_others = 9;  // 其他
-    repeated shared.EnumValue administration_route_group = 10;  // 给药途径分组
-
     shared.EnumValue order_duration_type_long_term = 11;  // 长期医嘱
     shared.EnumValue order_duration_type_one_time = 12;  // 临时医嘱
     shared.EnumValue order_duration_type_manual_entry = 13;  // 补录医嘱
@@ -103,24 +96,12 @@ message MEnums {
     shared.EnumValue medication_channel_intravenous = 15;  // 静脉
     shared.EnumValue medication_channel_nasointestinal = 16;  // 鼻肠管
 
-    shared.EnumValue medication_execution_action_type_start = 17;  // 开始
-    shared.EnumValue medication_execution_action_type_pause = 18;  // 暂停
-    shared.EnumValue medication_execution_action_type_resume = 19;  // 恢复
-    shared.EnumValue medication_execution_action_type_adjust_speed = 20;  // 调速
-    shared.EnumValue medication_execution_action_type_fast_push = 21;  // 快推
-    shared.EnumValue medication_execution_action_type_complete = 22;  // 完成
-
     shared.EnumValue medication_order_validity_type_valid = 23;  // 正常，可以继续产生医嘱执行记录
     shared.EnumValue medication_order_validity_type_stopped = 24;  // 已停止，不能继续产生医嘱执行记录
     shared.EnumValue medication_order_validity_type_canceled = 25;  // 已取消，不能继续产生医嘱执行记录
     shared.EnumValue medication_order_validity_type_overwritten = 26;  // 被新医嘱覆盖，不能继续产生医嘱执行记录
     shared.EnumValue medication_order_validity_type_duration_one_time = 27;  // 临时医嘱，不能继续产生医嘱执行记录
     shared.EnumValue medication_order_validity_type_manual_entry = 28;  // 补录医嘱，不能继续产生医嘱执行记录
-
-    // 内部枚举变量，不可更改，不进数据库
-    shared.EnumValue one_time_execution_stop_strategy_ignore = 29;  // 忽略停止时间
-    shared.EnumValue one_time_execution_stop_strategy_delete_all = 30;  // 删除所有停止的执行记录
-    shared.EnumValue one_time_execution_stop_strategy_delete_after = 31;  // 删除停止时间之后的执行记录
 
     repeated string dose_rate_unit = 32;  // 药速单位
     repeated string solid_unit = 33;  // 固体药量单位
@@ -134,14 +115,28 @@ message MedicationOrderLabelConfigPB {
     string validity_normal = 3;
     string validity_stopped = 4;
     string validity_canceled = 5;
-    string action_start = 6;
-    string action_pause = 7;
-    string action_resume = 8;
-    string action_adjust_speed = 9;
-    string action_fast_push = 10;
-    string action_complete = 11;
     string from_manual = 12;
     string superseded = 13;
+
+    // 临时医嘱停止当日处理文案，策略编号由业务模块定义。
+    string one_time_execution_stop_strategy_ignore_txt = 14;
+    string one_time_execution_stop_strategy_delete_all_txt = 15;
+    string one_time_execution_stop_strategy_delete_after_txt = 16;
+
+    // 用药执行动作文案，动作编号由业务模块定义。
+    string medication_execution_action_type_start_txt = 17;
+    string medication_execution_action_type_pause_txt = 18;
+    string medication_execution_action_type_resume_txt = 19;
+    string medication_execution_action_type_adjust_speed_txt = 20;
+    string medication_execution_action_type_fast_push_txt = 21;
+    string medication_execution_action_type_complete_txt = 22;
+
+    // 给药途径分组的空表初始化名称，日常展示从数据库读取。
+    string administration_route_group_infusion_pump_txt = 23;
+    string administration_route_group_intravenous_drip_txt = 24;
+    string administration_route_group_intravenous_push_txt = 25;
+    string administration_route_group_enteral_txt = 26;
+    string administration_route_group_others_txt = 27;
 }
 
 message MedicationOrderEnumsPB {
@@ -182,14 +177,15 @@ message MedicationFrequencySpec {
 
 message MedicationFrequencySpecs {
     repeated MedicationFrequencySpec spec = 1;
-    string once_code = 2;
+    reserved 2;
+    reserved "once_code";
 }
 
 message AdministrationRoutePB {
     string code = 1;
     string name = 2;
     int32 is_continuous = 3;
-    int32 group_id = 4;  // MEnums.administration_route_group_*
+    int32 group_id = 4;  // administration_route_groups.id
     int32 intake_type_id = 5;  // MEnums.intake_type_*
 
     // 衍生字段
@@ -201,7 +197,7 @@ message AdministrationRoutePB {
 }
 
 // dept_system_settings.settings_pb 中的用药规则，function_id = 6。
-// next id: 21
+// next id: 23
 message MedOrderGroupSettingsPB {
     // GET_MEDICAL_ORDER_SETTINGS
     SystemSettingFunctionId function_id = 1;
@@ -241,10 +237,7 @@ message MedOrderGroupSettingsPB {
     // 如果是临时医嘱，且首日执行，是否在根据下嘱时间执行
     bool check_order_time_for_one_time_execution = 10;
 
-    // 临时医嘱的stop_time的执行策略
-    //  one_time_execution_stop_strategy_ignore
-    //  one_time_execution_stop_strategy_delete_all
-    //  one_time_execution_stop_strategy_delete_after
+    // 临时医嘱停止当日的执行记录清理策略：0 忽略，1 删除全部，2 删除停止时间之后。
     int32 one_time_execution_stop_strategy = 11;
 
     // 给定[start_time, end_time], 查询未开始的执行记录时，提前查询的小时数:
@@ -289,6 +282,12 @@ message MedOrderGroupSettingsPB {
      * 新增医嘱规则
      */
     bool deny_discharged_orders = 20;  // 不允许为已出院患者新增医嘱分组
+
+    // 单次医嘱频次编码，留空使用系统默认值。
+    string once_code = 21;
+
+    // 医嘱组只含一项药品且名称命中时，不计入出入量统计中的入量。
+    repeated string medication_names_excluded_from_balance_in = 22;
 }
 
 // 医嘱入量类型
@@ -327,9 +326,6 @@ message MedicationConfigPB {
     // 安徽省二院特殊配制
     repeated string med_exe_admin_code = 12;
     repeated string diet_admin_code = 13;
-
-    // 不计入入量的药物名称：当 MedicationDosageGroupPB.md.size()==1 且 md(0).name 命中本列表时生效
-    repeated string medication_names_excluded_from_balance_in = 14;
 }
 
 ////// 报表与护理快捷项视图
@@ -340,7 +336,7 @@ message MedExeRecordSummaryPB {
     string start_time_iso8601 = 2;  // 执行开始时间，ISO8601格式
     double intake_ml = 3;  // 入量，ml
 
-    int32 intake_group_id = 4;  // 用药途径分组id，MEnums.administration_route_group_*
+    int32 intake_group_id = 4;  // 给药途径分组 ID，对应 administration_route_groups.id
     string intake_group_name = 5;  // 用药途径分组名称
     string admin_code = 6;  // 用药途径code
     string admin_name = 7;  // 用药途径名称

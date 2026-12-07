@@ -20,7 +20,6 @@ import com.jingyicare.jingyi_icis_engine.service.debug.*;
 import com.jingyicare.jingyi_icis_engine.service.doctors.*;
 import com.jingyicare.jingyi_icis_engine.service.exturls.*;
 import com.jingyicare.jingyi_icis_engine.service.lis.*;
-import com.jingyicare.jingyi_icis_engine.service.medications.MedicationService;
 import com.jingyicare.jingyi_icis_engine.service.metrics.PrometheusMetricService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
@@ -28,6 +27,9 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.nursingorders.*;
 import com.jingyicare.jingyi_icis_engine.service.nursingrecords.*;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationRateService;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.command.*;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.query.MedicationOrderQueries;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.OrderMetaService;
 import com.jingyicare.jingyi_icis_engine.service.overviews.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
@@ -70,7 +72,10 @@ public class WebApiService {
         @Autowired PatientMonMetaService patientMonMetaService,
         @Autowired DeptMonMetaService deptMonMetaService,
         @Autowired MonMetaService monMetaService,
-        @Autowired MedicationService medicationService,
+        @Autowired MedicationOrderQueries medicationOrderQueries,
+        @Autowired MedicationManualOrderCommand medicationManualOrders,
+        @Autowired MedicationExecutionCommands medicationExecution,
+        @Autowired MedicationRateService medicationRates,
         @Autowired OrderMetaService orderMetaService,
         @Autowired PatientMonitoringService patientMonitoringService,
         @Autowired BgaService bgaService,
@@ -114,7 +119,10 @@ public class WebApiService {
         this.patientMonMetaService = patientMonMetaService;
         this.deptMonMetaService = deptMonMetaService;
         this.monMetaService = monMetaService;
-        this.medicationService = medicationService;
+        this.medicationOrderQueries = medicationOrderQueries;
+        this.medicationManualOrders = medicationManualOrders;
+        this.medicationExecution = medicationExecution;
+        this.medicationRates = medicationRates;
         this.orderMetaService = orderMetaService;
         this.patientMonitoringService = patientMonitoringService;
         this.bgaService = bgaService;
@@ -672,55 +680,59 @@ public class WebApiService {
     }
 
     public GetOrderGroupsResp getOrderGroups(String getOrderGroupsReqJson) {
-        GetOrderGroupsResp resp = medicationService.getOrderGroups(getOrderGroupsReqJson);
+        GetOrderGroupsResp resp = medicationOrderQueries.getOrderGroups(getOrderGroupsReqJson);
         resp = metricService.recordApiMetrics(resp, GetOrderGroupsResp::getRt);
         return resp;
     }
 
     public GetOrderGroupResp getOrderGroup(String getOrderGroupReqJson) {
-        GetOrderGroupResp resp = medicationService.getOrderGroup(getOrderGroupReqJson);
+        GetOrderGroupResp resp = medicationOrderQueries.getOrderGroup(getOrderGroupReqJson);
         resp = metricService.recordApiMetrics(resp, GetOrderGroupResp::getRt);
         return resp;
     }
 
     public NewOrderGroupResp newOrderGroup(String newOrderGroupReqJson) {
-        NewOrderGroupResp resp = medicationService.newOrderGroup(newOrderGroupReqJson);
+        NewOrderGroupResp resp = medicationManualOrders.newOrderGroup(newOrderGroupReqJson);
         resp = metricService.recordApiMetrics(resp, NewOrderGroupResp::getRt);
         return resp;
     }
 
     public SaveOrderExeActionResp saveOrderExeAction(String saveOrderExeActionReqJson) {
-        SaveOrderExeActionResp resp = medicationService.saveOrderExeAction(saveOrderExeActionReqJson);
+        SaveOrderExeActionResp resp =
+            medicationExecution.saveOrderExeAction(saveOrderExeActionReqJson);
         resp = metricService.recordApiMetrics(resp, SaveOrderExeActionResp::getRt);
         return resp;
     }
 
     public DelOrderExeActionResp delOrderExeAction(String delOrderExeActionReqJson) {
-        DelOrderExeActionResp resp = medicationService.delOrderExeAction(delOrderExeActionReqJson);
+        DelOrderExeActionResp resp =
+            medicationExecution.delOrderExeAction(delOrderExeActionReqJson);
         resp = metricService.recordApiMetrics(resp, DelOrderExeActionResp::getRt);
         return resp;
     }
 
     public GenericResp updateExeRecord(String updateExeRecordReqJson) {
-        GenericResp resp = medicationService.updateExeRecord(updateExeRecordReqJson);
+        GenericResp resp = medicationExecution.updateExeRecord(updateExeRecordReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
 
     public GenericResp delExeRecord(String delExeRecordReqJson) {
-        GenericResp resp = medicationService.delExeRecord(delExeRecordReqJson);
+        GenericResp resp = medicationExecution.delExeRecord(delExeRecordReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
 
     public GetDeletedExeRecordsResp getDeletedExeRecords(String getDeletedExeRecordsReqJson) {
-        GetDeletedExeRecordsResp resp = medicationService.getDeletedExeRecords(getDeletedExeRecordsReqJson);
+        GetDeletedExeRecordsResp resp =
+            medicationOrderQueries.getDeletedExeRecords(getDeletedExeRecordsReqJson);
         resp = metricService.recordApiMetrics(resp, GetDeletedExeRecordsResp::getRt);
         return resp;
     }
 
     public GenericResp revertDeletedExeRecord(String revertDeletedExeRecordReqJson) {
-        GenericResp resp = medicationService.revertDeletedExeRecord(revertDeletedExeRecordReqJson);
+        GenericResp resp =
+            medicationExecution.revertDeletedExeRecord(revertDeletedExeRecordReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
@@ -884,13 +896,13 @@ public class WebApiService {
     }
 
     public GetMedicationRateInputsResp getMedicationRateInputs(String requestJson) {
-        GetMedicationRateInputsResp resp = medicationService.getMedicationRateInputs(requestJson);
+        GetMedicationRateInputsResp resp = medicationRates.getMedicationRateInputs(requestJson);
         resp = metricService.recordApiMetrics(resp, GetMedicationRateInputsResp::getRt);
         return resp;
     }
 
     public CalcMedRateResp calcMedRate(String calcMedRateReqJson) {
-        CalcMedRateResp resp = medicationService.calcMedRate(calcMedRateReqJson);
+        CalcMedRateResp resp = medicationRates.calcMedRate(calcMedRateReqJson);
         resp = metricService.recordApiMetrics(resp, CalcMedRateResp::getRt);
         return resp;
     }
@@ -2234,7 +2246,7 @@ public class WebApiService {
 
         // String reqJson = "{\"pid\":\"1\",\"dosageGroup\":{\"md\":[{\"code\":\"单药物1-长嘱-一日2次-点滴\",\"name\":\"单药物1-长嘱-一日2次-点滴\",\"spec\":\"100ml/袋\",\"dose\":1000,\"doseUnit\":\"ml\",\"intakeVolMl\":1000},{\"code\":\"med006\",\"name\":\"广谱抗菌药1\",\"spec\":\"2mg/粒\",\"dose\":11,\"doseUnit\":\"mg\",\"nameInitials\":\"gpkjy1\"},{\"code\":\"单药物1-长嘱-一日2次-点滴\",\"name\":\"单药物1-长嘱-一日2次-点滴\",\"spec\":\"100ml/袋\",\"dose\":1000,\"doseUnit\":\"ml\",\"intakeVolMl\":1000,\"nameInitials\":\"dyw1-zz-yr2c-dd\"}],\"displayName\":\"单药物1-长嘱-一日2次-点滴\"}}";
         // System.out.println(ProtoUtils.protoToJson(
-        //     medicationService.getMedicationRateInputs(reqJson)));
+        //     medicationRates.getMedicationRateInputs(reqJson)));
 
         // QcTablePB tbl = QcTablePB.newBuilder()
         //     .setTitle("test title")
@@ -2265,7 +2277,10 @@ public class WebApiService {
     private PatientMonMetaService patientMonMetaService;
     private final DeptMonMetaService deptMonMetaService;
     private final MonMetaService monMetaService;
-    private MedicationService medicationService;
+    private final MedicationOrderQueries medicationOrderQueries;
+    private final MedicationManualOrderCommand medicationManualOrders;
+    private final MedicationExecutionCommands medicationExecution;
+    private final MedicationRateService medicationRates;
     private final OrderMetaService orderMetaService;
     private PatientMonitoringService patientMonitoringService;
     private BgaService bgaService;

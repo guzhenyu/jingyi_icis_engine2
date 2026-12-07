@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Test;
@@ -43,13 +44,13 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGro
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosageGroupPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosagePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
-import com.jingyicare.jingyi_icis_engine.repository.medications.AdministrationRouteRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionActionRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionRecordStatRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationOrderGroupRepository;
-import com.jingyicare.jingyi_icis_engine.service.medications.MedMonitoringService;
-import com.jingyicare.jingyi_icis_engine.service.medications.MedicationConfig;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderRules;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
@@ -136,8 +137,8 @@ public class MedexeRecordsDataSourceHandlerTests {
         ctx.withStats(List.of());
         ctx.withActions(List.of(action(501L, 301L, START_UTC.plusHours(2), 0d)));
         when(ctx.medMonitoringService.getDosageGroupPB(group, record)).thenReturn(dosage);
-        MedMonitoringService.FluidIntakeData intake =
-            new MedMonitoringService.FluidIntakeData(100d, END_UTC, "UTC");
+        MedicationIntakeService.FluidIntakeData intake =
+            new MedicationIntakeService.FluidIntakeData(100d, END_UTC, "UTC");
         intake.intakeMap = Map.of(START_UTC.plusHours(2), 7d);
         when(ctx.medMonitoringService.calcFluidIntakeImpl(eq(true), eq(dosage), any(), eq(END_UTC)))
             .thenReturn(intake);
@@ -491,10 +492,12 @@ public class MedexeRecordsDataSourceHandlerTests {
         private final MedicationExecutionRecordStatRepository statRepo = mock(MedicationExecutionRecordStatRepository.class);
         private final MedicationOrderGroupRepository orderGroupRepo = mock(MedicationOrderGroupRepository.class);
         private final MedicationExecutionActionRepository actionRepo = mock(MedicationExecutionActionRepository.class);
-        private final AdministrationRouteRepository routeRepo = mock(AdministrationRouteRepository.class);
-        private final MedicationConfig medConfig = mock(MedicationConfig.class);
+        private final AdministrationReader administrationReader =
+            mock(AdministrationReader.class);
+        private final MedicationOrderRules medicationOrderRules = mock(MedicationOrderRules.class);
         private final SettingsStore settingsStore = mock(SettingsStore.class);
-        private final MedMonitoringService medMonitoringService = mock(MedMonitoringService.class);
+        private final MedicationIntakeService medMonitoringService =
+            mock(MedicationIntakeService.class);
         private LocalDateTime startUtc = START_UTC;
         private LocalDateTime endUtc = END_UTC;
 
@@ -519,7 +522,7 @@ public class MedexeRecordsDataSourceHandlerTests {
             });
             when(settingsStore.getMedOrderGroupSettingsPB(any()))
                 .thenReturn(MedOrderGroupSettingsPB.getDefaultInstance());
-            when(medConfig.getDosageGroupDisplayName(
+            when(medicationOrderRules.getDosageGroupDisplayName(
                 any(MedOrderGroupSettingsPB.class), any(MedicationDosageGroupPB.class)))
                 .thenAnswer(invocation -> invocation.<MedicationDosageGroupPB>getArgument(1).getDisplayName());
         }
@@ -534,8 +537,8 @@ public class MedexeRecordsDataSourceHandlerTests {
                 statRepo,
                 orderGroupRepo,
                 actionRepo,
-                routeRepo,
-                medConfig,
+                administrationReader,
+                medicationOrderRules,
                 settingsStore,
                 medMonitoringService,
                 properties,
@@ -565,8 +568,10 @@ public class MedexeRecordsDataSourceHandlerTests {
         }
 
         private void withRoutes(AdministrationRoute... routes) {
-            List<String> codes = List.of(routes).stream().map(AdministrationRoute::getCode).toList();
-            when(routeRepo.findByDeptIdAndCodeIn("patient-dept", codes)).thenReturn(List.of(routes));
+            Set<String> codes = List.of(routes).stream()
+                .map(AdministrationRoute::getCode).collect(Collectors.toSet());
+            when(administrationReader.listConfiguredRoutes("patient-dept", codes))
+                .thenReturn(List.of(routes));
         }
 
         private void withStats(List<MedicationExecutionRecordStat> stats) {

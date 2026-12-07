@@ -19,15 +19,14 @@ import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.AdministrationRoutePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.IntakeTypePB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MEnums;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.EnumValue;
 import com.jingyicare.jingyi_icis_engine.repository.medications.AdministrationRouteGroupRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.AdministrationRouteRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.IntakeTypeRepository;
-import com.jingyicare.jingyi_icis_engine.service.ProtoConfig;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaReader;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
@@ -42,7 +41,7 @@ public class AdministrationCommand {
         MonMetaReader monMetaReader,
         UserQuery userQuery,
         LockExecutor lockExecutor,
-        ProtoConfig protoConfig
+        MedicationOrderEnums orderEnums
     ) {
         this.routeRepository = routeRepository;
         this.routeGroupRepository = routeGroupRepository;
@@ -50,17 +49,15 @@ public class AdministrationCommand {
         this.monMetaReader = monMetaReader;
         this.userQuery = userQuery;
         this.lockExecutor = lockExecutor;
-        MEnums enums = protoConfig.getConfig().getMedication().getEnums();
-        this.otherRouteGroupId = enums.getAdministrationRouteGroupOthers().getId();
-        this.reservedRouteGroupIds = AdministrationMapper.requiredRouteGroups(enums).stream()
+        this.defaultRouteGroups = orderEnums.listDefaultAdministrationRouteGroups();
+        this.reservedRouteGroupIds = defaultRouteGroups.stream()
             .map(EnumValue::getId).collect(Collectors.toUnmodifiableSet());
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void ensureRouteExists(String deptId, String routeCode, String routeName) {
         if (routeRepository.findByDeptIdAndCode(deptId, routeCode).isEmpty()) {
-            routeRepository.save(
-                AdministrationMapper.defaultRoute(deptId, routeCode, routeName, otherRouteGroupId));
+            routeRepository.save(AdministrationMapper.defaultRoute(deptId, routeCode, routeName));
         }
     }
 
@@ -232,9 +229,7 @@ public class AdministrationCommand {
         });
     }
 
-    public void initializeIfEmpty(
-        List<EnumValue> groupDefaults, List<IntakeTypePB> intakeDefaults
-    ) {
+    public void initializeIfEmpty(List<IntakeTypePB> intakeDefaults) {
         List<String> lockKeys = List.of(LockKeys.administrationMetadata(), LockKeys.monitoringParam());
         lockExecutor.execute(lockKeys, () -> {
             boolean initializeIntakeTypes = intakeTypeRepository.count() == 0;
@@ -253,7 +248,7 @@ public class AdministrationCommand {
             Set<Integer> existingGroupIds = routeGroupRepository.findAll().stream()
                 .map(AdministrationRouteGroup::getId).collect(Collectors.toSet());
             if (existingGroupIds.isEmpty()) {
-                routeGroupRepository.saveAll(groupDefaults.stream()
+                routeGroupRepository.saveAll(defaultRouteGroups.stream()
                     .map(AdministrationMapper::toRouteGroupEntity).toList());
             } else {
                 List<Integer> missingGroupIds = reservedRouteGroupIds.stream()
@@ -305,6 +300,6 @@ public class AdministrationCommand {
     private final MonMetaReader monMetaReader;
     private final UserQuery userQuery;
     private final LockExecutor lockExecutor;
-    private final int otherRouteGroupId;
+    private final List<EnumValue> defaultRouteGroups;
     private final Set<Integer> reservedRouteGroupIds;
 }

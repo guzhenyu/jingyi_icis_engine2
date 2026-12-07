@@ -45,10 +45,10 @@ import com.jingyicare.jingyi_icis_engine.repository.settings.BalanceStatsShiftRe
 import com.jingyicare.jingyi_icis_engine.repository.tubes.*;
 import com.jingyicare.jingyi_icis_engine.repository.users.AccountRepository;
 import com.jingyicare.jingyi_icis_engine.service.*;
-import com.jingyicare.jingyi_icis_engine.service.medications.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.*;
@@ -73,7 +73,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         @Autowired PatientMonMetaService patientMonMetaService,
         @Autowired PatientMonitoringService patientMonitoringService,
         @Autowired BalanceCalculator balanceCalculator,
-        @Autowired MedReportUtils medReportUtils,
+        @Autowired MedicationIntakeReportReader intakeReports,
         @Autowired PatientTubeImpl patientTubeImpl,
         @Autowired PatientNursingReportInvalidationService pnrUtils,
         @Autowired Ah2NursingReportCacheService ah2ReportCacheService,
@@ -114,7 +114,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         this.patientMonMetaService = patientMonMetaService;
         this.patientMonitoringService = patientMonitoringService;
         this.balanceCalculator = balanceCalculator;
-        this.medReportUtils = medReportUtils;
+        this.intakeReports = intakeReports;
         this.patientTubeImpl = patientTubeImpl;
         this.pnrUtils = pnrUtils;
         this.ah2ReportCacheService = ah2ReportCacheService;
@@ -998,7 +998,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         Long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
         LocalDateTime calcTimeUtc, Map<LocalDateTime, PatientData> patientDataMap
     ) {
-        for (MedExeRecordSummaryPB exeSum : medReportUtils.generateMedExeRecordSummaryList(
+        for (MedExeRecordSummaryPB exeSum : intakeReports.generateMedExeRecordSummaryList(
             pid, deptId, startUtc, endUtc, calcTimeUtc, false/*useOverlapWindow*/
         )) {
             LocalDateTime effectiveTime = TimeUtils.fromIso8601String(
@@ -2148,7 +2148,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     private final PatientMonMetaService patientMonMetaService;
     private final PatientMonitoringService patientMonitoringService;
     private final BalanceCalculator balanceCalculator;
-    private final MedReportUtils medReportUtils;
+    private final MedicationIntakeReportReader intakeReports;
     private final PatientTubeImpl patientTubeImpl;
     private final PatientNursingReportInvalidationService pnrUtils;
     private final Ah2NursingReportCacheService ah2ReportCacheService;

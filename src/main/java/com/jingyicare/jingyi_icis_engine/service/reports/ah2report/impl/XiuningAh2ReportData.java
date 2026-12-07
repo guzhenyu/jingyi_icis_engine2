@@ -43,10 +43,12 @@ import com.jingyicare.jingyi_icis_engine.repository.settings.BalanceStatsShiftRe
 import com.jingyicare.jingyi_icis_engine.repository.tubes.*;
 import com.jingyicare.jingyi_icis_engine.repository.users.AccountRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
-import com.jingyicare.jingyi_icis_engine.service.medications.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderRules;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.*;
@@ -84,12 +86,12 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         @Autowired BalanceStatsShiftRepository balanceStatsShiftRepo,
         @Autowired MedicationExecutionRecordRepository medExeRecordRepo,
         @Autowired MedicationOrderGroupRepository medOrderGroupRepo,
-        @Autowired AdministrationRouteRepository routeRepo,
-        @Autowired MedMonitoringService medMonitoringService,
+        @Autowired AdministrationReader administrationReader,
+        @Autowired MedicationIntakeService medMonitoringService,
         @Autowired PatientBgaRecordRepository pbgarRepo,
         @Autowired PatientBgaRecordDetailRepository pbgardRepo,
         @Autowired SettingsStore settingsStore,
-        @Autowired MedicationConfig medConfig,
+        @Autowired MedicationOrderRules medicationOrderRules,
         @Autowired PatientSettingsRepository patientSettingsRepository
     ) {
         this.ZONE_ID = protoService.getConfig().getZoneId();
@@ -115,12 +117,12 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         this.balanceStatsShiftRepo = balanceStatsShiftRepo;
         this.medExeRecordRepo = medExeRecordRepo;
         this.medOrderGroupRepo = medOrderGroupRepo;
-        this.routeRepo = routeRepo;
+        this.administrationReader = administrationReader;
         this.medMonitoringService = medMonitoringService;
         this.pbgarRepo = pbgarRepo;
         this.pbgardRepo = pbgardRepo;
         this.settingsStore = settingsStore;
-        this.medConfig = medConfig;
+        this.medicationOrderRules = medicationOrderRules;
         this.patientSettingsRepository = patientSettingsRepository;
     }
 
@@ -1163,7 +1165,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     private Map<String, AdministrationRoute> getRouteMap(String deptId) {
         if (StrUtils.isBlank(deptId)) return new HashMap<>();
         Map<String, AdministrationRoute> result = new HashMap<>();
-        for (AdministrationRoute route : routeRepo.findByDeptId(deptId)) {
+        for (AdministrationRoute route : administrationReader.listConfiguredRoutes(deptId)) {
             if (route == null || StrUtils.isBlank(route.getCode()) || !Boolean.TRUE.equals(route.getIsValid())) continue;
             result.put(route.getCode(), route);
         }
@@ -1174,7 +1176,8 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         MedicationDosageGroupPB dosageGroup, String routeName,
         MedOrderGroupSettingsPB medOrderGroupSettings
     ) {
-        String displayName = medConfig.getDosageGroupDisplayName(medOrderGroupSettings, dosageGroup);
+        String displayName =
+            medicationOrderRules.getDosageGroupDisplayName(medOrderGroupSettings, dosageGroup);
         if (StrUtils.isBlank(displayName)) return "";
         double intakeVolMl = dosageGroup.getMdList().stream()
             .mapToDouble(MedicationDosagePB::getIntakeVolMl)
@@ -1724,12 +1727,12 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     private final BalanceStatsShiftRepository balanceStatsShiftRepo;
     private final MedicationExecutionRecordRepository medExeRecordRepo;
     private final MedicationOrderGroupRepository medOrderGroupRepo;
-    private final AdministrationRouteRepository routeRepo;
-    private final MedMonitoringService medMonitoringService;
+    private final AdministrationReader administrationReader;
+    private final MedicationIntakeService medMonitoringService;
     private final PatientBgaRecordRepository pbgarRepo;
     private final PatientBgaRecordDetailRepository pbgardRepo;
     private final SettingsStore settingsStore;
-    private final MedicationConfig medConfig;
+    private final MedicationOrderRules medicationOrderRules;
     private final PatientSettingsRepository patientSettingsRepository;
     private Map<String, Long> accountIdToPk;
 

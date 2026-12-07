@@ -1,5 +1,6 @@
-package com.jingyicare.jingyi_icis_engine.service.medications;
+package com.jingyicare.jingyi_icis_engine.service.orders.medication.intake;
 
+import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.LocalDateTime;
@@ -37,6 +38,9 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.command.*;
+import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.testutils.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
@@ -49,7 +53,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     private static final LocalDateTime DAY = LocalDateTime.of(2025, 9, 17, 0, 0);
 
     @Autowired private ConfigProtoService protoService;
-    @Autowired private MedicationService medService;
+    @Autowired private MedicationExecutionCommands commands;
     @Autowired private PatientMonitoringService monitoringService;
     @Autowired private DeptMonMetaService deptMonMetaService;
     @Autowired private PatientRecordRepository patientRepo;
@@ -64,13 +68,11 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     @Autowired private DeptMonitoringGroupParamRepository groupParamRepo;
 
     private PatientRecord patient;
-    private MEnums enums;
 
     @BeforeEach
     void initialize() {
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
             "admin", null, AuthorityUtils.createAuthorityList("ROLE_1")));
-        enums = protoService.getConfig().getMedication().getEnums();
         patient = PatientTestUtils.newPatientRecord(NEXT_PID.incrementAndGet(), 1, DEPT_ID);
         patient.setAdmissionTime(DAY.minusDays(1));
         patient = patientRepo.save(patient);
@@ -104,7 +106,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
             if (routeRepo.findByDeptIdAndCode(DEPT_ID, code).isEmpty()) {
                 routeRepo.save(MedicationTestUtils.newAdministrationRoute(
                     DEPT_ID, code, code, continuous,
-                    enums.getAdministrationRouteGroupOthers().getId(), intakeType, true));
+                    ADMINISTRATION_ROUTE_GROUP_OTHERS, intakeType, true));
             }
         }
     }
@@ -118,7 +120,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     @ValueSource(ints = {13, 15})
     void movingBolusToAnotherHourRemovesOriginalIntake(int newHour) {
         long recordId = newExecution(false, 3000);
-        int complete = enums.getMedicationExecutionActionTypeComplete().getId();
+        int complete = MedicationOrderEnums.ACTION_TYPE_COMPLETE;
         MedicationExecutionRecordViewPB initial =
             saveAction(recordId, 0, complete, at(14, 21), 100, 0);
         assertBalance(Map.of(at(14, 0), 100.0));
@@ -134,9 +136,9 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     @ValueSource(booleans = {false, true})
     void shorteningContinuousExecutionRemovesTrailingHours(boolean complete) {
         long recordId = newExecution(true, 3000);
-        saveAction(recordId, 0, enums.getMedicationExecutionActionTypeStart().getId(), at(12, 0), 0, 60);
-        int stopType = complete ? enums.getMedicationExecutionActionTypeComplete().getId()
-            : enums.getMedicationExecutionActionTypePause().getId();
+        saveAction(recordId, 0, MedicationOrderEnums.ACTION_TYPE_START, at(12, 0), 0, 60);
+        int stopType = complete ? MedicationOrderEnums.ACTION_TYPE_COMPLETE
+            : MedicationOrderEnums.ACTION_TYPE_PAUSE;
         MedicationExecutionRecordViewPB initial =
             saveAction(recordId, 0, stopType, at(15, 21), 0, 0);
         assertBalance(Map.of(at(12, 0), 60.0, at(13, 0), 60.0, at(14, 0), 60.0, at(15, 0), 21.0));
@@ -153,7 +155,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     @Test
     void movingContinuousStartRemovesPreviousHours() {
         long recordId = newExecution(true, 60);
-        int start = enums.getMedicationExecutionActionTypeStart().getId();
+        int start = MedicationOrderEnums.ACTION_TYPE_START;
         MedicationExecutionRecordViewPB initial = saveAction(recordId, 0, start, at(12, 0), 0, 60);
         assertBalance(Map.of(at(12, 0), 60.0));
 
@@ -164,7 +166,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
 
     @Test
     void reschedulingPreservesOtherMedicationInOriginalHour() {
-        int complete = enums.getMedicationExecutionActionTypeComplete().getId();
+        int complete = MedicationOrderEnums.ACTION_TYPE_COMPLETE;
         long recordId = newExecution(false, 3000);
         MedicationExecutionRecordViewPB initial =
             saveAction(recordId, 0, complete, at(14, 21), 100, 0);
@@ -180,11 +182,11 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     void changingCompletionToFastPushClearsCompletedStatistics() {
         long recordId = newExecution(false, 3000);
         MedicationExecutionRecordViewPB initial = saveAction(recordId, 0,
-            enums.getMedicationExecutionActionTypeComplete().getId(), at(14, 21), 100, 0);
+            MedicationOrderEnums.ACTION_TYPE_COMPLETE, at(14, 21), 100, 0);
         assertBalance(Map.of(at(14, 0), 100.0));
 
         saveAction(recordId, lastActionId(initial),
-            enums.getMedicationExecutionActionTypeFastPush().getId(), at(13, 21), 80, 0);
+            MedicationOrderEnums.ACTION_TYPE_FAST_PUSH, at(13, 21), 80, 0);
 
         assertBalance(Map.of(at(13, 0), 80.0));
         assertThat(statRepo.findByExeRecordId(recordId)).isEmpty();
@@ -193,7 +195,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     @Test
     void movingBolusAcrossDaysRemovesPreviousDayIntake() {
         long recordId = newExecution(false, 3000);
-        int complete = enums.getMedicationExecutionActionTypeComplete().getId();
+        int complete = MedicationOrderEnums.ACTION_TYPE_COMPLETE;
         MedicationExecutionRecordViewPB initial =
             saveAction(recordId, 0, complete, at(14, 21), 100, 0);
         assertBalance(Map.of(at(14, 0), 100.0));
@@ -206,7 +208,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     @Test
     void repeatedEditWithinSameHourDoesNotDuplicateIntake() {
         long recordId = newExecution(false, 3000);
-        int complete = enums.getMedicationExecutionActionTypeComplete().getId();
+        int complete = MedicationOrderEnums.ACTION_TYPE_COMPLETE;
         MedicationExecutionRecordViewPB initial =
             saveAction(recordId, 0, complete, at(14, 21), 100, 0);
         assertBalance(Map.of(at(14, 0), 100.0));
@@ -220,23 +222,60 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     @Test
     void bolusExactlyAtShiftStartIsRefreshedBeforeNextQuery() {
         saveAction(newExecution(false, 3000), 0,
-            enums.getMedicationExecutionActionTypeComplete().getId(), at(8, 0), 100, 0);
+            MedicationOrderEnums.ACTION_TYPE_COMPLETE, at(8, 0), 100, 0);
 
         assertBalance(Map.of(at(8, 0), 100.0));
     }
 
+    @Test
+    void departmentExcludesOnlyExactSingleMedicationFromBalance() {
+        String medicationName = "甘露醇注射液";
+        MedOrderGroupSettingsPB original = settingsStore.getMedOrderGroupSettingsPB(DEPT_ID);
+        MedOrderGroupSettingsPB configured = original.toBuilder()
+            .addMedicationNamesExcludedFromBalanceIn(" " + medicationName + " ").build();
+        assertThat(settingsStore.saveMedOrderGroupSettingsPB(DEPT_ID, configured, "admin"))
+            .isEqualTo(StatusCode.OK);
+        try {
+            int complete = MedicationOrderEnums.ACTION_TYPE_COMPLETE;
+            long excluded = newExecution(false, 3000, List.of(medicationName));
+            MedicationExecutionRecordViewPB result =
+                saveAction(excluded, 0, complete, at(14, 21), 100, 0);
+            assertStoredBalance(Map.of());
+            assertThat(result.getIntake().getIntakeRecordList())
+                .extracting(record -> record.getMl()).containsExactly(100.0);
+            assertThat(statRepo.findByExeRecordId(excluded))
+                .extracting(MedicationExecutionRecordStat::getConsumedMl).containsExactly(100.0);
+
+            long mixed = newExecution(false, 3000, List.of(medicationName, "氯化钠注射液"));
+            saveAction(mixed, 0, complete, at(14, 30), 60, 0);
+            long similarName = newExecution(false, 3000, List.of("复方" + medicationName));
+            saveAction(similarName, 0, complete, at(15, 30), 40, 0);
+
+            assertBalance(Map.of(at(14, 0), 60.0, at(15, 0), 40.0));
+        } finally {
+            settingsStore.saveMedOrderGroupSettingsPB(DEPT_ID, original, "admin");
+        }
+    }
+
     private long newExecution(boolean continuous, double volume) {
+        return newExecution(continuous, volume, List.of("测试输液"));
+    }
+
+    private long newExecution(boolean continuous, double volume, List<String> names) {
+        MedicationDosageGroupPB.Builder dosageGroup = MedicationDosageGroupPB.newBuilder();
+        for (String name : names) {
+            dosageGroup.addMd(MedicationDosagePB.newBuilder().setCode("reschedule_drug")
+                .setName(name).setIntakeVolMl(volume));
+        }
         String route = routeCode(continuous);
         MedicationOrderGroup group = groupRepo.save(MedicationOrderGroup.builder()
             .patientId(patient.getId()).hisPatientId(patient.getHisPatientId())
             .deptId(DEPT_ID).groupId("")
             .orderType("西药").status("已审核").orderTime(DAY).planTime(DAY)
             .orderValidity(0).orderDurationType(1).fromManual(true)
-            .freqCode(protoService.getConfig().getMedication().getFreqSpec().getOnceCode())
+            .freqCode(MedicationOrderEnums.ONCE_CODE_DEFAULT)
             .administrationRouteCode(route).administrationRouteName(route)
-            .medicationDosageGroup(ProtoUtils.encodeDosageGroup(MedicationDosageGroupPB.newBuilder()
-                .addMd(MedicationDosagePB.newBuilder().setCode("reschedule_drug")
-                    .setName("测试输液").setIntakeVolMl(volume)).build()))
+            .medicationDosageGroup(ProtoUtils.encodeDosageGroup(dosageGroup.build()))
             .createdAt(DAY).build());
         return recordRepo.save(MedicationExecutionRecord.builder()
             .patientId(patient.getId()).medicationOrderGroupId(group.getId()).hisOrderGroupId(group.getGroupId())
@@ -247,7 +286,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     private MedicationExecutionRecordViewPB saveAction(long recordId, long actionId, int type,
         LocalDateTime time, double volume, double rate
     ) {
-        SaveOrderExeActionResp response = medService.saveOrderExeAction(ProtoUtils.protoToJson(
+        SaveOrderExeActionResp response = commands.saveOrderExeAction(ProtoUtils.protoToJson(
             SaveOrderExeActionReq.newBuilder().setMedExeRecId(recordId).setActionId(actionId)
                 .setActionType(type).setCreatedAtIso8601(TimeUtils.toIso8601String(time, "UTC"))
                 .setIntakeVolMl(volume).setAdministrationRate(rate).build()));
@@ -315,4 +354,5 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     }
 
     @Autowired private LockExecutor lockExecutor;
+    @Autowired private SettingsStore settingsStore;
 }

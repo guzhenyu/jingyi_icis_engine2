@@ -43,10 +43,10 @@ import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordReposi
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.lis.*;
-import com.jingyicare.jingyi_icis_engine.service.medications.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.PatientNursingReportInvalidationService;
@@ -67,7 +67,7 @@ public class NursingRecordService {
         @Autowired ConfigProtoService protoService,
         @Autowired UserQuery userQuery,
         @Autowired PatientReader patientReader,
-        @Autowired MedReportUtils medReportUtils,
+        @Autowired MedicationIntakeReportReader intakeReports,
         @Autowired MonitoringConfig monitoringConfig,
         @Autowired DeptMonMetaReader deptMonMetaReader,
         @Autowired PatientMonMetaService patientMonMetaService,
@@ -92,7 +92,7 @@ public class NursingRecordService {
         this.configPb = protoService.getConfig().getNursingRecord();
         this.userQuery = userQuery;
         this.patientReader = patientReader;
-        this.medReportUtils = medReportUtils;
+        this.intakeReports = intakeReports;
         this.monitoringConfig = monitoringConfig;
         this.deptMonMetaReader = deptMonMetaReader;
         this.patientMonMetaService = patientMonMetaService;
@@ -472,7 +472,7 @@ public class NursingRecordService {
         final String deptId = patientRecord.getDeptId();
 
         // 获取执行医嘱
-        List<MedExeRecordSummaryPB> mrsList = medReportUtils.generateMedExeRecordSummaryList(
+        List<MedExeRecordSummaryPB> mrsList = intakeReports.generateMedExeRecordSummaryList(
             pid, deptId, startTime, endTime, TimeUtils.getNowUtc(), false
         ).stream()
         .sorted(Comparator.comparing(MedExeRecordSummaryPB::getIntakeGroupId)
@@ -968,7 +968,7 @@ public class NursingRecordService {
     private final NursingRecordConfigPB configPb;
     private final UserQuery userQuery;
     private final PatientReader patientReader;
-    private final MedReportUtils medReportUtils;
+    private final MedicationIntakeReportReader intakeReports;
     private final MonitoringConfig monitoringConfig;
     private final DeptMonMetaReader deptMonMetaReader;
     private final PatientMonMetaService patientMonMetaService;

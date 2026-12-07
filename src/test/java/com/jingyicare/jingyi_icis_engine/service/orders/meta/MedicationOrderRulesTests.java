@@ -1,6 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.service.orders.meta;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -24,6 +25,7 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetAppSettingsResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetMedOrderGroupSettingsResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.EnumValue;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.GenericResp;
 import com.jingyicare.jingyi_icis_engine.service.ProtoConfig;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
@@ -61,8 +63,31 @@ class MedicationOrderRulesTests extends TestsBase {
 
         assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertThat(response.getSettings()).isEqualTo(defaults());
-        assertThat(response.getStopStrategyOptionsCount()).isEqualTo(3);
+        assertThat(response.getStopStrategyOptionsList())
+            .extracting(EnumValue::getId, EnumValue::getName)
+            .containsExactly(
+                tuple(0, "忽略停止时间"),
+                tuple(1, "删除所有停止的执行记录"),
+                tuple(2, "删除停止时间之后的执行记录"));
         assertThat(store.hasDeptSettings(DEPT, SETTINGS_ID)).isFalse();
+    }
+
+    @Test
+    void savesAllStopStrategyIdsAndRejectsAnUnknownId() throws Exception {
+        for (int strategy : List.of(1, 2, 0)) {
+            assertThat(update("""
+                "settings": {"oneTimeExecutionStopStrategy":%d},
+                "changedField":["oneTimeExecutionStopStrategy"]
+                """.formatted(strategy)).getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+            assertThat(read().getSettings().getOneTimeExecutionStopStrategy()).isEqualTo(strategy);
+        }
+
+        assertThat(update("""
+            "settings": {"oneTimeExecutionStopStrategy":3},
+            "changedField":["oneTimeExecutionStopStrategy"]
+            """).getRt().getCode()).isEqualTo(StatusCode.INVALID_PARAM_VALUE_VALUE);
+        assertThat(store.getMedOrderGroupSettingsPB(DEPT).getOneTimeExecutionStopStrategy())
+            .isZero();
     }
 
     @Test
@@ -96,6 +121,58 @@ class MedicationOrderRulesTests extends TestsBase {
             .addSpecialOrderType(MedOrderGroupSettingsPB.SpecialOrderTypePB.newBuilder()
                 .setName("特殊类").addKeyword("关键词"))
             .build());
+    }
+
+    @Test
+    void savesAndClearsOnceCodeWithoutChangingOtherDepartmentRules() throws Exception {
+        MedOrderGroupSettingsPB original = read().getSettings();
+
+        assertThat(update("""
+            "settings": {"onceCode":"  ICU_ONCE  "}, "changedField":["onceCode"]
+            """).getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        MedOrderGroupSettingsPB customized = original.toBuilder().setOnceCode("ICU_ONCE").build();
+        assertThat(read().getSettings()).isEqualTo(customized);
+
+        assertThat(update("""
+            "settings": {"onceCode":"%s"}, "changedField":["onceCode"]
+            """.formatted("x".repeat(256))).getRt().getCode())
+            .isEqualTo(StatusCode.INVALID_PARAM_VALUE_VALUE);
+        assertThat(read().getSettings()).isEqualTo(customized);
+
+        assertThat(update("""
+            "settings": {"onceCode":""}, "changedField":["onceCode"]
+            """).getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(store.getMedOrderGroupSettingsPB(DEPT))
+            .isEqualTo(original.toBuilder().clearOnceCode().build());
+    }
+
+    @Test
+    void savesAndClearsMedicationBalanceExclusionsWithoutChangingOtherRules() throws Exception {
+        MedOrderGroupSettingsPB original = read().getSettings();
+
+        assertThat(update("""
+            "settings": {"medicationNamesExcludedFromBalanceIn":["甘露醇注射液","测试药品"]},
+            "changedField":["medicationNamesExcludedFromBalanceIn"]
+            """).getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        MedOrderGroupSettingsPB customized = original.toBuilder()
+            .clearMedicationNamesExcludedFromBalanceIn()
+            .addAllMedicationNamesExcludedFromBalanceIn(List.of("甘露醇注射液", "测试药品"))
+            .build();
+        assertThat(read().getSettings()).isEqualTo(customized);
+        assertThat(store.getMedOrderGroupSettingsPB(DEPT)).isEqualTo(customized);
+
+        assertThat(update("""
+            "settings": {"medicationNamesExcludedFromBalanceIn":[" "]},
+            "changedField":["medicationNamesExcludedFromBalanceIn"]
+            """).getRt().getCode()).isEqualTo(StatusCode.INVALID_PARAM_VALUE_VALUE);
+        assertThat(read().getSettings()).isEqualTo(customized);
+
+        assertThat(update("""
+            "settings": {"medicationNamesExcludedFromBalanceIn":[]},
+            "changedField":["medicationNamesExcludedFromBalanceIn"]
+            """).getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(read().getSettings()).isEqualTo(original.toBuilder()
+            .clearMedicationNamesExcludedFromBalanceIn().build());
     }
 
     @Test

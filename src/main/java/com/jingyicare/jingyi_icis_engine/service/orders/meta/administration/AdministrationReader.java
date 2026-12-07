@@ -1,9 +1,12 @@
 package com.jingyicare.jingyi_icis_engine.service.orders.meta.administration;
 
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -20,7 +23,7 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.EnumValue;
 import com.jingyicare.jingyi_icis_engine.repository.medications.AdministrationRouteGroupRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.AdministrationRouteRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.IntakeTypeRepository;
-import com.jingyicare.jingyi_icis_engine.service.ProtoConfig;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
 import com.jingyicare.jingyi_icis_engine.service.search.SearchField;
 import com.jingyicare.jingyi_icis_engine.service.search.SearchMatch;
 import com.jingyicare.jingyi_icis_engine.service.search.SearchOptions;
@@ -33,15 +36,12 @@ public class AdministrationReader {
         AdministrationRouteRepository routeRepository,
         AdministrationRouteGroupRepository routeGroupRepository,
         IntakeTypeRepository intakeTypeRepository,
-        TextSearchService textSearchService,
-        ProtoConfig protoConfig
+        TextSearchService textSearchService
     ) {
         this.routeRepository = routeRepository;
         this.routeGroupRepository = routeGroupRepository;
         this.intakeTypeRepository = intakeTypeRepository;
         this.textSearchService = textSearchService;
-        this.otherRouteGroupId = protoConfig.getConfig().getMedication().getEnums()
-            .getAdministrationRouteGroupOthers().getId();
     }
 
     public List<AdministrationRoutePB> lookupRoute(String deptId, String query) {
@@ -56,26 +56,39 @@ public class AdministrationReader {
     }
 
     public Optional<AdministrationRoutePB> findRoute(String deptId, String code) {
-        return routeRepository.findByDeptIdAndCode(deptId, code).map(route -> {
+        return findConfiguredRoute(deptId, code).map(route -> {
             String groupName = routeGroupRepository.findById(route.getGroupId())
                 .map(AdministrationRouteGroup::getName).orElse("");
-            String intakeName = intakeTypeRepository.findById(route.getIntakeTypeId())
+            String intakeName = findConfiguredIntakeType(route.getIntakeTypeId())
                 .map(IntakeType::getName).orElse("");
             return AdministrationMapper.toAdministrationRoutePB(route, groupName, intakeName);
         });
     }
 
+    // 直接读取已维护的科室途径，保留历史记录使用的无效途径。
+    public Optional<AdministrationRoute> findConfiguredRoute(String deptId, String code) {
+        return routeRepository.findByDeptIdAndCode(deptId, code);
+    }
+
+    public List<AdministrationRoute> listConfiguredRoutes(String deptId) {
+        return routeRepository.findByDeptId(deptId);
+    }
+
+    public List<AdministrationRoute> listConfiguredRoutes(String deptId, Set<String> codes) {
+        if (codes.isEmpty()) return List.of();
+        return routeRepository.findByDeptIdAndCodeIn(deptId, new ArrayList<>(codes));
+    }
+
     public AdministrationRoute findRouteOrDefault(String deptId, String routeCode) {
-        return routeRepository.findByDeptIdAndCode(deptId, routeCode)
-            .orElseGet(() -> AdministrationMapper.defaultRoute(
-                deptId, routeCode, routeCode, otherRouteGroupId));
+        return findConfiguredRoute(deptId, routeCode)
+            .orElseGet(() -> AdministrationMapper.defaultRoute(deptId, routeCode, routeCode));
     }
 
     public int resolveRouteGroupId(String deptId, String routeCode) {
-        return routeRepository.findByDeptIdAndCode(deptId, routeCode)
+        return findConfiguredRoute(deptId, routeCode)
             .map(AdministrationRoute::getGroupId)
             .filter(routeGroupRepository::existsById)
-            .orElse(otherRouteGroupId);
+            .orElse(MedicationOrderEnums.ADMINISTRATION_ROUTE_GROUP_OTHERS);
     }
 
     public Optional<RouteDetails> findRouteDetails(String deptId, String code) {
@@ -84,6 +97,11 @@ public class AdministrationReader {
 
     public List<RouteDetails> listRouteDetails(String deptId) {
         return routeRepository.findRouteDetailsByDeptId(deptId);
+    }
+
+    public Map<String, RouteDetails> indexRouteDetailsByCode(String deptId) {
+        return listRouteDetails(deptId).stream()
+            .collect(Collectors.toMap(RouteDetails::getCode, Function.identity()));
     }
 
     public List<AdministrationRoutePB> searchRoutes(String deptId, String keyword, int limit) {
@@ -110,6 +128,14 @@ public class AdministrationReader {
             .toList();
     }
 
+    public Map<Integer, String> listRouteGroupNames() {
+        Map<Integer, String> names = new HashMap<>();
+        for (AdministrationRouteGroup group : routeGroupRepository.findAll()) {
+            names.put(group.getId(), group.getName());
+        }
+        return names;
+    }
+
     public Optional<EnumValue> findRouteGroup(int id) {
         return routeGroupRepository.findById(id).map(AdministrationMapper::toRouteGroupPB);
     }
@@ -122,7 +148,11 @@ public class AdministrationReader {
     }
 
     public Optional<IntakeTypePB> findIntakeType(int id) {
-        return intakeTypeRepository.findById(id).map(AdministrationMapper::toIntakeTypePB);
+        return findConfiguredIntakeType(id).map(AdministrationMapper::toIntakeTypePB);
+    }
+
+    public Optional<IntakeType> findConfiguredIntakeType(Integer id) {
+        return intakeTypeRepository.findById(id);
     }
 
     public boolean hasIntakeTypeForMonitoringParam(String paramCode) {
@@ -134,7 +164,7 @@ public class AdministrationReader {
             AdministrationRouteGroup::getId, AdministrationRouteGroup::getName);
         Map<Integer, String> intakeNames = namesById(intakeTypeRepository.findAll(),
             IntakeType::getId, IntakeType::getName);
-        List<AdministrationRoute> routes = routeRepository.findByDeptId(deptId);
+        List<AdministrationRoute> routes = listConfiguredRoutes(deptId);
         return routes.stream()
             .map(route -> AdministrationMapper.toAdministrationRoutePB(
                 route, groupNames.getOrDefault(route.getGroupId(), ""),
@@ -160,5 +190,4 @@ public class AdministrationReader {
     private final AdministrationRouteGroupRepository routeGroupRepository;
     private final IntakeTypeRepository intakeTypeRepository;
     private final TextSearchService textSearchService;
-    private final int otherRouteGroupId;
 }

@@ -1,5 +1,6 @@
 package com.jingyicare.jingyi_icis_engine.service.medications;
 
+import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 
@@ -65,19 +66,19 @@ public class MedicationDictionaryTests extends TestsBase {
 
     @Test
     public void testQueryRoutes() {
-        final Integer ROUTE_GROUP_OTHERS = protoService.getConfig().getMedication()
-            .getEnums().getAdministrationRouteGroupOthers().getId();
         final Integer INTAKE_TYPE_INTRAVENOUS = protoService.getConfig().getMedication()
             .getIntakeTypes().getIntakeType(1).getId();
 
         AdministrationRoute route = MedicationTestUtils.newAdministrationRoute(
-            deptId, "admin_Code_101"/*code*/, "admin_Name_101"/*name*/, true/*isContinuous*/, ROUTE_GROUP_OTHERS/*groupId*/,
+            deptId, "admin_Code_101"/*code*/, "admin_Name_101"/*name*/, true/*isContinuous*/,
+            ADMINISTRATION_ROUTE_GROUP_OTHERS/*groupId*/,
             INTAKE_TYPE_INTRAVENOUS/*intakeTypeId*/, true/*isValid*/
         );
         routeRepo.save(route);
 
         route = MedicationTestUtils.newAdministrationRoute(
-            deptId, "admin_Code_102"/*code*/, "admin_Name_102"/*name*/, true/*isContinuous*/, ROUTE_GROUP_OTHERS/*groupId*/,
+            deptId, "admin_Code_102"/*code*/, "admin_Name_102"/*name*/, true/*isContinuous*/,
+            ADMINISTRATION_ROUTE_GROUP_OTHERS/*groupId*/,
             INTAKE_TYPE_INTRAVENOUS/*intakeTypeId*/, true/*isValid*/
         );
         routeRepo.save(route);

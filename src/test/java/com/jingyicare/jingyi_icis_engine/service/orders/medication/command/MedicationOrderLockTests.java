@@ -1,4 +1,4 @@
-package com.jingyicare.jingyi_icis_engine.service.medications;
+package com.jingyicare.jingyi_icis_engine.service.orders.medication.command;
 
 import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -41,6 +41,7 @@ import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.command.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.testutils.MedicationTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
@@ -62,13 +63,13 @@ class MedicationOrderLockTests extends TestsBase {
         long recordId = record.getId();
         String actionRequest = completionRequest(recordId);
         String deleteRequest = ProtoUtils.protoToJson(DelExeRecordReq.newBuilder()
-            .setMedExeRecId(recordId).setDeleteReason("测试软删除")
+            .setMedExeRecId(recordId)
             .setDeleteTimeIso8601(TimeUtils.toIso8601String(PLAN_TIME.plusMinutes(20), "UTC"))
             .build());
         Callable<Integer> delete = () -> asAdmin(
-            () -> service.delExeRecord(deleteRequest).getRt().getCode());
+            () -> commands.delExeRecord(deleteRequest).getRt().getCode());
         Callable<Integer> save = () -> asAdmin(
-            () -> service.saveOrderExeAction(actionRequest).getRt().getCode());
+            () -> commands.saveOrderExeAction(actionRequest).getRt().getCode());
 
         CountDownLatch lockHeld = new CountDownLatch(1);
         CountDownLatch releaseLock = new CountDownLatch(1);
@@ -97,9 +98,11 @@ class MedicationOrderLockTests extends TestsBase {
             assertThat(countActions(recordId)).isEqualTo(deleteFirst ? 0 : 1);
             if (deleteFirst) {
                 assertThat(persisted.getStartTime()).isNull();
+                assertThat(persisted.getDeleteReason()).isEqualTo(
+                    protoService.getConfig().getMedication().getDeleteReasonManually());
                 String restoreRequest = ProtoUtils.protoToJson(
                     RevertDeletedExeRecordReq.newBuilder().setMedExeRecId(recordId).build());
-                assertThat(asAdmin(() -> service.revertDeletedExeRecord(restoreRequest)
+                assertThat(asAdmin(() -> commands.revertDeletedExeRecord(restoreRequest)
                     .getRt().getCode())).isEqualTo(StatusCode.OK_VALUE);
                 assertThat(save.call()).isEqualTo(StatusCode.OK_VALUE);
                 assertThat(countActions(recordId)).isEqualTo(1);
@@ -133,7 +136,7 @@ class MedicationOrderLockTests extends TestsBase {
             """.formatted(recordId));
         try {
             String request = completionRequest(recordId);
-            assertThat(asAdmin(() -> service.saveOrderExeAction(request).getRt().getCode()))
+            assertThat(asAdmin(() -> commands.saveOrderExeAction(request).getRt().getCode()))
                 .isEqualTo(StatusCode.OK_VALUE);
 
             MedicationExecutionRecord record = recordRepo.findById(recordId).orElseThrow();
@@ -164,10 +167,9 @@ class MedicationOrderLockTests extends TestsBase {
         patient = patientRepo.save(patient);
 
         if (routeRepo.findByDeptIdAndCode(DEPT_ID, ROUTE_CODE).isEmpty()) {
-            int groupId = protoService.getConfig().getMedication().getEnums()
-                .getAdministrationRouteGroupOthers().getId();
             routeRepo.save(MedicationTestUtils.newAdministrationRoute(
-                DEPT_ID, ROUTE_CODE, "测试用药方式", false, groupId, 0, true));
+                DEPT_ID, ROUTE_CODE, "测试用药方式", false,
+                ADMINISTRATION_ROUTE_GROUP_OTHERS, 0, true));
         }
         String dosageGroup = ProtoUtils.encodeDosageGroup(MedicationDosageGroupPB.newBuilder()
             .setDisplayName("测试药物")
@@ -179,7 +181,7 @@ class MedicationOrderLockTests extends TestsBase {
             .deptId(DEPT_ID).groupId("").orderType("西药").status("已审核")
             .orderTime(PLAN_TIME).planTime(PLAN_TIME).createdAt(PLAN_TIME)
             .orderValidity(VALIDITY_NORMAL).orderDurationType(DURATION_ONE_TIME).fromManual(true)
-            .freqCode(protoService.getConfig().getMedication().getFreqSpec().getOnceCode())
+            .freqCode(ONCE_CODE_DEFAULT)
             .administrationRouteCode(ROUTE_CODE).administrationRouteName("测试用药方式")
             .medicationDosageGroup(dosageGroup).build());
         return recordRepo.save(MedicationExecutionRecord.builder()
@@ -251,6 +253,6 @@ class MedicationOrderLockTests extends TestsBase {
     @Autowired private LockExecutor lockExecutor;
     @Autowired private MedicationExecutionRecordRepository recordRepo;
     @Autowired private MedicationOrderGroupRepository groupRepo;
-    @Autowired private MedicationService service;
+    @Autowired private MedicationExecutionCommands commands;
     @Autowired private PatientRecordRepository patientRepo;
 }

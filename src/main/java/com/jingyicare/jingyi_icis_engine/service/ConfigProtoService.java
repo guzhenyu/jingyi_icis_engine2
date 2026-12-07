@@ -97,10 +97,8 @@ public class ConfigProtoService {
             .setBalanceOutGroupName(balanceGroupNames.getOrDefault(MonEnums.BALANCE_TYPE_OUT, ""))
             .setBalanceNetGroupName(balanceGroupNames.getOrDefault(MonEnums.BALANCE_TYPE_NET, ""))
             .setMonitoringEnums(monEnums.toMonitoringEnumsPB())
-            // 给药途径分组列表由专用接口返回，医院的枚举配置仍可正常解析。
             .setMedicationEnums(MedicationOrderEnums
-                .toLegacyMEnumsBuilder(medicationEnums, medicationOrderEnums)
-                .clearAdministrationRouteGroup())
+                .toLegacyMEnumsBuilder(medicationEnums, medicationOrderEnums))
             .setMedicationOrderEnums(medicationOrderEnums)
             .addAllDosageUnit(config.getText().getUnits().getUnitList())
             .addAllDosageRateUnit(config.getMedication().getEnums().getDoseRateUnitList())

@@ -22,14 +22,17 @@ import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 
 class ConfigProtoServiceMedicationTests {
     @Test
-    void usesLegacyLabelsWithFixedIdsForBothResponseShapes() throws TextFormat.ParseException {
+    void usesConfiguredActionLabelsAndKeepsFixedIds() throws TextFormat.ParseException {
         GetConfigResp response = buildResponse("""
             text { status_code_msg: "OK" }
             medication {
                 enums {
+                    order_labels {
+                        medication_execution_action_type_start_txt: "启用"
+                        medication_execution_action_type_pause_txt: " "
+                    }
                     order_duration_type_long_term { id: 91 name: "长期用药" }
                     order_duration_type_manual_entry { id: 2 name: "历史补录" }
-                    medication_execution_action_type_start { id: 92 name: "启用" }
                     medication_order_validity_type_overwritten { id: 3 name: "已更替" }
                     medication_order_validity_type_manual_entry { id: 5 name: "补填医嘱" }
                     medication_channel_intravenous { id: 1 name: "静脉" }
@@ -43,13 +46,12 @@ class ConfigProtoServiceMedicationTests {
         assertThat(enums.getActionsList()).extracting(EnumValue::getId)
             .containsExactly(0, 1, 2, 3, 4, 5);
         assertThat(enums.getDurations(0).getName()).isEqualTo("长期用药");
-        assertThat(enums.getActions(0).getName()).isEqualTo("启用");
+        assertThat(enums.getActionsList()).extracting(EnumValue::getName)
+            .containsExactly("启用", "暂停", "恢复", "调速", "快推", "完成");
         assertThat(enums.getFromManualLabel()).isEqualTo("历史补录");
         assertThat(enums.getSupersededLabel()).isEqualTo("已更替");
         assertThat(response.getMedicationEnums().getOrderDurationTypeLongTerm())
             .isEqualTo(enums.getDurations(0));
-        assertThat(response.getMedicationEnums().getMedicationExecutionActionTypeStart())
-            .isEqualTo(enums.getActions(0));
         assertThat(response.getMedicationEnums()
             .getMedicationOrderValidityTypeManualEntry().getName())
             .isEqualTo("补填医嘱");
@@ -63,8 +65,10 @@ class ConfigProtoServiceMedicationTests {
             text { status_code_msg: "OK" }
             medication {
                 enums {
-                    medication_execution_action_type_start { id: 0 name: "旧开始" }
-                    order_labels { action_start: "新开始" from_manual: "护士补录" }
+                    order_labels {
+                        from_manual: "护士补录"
+                        medication_execution_action_type_start_txt: "新开始"
+                    }
                 }
             }
             """);
@@ -83,8 +87,12 @@ class ConfigProtoServiceMedicationTests {
         assertThat(enums.get("supersededLabel").getAsString()).isEqualTo("被覆盖");
 
         JsonObject legacy = json.getAsJsonObject("medicationEnums");
-        assertThat(legacy.getAsJsonObject("medicationExecutionActionTypeStart"))
-            .isEqualTo(actionStart);
+        assertThat(legacy.keySet()).doesNotContain(
+            "medicationExecutionActionTypeStart", "medicationExecutionActionTypePause",
+            "medicationExecutionActionTypeResume", "medicationExecutionActionTypeAdjustSpeed",
+            "medicationExecutionActionTypeFastPush", "medicationExecutionActionTypeComplete",
+            "oneTimeExecutionStopStrategyIgnore", "oneTimeExecutionStopStrategyDeleteAll",
+            "oneTimeExecutionStopStrategyDeleteAfter");
         assertThat(legacy.getAsJsonObject("orderDurationTypeManualEntry").get("name").getAsString())
             .isEqualTo("护士补录");
         assertThat(legacy.has("orderLabels")).isFalse();

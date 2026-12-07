@@ -13,12 +13,15 @@ import org.springframework.transaction.annotation.Transactional;
 import lombok.extern.slf4j.Slf4j;
 
 import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationFrequency;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationFrequencySpec;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationFrequencyRepository;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
 import com.jingyicare.jingyi_icis_engine.service.search.SearchField;
 import com.jingyicare.jingyi_icis_engine.service.search.SearchMatch;
 import com.jingyicare.jingyi_icis_engine.service.search.SearchOptions;
 import com.jingyicare.jingyi_icis_engine.service.search.TextSearchService;
+import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 
 @Service
 @Transactional(readOnly = true)
@@ -34,6 +37,24 @@ public class MedicationFrequencyReader {
     public Optional<MedicationFrequencySpec> findActiveByCode(String code) {
         return repository.findByCodeAndIsDeletedFalse(code)
             .map(this::decodeStoredFrequency);
+    }
+
+    public String resolveDisplayName(String code) {
+        // 医嘱回显独立于排程配置，历史频次即使解码失败也能取到名称。
+        MedicationFrequency frequency = repository.findByCodeAndIsDeletedFalse(code).orElse(null);
+        if (frequency != null) return frequency.getName();
+        return StrUtils.isBlank(code) ? "" : code;
+    }
+
+    public static String resolveOnceCode(MedOrderGroupSettingsPB settings) {
+        String code = settings.getOnceCode().trim();
+        return code.isEmpty() ? MedicationOrderEnums.ONCE_CODE_DEFAULT : code;
+    }
+
+    public static boolean isOnceCode(String code, String configuredOnceCode) {
+        // 保留已经写入医嘱组的系统默认编码。
+        return configuredOnceCode.equals(code)
+            || MedicationOrderEnums.ONCE_CODE_DEFAULT.equals(code);
     }
 
     public Optional<MedicationFrequencySpec> findSchedulingSpec(String code) {

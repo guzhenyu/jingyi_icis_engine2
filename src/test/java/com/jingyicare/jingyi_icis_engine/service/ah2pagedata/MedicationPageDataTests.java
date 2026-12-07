@@ -35,9 +35,9 @@ import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitorin
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.reports.PatientNursingReportRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.WebApiService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
-import com.jingyicare.jingyi_icis_engine.service.medications.MedicationService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
@@ -51,14 +51,13 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetOrderGroupsReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetOrderGroupsResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.NewOrderGroupResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MEnums;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB;
 
 public class MedicationPageDataTests extends TestsBase {
     public MedicationPageDataTests(
         @Autowired ConfigProtoService protoService,
         @Autowired SettingsStore settingsStore,
-        @Autowired MedicationService medService,
+        @Autowired WebApiService webApi,
         @Autowired DeptMonMetaService deptMonMetaService,
         @Autowired MonMetaService monMetaService,
         @Autowired LockExecutor lockExecutor,
@@ -79,21 +78,16 @@ public class MedicationPageDataTests extends TestsBase {
         this.deptId = "10043";
         this.ZONE_ID = protoService.getConfig().getZoneId();
 
-        this.FREQ_CODE_ONCE = protoService.getConfig().getMedication().getFreqSpec().getOnceCode();
         this.FREQ_CODE_TID = MedicationTestUtils.FREQ_CODE_TID;
 
-        MEnums medEnums = protoService.getConfig().getMedication().getEnums();
-        this.ROUTE_GROUP_PUMP = medEnums.getAdministrationRouteGroupInfusionPump().getId();
-        this.ROUTE_GROUP_OTHERS = medEnums.getAdministrationRouteGroupOthers().getId();
         this.INTAKE_TYPE_INTRAVENOUS = protoService.getConfig().getMedication()
             .getIntakeTypes().getIntakeType(1).getId();
-        this.ONE_TIME_EXECUTION_STOP_STRATEGY_IGNORE = medEnums.getOneTimeExecutionStopStrategyIgnore().getId();
 
         this.ROUTE_PUMP = "ah2_route_pump";
         this.ROUTE_OTHER = "ah2_route_other";
 
         this.settingsStore = settingsStore;
-        this.medService = medService;
+        this.webApi = webApi;
         this.catalogRepo = catalogRepo;
         this.medOrdGroupRepo = medOrdGroupRepo;
         this.medExeRecRepo = medExeRecRepo;
@@ -150,7 +144,7 @@ public class MedicationPageDataTests extends TestsBase {
             deptId, patient.getId(), medCode, catalog.getId(), ROUTE_OTHER, ROUTE_OTHER
         );
 
-        NewOrderGroupResp resp = medService.newOrderGroup(newOrderGroupReqJson);
+        NewOrderGroupResp resp = webApi.newOrderGroup(newOrderGroupReqJson);
         assertThat(resp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
 
         MedicationExecutionRecord exeRecord = assertManualOrderBase(patient.getId(), catalog);
@@ -192,7 +186,7 @@ public class MedicationPageDataTests extends TestsBase {
             deptId, patient.getId(), medCode, catalog.getId(), ROUTE_PUMP, ROUTE_PUMP
         );
 
-        NewOrderGroupResp resp = medService.newOrderGroup(newOrderGroupReqJson);
+        NewOrderGroupResp resp = webApi.newOrderGroup(newOrderGroupReqJson);
         assertThat(resp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
 
         MedicationExecutionRecord exeRecord = assertManualOrderBase(patient.getId(), catalog);
@@ -211,7 +205,7 @@ public class MedicationPageDataTests extends TestsBase {
             "ah2_group_901",
             "med_ah2_his_once_pump",
             ROUTE_PUMP,
-            FREQ_CODE_ONCE,
+            ONCE_CODE_DEFAULT,
             DURATION_TYPE_ONE_TIME
         );
     }
@@ -224,7 +218,7 @@ public class MedicationPageDataTests extends TestsBase {
             "ah2_group_902",
             "med_ah2_his_once_other",
             ROUTE_OTHER,
-            FREQ_CODE_ONCE,
+            ONCE_CODE_DEFAULT,
             DURATION_TYPE_ONE_TIME
         );
     }
@@ -288,7 +282,7 @@ public class MedicationPageDataTests extends TestsBase {
             .setQueryEndIso8601(TimeUtils.toIso8601String(queryEndLocal, ZONE_ID))
             .setExpandExeRecord(true)
             .build();
-        GetOrderGroupsResp resp = medService.getOrderGroups(ProtoUtils.protoToJson(req));
+        GetOrderGroupsResp resp = webApi.getOrderGroups(ProtoUtils.protoToJson(req));
         assertThat(resp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
         assertThat(resp.getOrderGroupList()).isNotEmpty();
 
@@ -368,7 +362,7 @@ public class MedicationPageDataTests extends TestsBase {
     private void initRoutes() {
         AdministrationRoute route = medTestUtils.newAdministrationRoute(
             deptId, ROUTE_PUMP, ROUTE_PUMP, true,
-            ROUTE_GROUP_PUMP, INTAKE_TYPE_INTRAVENOUS, true
+            ADMINISTRATION_ROUTE_GROUP_INFUSION_PUMP, INTAKE_TYPE_INTRAVENOUS, true
         );
         if (!routeRepo.findByDeptIdAndCode(deptId, ROUTE_PUMP).isPresent()) {
             routeRepo.save(route);
@@ -378,7 +372,7 @@ public class MedicationPageDataTests extends TestsBase {
         route.setCode(ROUTE_OTHER);
         route.setName(ROUTE_OTHER);
         route.setIsContinuous(false);
-        route.setGroupId(ROUTE_GROUP_OTHERS);
+        route.setGroupId(ADMINISTRATION_ROUTE_GROUP_OTHERS);
         if (!routeRepo.findByDeptIdAndCode(deptId, ROUTE_OTHER).isPresent()) {
             routeRepo.save(route);
         }
@@ -404,19 +398,15 @@ public class MedicationPageDataTests extends TestsBase {
     private final String accountId;
     private final String deptId;
     private final String ZONE_ID;
-    private final String FREQ_CODE_ONCE;
     private final String FREQ_CODE_TID;
-    private final Integer ROUTE_GROUP_PUMP;
-    private final Integer ROUTE_GROUP_OTHERS;
     private final Integer INTAKE_TYPE_INTRAVENOUS;
     private static final int DURATION_TYPE_LONG_TERM = DURATION_LONG_TERM;
     private static final int DURATION_TYPE_ONE_TIME = DURATION_ONE_TIME;
-    private final Integer ONE_TIME_EXECUTION_STOP_STRATEGY_IGNORE;
     private final String ROUTE_PUMP;
     private final String ROUTE_OTHER;
 
     private final SettingsStore settingsStore;
-    private final MedicationService medService;
+    private final WebApiService webApi;
     private final MedicationCatalogRepository catalogRepo;
     private final MedicationOrderGroupRepository medOrdGroupRepo;
     private final MedicationExecutionRecordRepository medExeRecRepo;

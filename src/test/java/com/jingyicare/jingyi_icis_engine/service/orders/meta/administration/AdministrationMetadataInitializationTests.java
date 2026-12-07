@@ -1,10 +1,13 @@
 package com.jingyicare.jingyi_icis_engine.service.orders.meta.administration;
 
+import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,8 +18,9 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.transaction.IllegalTransactionStateException;
 
 import com.jingyicare.jingyi_icis_engine.entity.medications.AdministrationRoute;
+import com.jingyicare.jingyi_icis_engine.entity.medications.RouteDetails;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MEnums;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationOrderLabelConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.EnumValue;
 import com.jingyicare.jingyi_icis_engine.repository.medications.AdministrationRouteGroupRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.AdministrationRouteRepository;
@@ -48,6 +52,10 @@ class AdministrationMetadataInitializationTests extends TestsBase {
             .containsExactlyInAnyOrderElementsOf(configuredGroups().stream()
                 .map(group -> tuple(group.getId(), group.getName()))
                 .toList());
+        for (EnumValue group : configuredGroups()) {
+            assertThat(command.deleteRouteGroup(group.getId(), "tester"))
+                .isEqualTo(StatusCode.ROUTE_GROUP_IN_USE);
+        }
     }
 
     @Test
@@ -65,6 +73,7 @@ class AdministrationMetadataInitializationTests extends TestsBase {
 
         assertThat(reader.listRouteGroups()).containsExactlyElementsOf(saved)
             .contains(renamed, additional);
+        assertThat(reader.listRouteGroupNames()).containsEntry(renamed.getId(), renamed.getName());
     }
 
     @Test
@@ -94,6 +103,7 @@ class AdministrationMetadataInitializationTests extends TestsBase {
 
         assertThat(route.getId()).isNull();
         assertDefaultRoute(route, code, code);
+        assertThat(reader.findConfiguredRoute(ROUTE_TEST_DEPT, code)).isEmpty();
         assertThat(reader.resolveRouteGroupId(ROUTE_TEST_DEPT, code))
             .isEqualTo(route.getGroupId());
         assertThat(routeRepository.findByDeptIdAndCode(ROUTE_TEST_DEPT, code)).isEmpty();
@@ -120,6 +130,16 @@ class AdministrationMetadataInitializationTests extends TestsBase {
         assertDefaultRoute(created, code, "新增途径");
         assertThat(reader.findRouteOrDefault(ROUTE_TEST_DEPT, existing.getCode()))
             .isEqualTo(existing);
+        assertThat(reader.findConfiguredRoute(ROUTE_TEST_DEPT, existing.getCode()))
+            .contains(existing);
+        assertThat(reader.listConfiguredRoutes(ROUTE_TEST_DEPT))
+            .containsExactlyInAnyOrder(existing, created);
+        assertThat(reader.listConfiguredRoutes(ROUTE_TEST_DEPT, Set.of(existing.getCode())))
+            .containsExactly(existing);
+        assertThat(reader.listConfiguredRoutes(ROUTE_TEST_DEPT, Set.of())).isEmpty();
+        Map<String, RouteDetails> details = reader.indexRouteDetailsByCode(ROUTE_TEST_DEPT);
+        assertThat(details).containsOnlyKeys(existing.getCode(), code);
+        assertThat(details.get(existing.getCode()).getIsContinuous()).isTrue();
     }
 
     @Test
@@ -138,24 +158,29 @@ class AdministrationMetadataInitializationTests extends TestsBase {
     }
 
     private void assertDefaultRoute(AdministrationRoute route, String code, String name) {
-        MEnums enums = protoConfig.getConfig().getMedication().getEnums();
         assertThat(route.getDeptId()).isEqualTo(ROUTE_TEST_DEPT);
         assertThat(route.getCode()).isEqualTo(code);
         assertThat(route.getName()).isEqualTo(name);
-        assertThat(route.getGroupId()).isEqualTo(enums.getAdministrationRouteGroupOthers().getId());
+        assertThat(route.getGroupId()).isEqualTo(ADMINISTRATION_ROUTE_GROUP_OTHERS);
         assertThat(route.getIntakeTypeId()).isZero();
         assertThat(route.getIsContinuous()).isFalse();
         assertThat(route.getIsValid()).isTrue();
     }
 
     private List<EnumValue> configuredGroups() {
-        MEnums enums = protoConfig.getConfig().getMedication().getEnums();
+        MedicationOrderLabelConfigPB labels = protoConfig.getConfig().getMedication()
+            .getEnums().getOrderLabels();
         return List.of(
-            enums.getAdministrationRouteGroupInfusionPump(),
-            enums.getAdministrationRouteGroupIntravenousDrip(),
-            enums.getAdministrationRouteGroupIntravenousPush(),
-            enums.getAdministrationRouteGroupEnteral(),
-            enums.getAdministrationRouteGroupOthers());
+            EnumValue.newBuilder().setId(ADMINISTRATION_ROUTE_GROUP_INFUSION_PUMP)
+                .setName(labels.getAdministrationRouteGroupInfusionPumpTxt()).build(),
+            EnumValue.newBuilder().setId(ADMINISTRATION_ROUTE_GROUP_INTRAVENOUS_DRIP)
+                .setName(labels.getAdministrationRouteGroupIntravenousDripTxt()).build(),
+            EnumValue.newBuilder().setId(ADMINISTRATION_ROUTE_GROUP_INTRAVENOUS_PUSH)
+                .setName(labels.getAdministrationRouteGroupIntravenousPushTxt()).build(),
+            EnumValue.newBuilder().setId(ADMINISTRATION_ROUTE_GROUP_ENTERAL)
+                .setName(labels.getAdministrationRouteGroupEnteralTxt()).build(),
+            EnumValue.newBuilder().setId(ADMINISTRATION_ROUTE_GROUP_OTHERS)
+                .setName(labels.getAdministrationRouteGroupOthersTxt()).build());
     }
 
     private static final int CUSTOM_GROUP_ID = 10000;

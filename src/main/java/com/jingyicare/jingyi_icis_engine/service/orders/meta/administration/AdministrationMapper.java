@@ -1,28 +1,16 @@
 package com.jingyicare.jingyi_icis_engine.service.orders.meta.administration;
 
-import java.util.List;
-
 import com.jingyicare.jingyi_icis_engine.entity.medications.AdministrationRoute;
 import com.jingyicare.jingyi_icis_engine.entity.medications.AdministrationRouteGroup;
 import com.jingyicare.jingyi_icis_engine.entity.medications.IntakeType;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.AdministrationRoutePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.IntakeTypePB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MEnums;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.EnumValue;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 
-public final class AdministrationMapper {
+final class AdministrationMapper {
     private AdministrationMapper() {}
-
-    public static List<EnumValue> requiredRouteGroups(MEnums enums) {
-        return List.of(
-            enums.getAdministrationRouteGroupInfusionPump(),
-            enums.getAdministrationRouteGroupIntravenousDrip(),
-            enums.getAdministrationRouteGroupIntravenousPush(),
-            enums.getAdministrationRouteGroupEnteral(),
-            enums.getAdministrationRouteGroupOthers()
-        );
-    }
 
     static AdministrationRoutePB toAdministrationRoutePB(
         AdministrationRoute route, String groupName, String intakeTypeName
@@ -56,14 +44,14 @@ public final class AdministrationMapper {
     }
 
     static AdministrationRoute defaultRoute(
-        String deptId, String routeCode, String routeName, int otherRouteGroupId
+        String deptId, String routeCode, String routeName
     ) {
         return AdministrationRoute.builder()
             .deptId(deptId)
             .code(routeCode)
             .name(routeName)
             .isContinuous(false)
-            .groupId(otherRouteGroupId)
+            .groupId(MedicationOrderEnums.ADMINISTRATION_ROUTE_GROUP_OTHERS)
             .intakeTypeId(INTAKE_TYPE_NOT_COUNTING)
             .isValid(true)
             .build();

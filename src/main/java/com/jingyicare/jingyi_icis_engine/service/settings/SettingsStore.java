@@ -172,7 +172,12 @@ public class SettingsStore {
             && settings.getDenyStatusList().contains(canceledStatus)) {
             return StatusCode.MED_ORDER_CANCEL_STATUS_CONFLICT;
         }
-        saveDeptSettings(deptId, GET_MEDICAL_ORDER_SETTINGS, settings, modifiedBy,
+        String onceCode = settings.getOnceCode().trim();
+        if (onceCode.codePointCount(0, onceCode.length()) > MAX_FREQUENCY_CODE_LENGTH) {
+            return StatusCode.INVALID_PARAM_VALUE;
+        }
+        MedOrderGroupSettingsPB normalized = settings.toBuilder().setOnceCode(onceCode).build();
+        saveDeptSettings(deptId, GET_MEDICAL_ORDER_SETTINGS, normalized, modifiedBy,
             ProtoUtils::encodeMedOrderGroupSettings);
         return StatusCode.OK;
     }
@@ -340,6 +345,8 @@ public class SettingsStore {
             super("Invalid settings PB: deptId=" + deptId + ", functionId=" + functionId);
         }
     }
+
+    private static final int MAX_FREQUENCY_CODE_LENGTH = 255;
 
     private final DeptSystemSettingsRepository deptSettingsRepo;
     private final SystemSettingsRepository systemSettingsRepo;

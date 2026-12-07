@@ -1,32 +1,21 @@
-package com.jingyicare.jingyi_icis_engine.service.medications;
+package com.jingyicare.jingyi_icis_engine.service.orders.medication.intake;
 
-import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.data.Offset.offset;
-import static org.junit.jupiter.api.Assertions.*;
 
 import java.time.LocalDateTime;
-import java.util.*;
 
-import org.springframework.beans.factory.annotation.Autowired;
+import org.junit.jupiter.api.Test;
 
 import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.FluidIntakePB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService.*;
+import com.jingyicare.jingyi_icis_engine.utils.Consts;
+import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
+import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
-import com.jingyicare.jingyi_icis_engine.service.*;
-import com.jingyicare.jingyi_icis_engine.service.medications.MedMonitoringService.FluidIntakeData;
-import com.jingyicare.jingyi_icis_engine.testutils.*;
-import com.jingyicare.jingyi_icis_engine.utils.*;
-
-public class MedMonitoringServiceTests extends TestsBase {
-    public MedMonitoringServiceTests(
-        @Autowired ConfigProtoService protoService
-    ) {
-        this.ZONE_ID = protoService.getConfig().getZoneId();
-    }
-
+class MedicationIntakeServiceTests {
     @Test
-    public void testFluidIntakeData() {
+    void testFluidIntakeData() {
         FluidIntakeData data = new FluidIntakeData(1000.0, null, "UTC");
         assertThat(data.totalMl).isEqualTo(1000.0);
         assertThat(data.leftMl).isEqualTo(1000.0);
@@ -72,7 +61,7 @@ public class MedMonitoringServiceTests extends TestsBase {
         assertThat(StrUtils.isBlank(pb.getEstimatedCompletionTimeIso8601())).isTrue();
 
         // 测试 addIntakeStats (持续用药)
-        data = new FluidIntakeData(950.0, TimeUtils.getLocalTime(2025, 9, 2, 10, 30)/*calcTime*/, "UTC");
+        data = new FluidIntakeData(950.0, TimeUtils.getLocalTime(2025, 9, 2, 10, 30), "UTC");
         data.mlPerHour = 100.0; // 100 ml/hour
         time1 = TimeUtils.getLocalTime(2025, 9, 1, 10, 0);
         for (int i = 0; i < 10; i++) {
@@ -84,7 +73,7 @@ public class MedMonitoringServiceTests extends TestsBase {
                 assertThat(data.isLeftZero()).isFalse();
             } else {
                 assertThat(isFinished).isTrue();
-                assertThat(data.finishTime).isEqualTo(time1.plusHours(9).plusMinutes(30)); // 2025-09-01 19:30
+                assertThat(data.finishTime).isEqualTo(time1.plusHours(9).plusMinutes(30));
                 assertThat(data.leftMl).isEqualTo(0, offset(Consts.EPS));
                 assertThat(data.isLeftZero()).isTrue();
             }
@@ -92,9 +81,11 @@ public class MedMonitoringServiceTests extends TestsBase {
         }
         for (int i = 0; i < 10; i++) {
             if (i < 9) {
-                assertThat(data.intakeMap.get(TimeUtils.getLocalTime(2025, 9, 1, 10 + i, 0))).isEqualTo(100.0, offset(Consts.EPS));
+                LocalDateTime hour = TimeUtils.getLocalTime(2025, 9, 1, 10 + i, 0);
+                assertThat(data.intakeMap.get(hour)).isEqualTo(100.0, offset(Consts.EPS));
             } else {
-                assertThat(data.intakeMap.get(TimeUtils.getLocalTime(2025, 9, 1, 19, 0))).isEqualTo(50.0, offset(Consts.EPS));
+                LocalDateTime hour = TimeUtils.getLocalTime(2025, 9, 1, 19, 0);
+                assertThat(data.intakeMap.get(hour)).isEqualTo(50.0, offset(Consts.EPS));
             }
         }
         // 测试 addIntakeStats (持续用药) / 验证 composeFluidIntake
@@ -106,13 +97,14 @@ public class MedMonitoringServiceTests extends TestsBase {
             if (i < 9) {
                 assertThat(record.getMl()).isEqualTo(100.0, offset(Consts.EPS));
                 assertThat(record.getMlStr()).isEqualTo("100.00");
-                // assertThat(remainingIntake.getTimeIso8601()).isEqualTo("2025-09-01T20:30:00Z");
-                String expectedTime = TimeUtils.toIso8601String(TimeUtils.getLocalTime(2025, 9, 1, 10 + i, 0), "UTC");
+                LocalDateTime hour = TimeUtils.getLocalTime(2025, 9, 1, 10 + i, 0);
+                String expectedTime = TimeUtils.toIso8601String(hour, "UTC");
                 assertThat(record.getTimeIso8601()).isEqualTo(expectedTime);
             } else {
                 assertThat(record.getMl()).isEqualTo(50.0, offset(Consts.EPS));
                 assertThat(record.getMlStr()).isEqualTo("50.00");
-                String expectedTime = TimeUtils.toIso8601String(TimeUtils.getLocalTime(2025, 9, 1, 19, 0), "UTC");
+                LocalDateTime hour = TimeUtils.getLocalTime(2025, 9, 1, 19, 0);
+                String expectedTime = TimeUtils.toIso8601String(hour, "UTC");
                 assertThat(record.getTimeIso8601()).isEqualTo(expectedTime);
             }
         }
@@ -177,6 +169,4 @@ public class MedMonitoringServiceTests extends TestsBase {
         assertThat(remainingIntake.getTimeIso8601()).isEqualTo("2025-09-02T10:30Z");  // calcTime
         assertThat(StrUtils.isBlank(pb.getEstimatedCompletionTimeIso8601())).isTrue();
     }
-
-    private final String ZONE_ID;
 }

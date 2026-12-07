@@ -1,4 +1,4 @@
-package com.jingyicare.jingyi_icis_engine.service.medications;
+package com.jingyicare.jingyi_icis_engine.service.orders.medication;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -14,8 +14,10 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationD
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 
 @Service
-public class MedicationConfig {
-    public Boolean isOrderTypeValid(MedOrderGroupSettingsPB settingsPb, String orderType, String orderName) {
+public class MedicationOrderRules {
+    public Boolean isOrderTypeValid(
+        MedOrderGroupSettingsPB settingsPb, String orderType, String orderName
+    ) {
         for (String allowType : settingsPb.getAllowOrderTypeList()) {
             if (allowType.equals(orderType)) {
                 return true;
@@ -66,8 +68,8 @@ public class MedicationConfig {
             // '%s(%s%s)' % (药物名称, 剂量, 剂量单位)
             // 剂量保留1位小数
             String displayName = md.getName() + '(' +
-                StrUtils.formatDouble(md.getDose(), settingsPb.getDoseDecimalPlaces()) + md.getDoseUnit() +
-                ')';
+                StrUtils.formatDouble(md.getDose(), settingsPb.getDoseDecimalPlaces())
+                + md.getDoseUnit() + ')';
             nameWithPriority.add(Map.entry(displayName, index));
         }
 
@@ -78,7 +80,8 @@ public class MedicationConfig {
             return Integer.compare(entry1.getValue(), entry2.getValue());
         });
 
-        return nameWithPriority.stream().map(entry -> entry.getKey()).collect(Collectors.joining(" + "));
+        return nameWithPriority.stream().map(Map.Entry::getKey)
+            .collect(Collectors.joining(" + "));
     }
 
 }

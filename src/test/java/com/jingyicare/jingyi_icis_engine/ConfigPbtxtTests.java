@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import com.google.protobuf.TextFormat;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationOrderLabelConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisPatient.PatientEnumsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisText.Text;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisUser.UserConfigPB;
@@ -61,6 +62,64 @@ class ConfigPbtxtTests {
 
         assertThat(builder.getMedication().getOrderGroupSettings().getAllowOrderTypeList())
             .contains("西药", "西成药");
+    }
+
+    @Test
+    void shouldReadMannitolExclusionFromXinAnMedicationOrderRuleDefaults() throws Exception {
+        String path = "config/pbtxt/hospitals/xaxrmyy_icis_config.pb.txt";
+        Config.Builder builder = Config.newBuilder();
+        try (InputStream input = Objects.requireNonNull(
+            getClass().getClassLoader().getResourceAsStream(path), path
+        )) {
+            TextFormat.getParser().merge(
+                new InputStreamReader(input, StandardCharsets.UTF_8), builder);
+        }
+
+        assertThat(builder.getMedication().getOrderGroupSettings()
+            .getMedicationNamesExcludedFromBalanceInList()).containsExactly("甘露醇注射液");
+    }
+
+    @Test
+    void shouldReadMedicationOrderLabels() throws Exception {
+        for (String path : List.of(
+            "config/pbtxt/icis_config.pb.txt",
+            "config/pbtxt/hospitals/ah2_icis_config.pb.txt",
+            "config/pbtxt/hospitals/xaxrmyy_icis_config.pb.txt",
+            "config/pbtxt/hospitals/xnxrmyy_icis_config.pb.txt",
+            "text_resources/icis_config.pb.txt"
+        )) {
+            Config.Builder builder = Config.newBuilder();
+            try (InputStream input = Objects.requireNonNull(
+                getClass().getClassLoader().getResourceAsStream(path), path
+            )) {
+                TextFormat.getParser().merge(
+                    new InputStreamReader(input, StandardCharsets.UTF_8), builder);
+            }
+
+            MedicationOrderLabelConfigPB labels = builder.getMedication().getEnums()
+                .getOrderLabels();
+            assertThat(List.of(
+                labels.getOneTimeExecutionStopStrategyIgnoreTxt(),
+                labels.getOneTimeExecutionStopStrategyDeleteAllTxt(),
+                labels.getOneTimeExecutionStopStrategyDeleteAfterTxt()
+            )).as(path).containsExactly(
+                "忽略停止时间", "删除所有停止的执行记录", "删除停止时间之后的执行记录");
+            assertThat(List.of(
+                labels.getMedicationExecutionActionTypeStartTxt(),
+                labels.getMedicationExecutionActionTypePauseTxt(),
+                labels.getMedicationExecutionActionTypeResumeTxt(),
+                labels.getMedicationExecutionActionTypeAdjustSpeedTxt(),
+                labels.getMedicationExecutionActionTypeFastPushTxt(),
+                labels.getMedicationExecutionActionTypeCompleteTxt()
+            )).as(path).containsExactly("开始", "暂停", "恢复", "调速", "快推", "完成");
+            assertThat(List.of(
+                labels.getAdministrationRouteGroupInfusionPumpTxt(),
+                labels.getAdministrationRouteGroupIntravenousDripTxt(),
+                labels.getAdministrationRouteGroupIntravenousPushTxt(),
+                labels.getAdministrationRouteGroupEnteralTxt(),
+                labels.getAdministrationRouteGroupOthersTxt()
+            )).as(path).containsExactly("微泵", "点滴", "静推", "肠胃", "其他");
+        }
     }
 
     @Test

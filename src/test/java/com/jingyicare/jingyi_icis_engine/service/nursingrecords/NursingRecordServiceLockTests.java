@@ -56,12 +56,12 @@ import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.lis.LisService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
-import com.jingyicare.jingyi_icis_engine.service.medications.MedReportUtils;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.BalanceCalculator;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonitoringConfig;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingService;
@@ -106,7 +106,7 @@ class NursingRecordServiceLockTests extends TestsBase {
         when(settings.getNursingRecordSettings(DEPT_ID))
             .thenReturn(NursingRecordSettingsPB.getDefaultInstance());
         return new NursingRecordService(protoService, users, patients,
-            mock(MedReportUtils.class), mock(MonitoringConfig.class),
+            mock(MedicationIntakeReportReader.class), mock(MonitoringConfig.class),
             mock(DeptMonMetaReader.class), mock(PatientMonMetaService.class),
             mock(PatientMonitoringService.class), mock(BalanceCalculator.class),
             mock(ConfigShiftUtils.class), mock(PatientTubeImpl.class), mock(LisService.class),

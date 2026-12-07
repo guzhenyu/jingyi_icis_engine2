@@ -12,25 +12,20 @@ import org.springframework.stereotype.Service;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MEnums;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.EnumValue;
-import com.jingyicare.jingyi_icis_engine.service.ProtoConfig;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 
 @Service
 public class MedOrderGroupSettingsService {
     public MedOrderGroupSettingsService(
-        ProtoConfig protoConfig, SettingsStore settingsStore, LockExecutor lockExecutor
+        MedicationOrderEnums orderEnums, SettingsStore settingsStore, LockExecutor lockExecutor
     ) {
-        MEnums enums = protoConfig.getConfig().getMedication().getEnums();
-        this.stopStrategyOptions = List.of(
-            enums.getOneTimeExecutionStopStrategyIgnore(),
-            enums.getOneTimeExecutionStopStrategyDeleteAll(),
-            enums.getOneTimeExecutionStopStrategyDeleteAfter());
+        this.stopStrategyOptions = orderEnums.listStopStrategyOptions();
         this.settingsStore = settingsStore;
         this.lockExecutor = lockExecutor;
     }
@@ -89,6 +84,8 @@ public class MedOrderGroupSettingsService {
                     || validTerm(settings.getStatusCanceledTxt());
             case MedOrderGroupSettingsPB.PRIORITIZED_MED_NAME_FIELD_NUMBER ->
                 validTerms(settings.getPrioritizedMedNameList());
+            case MedOrderGroupSettingsPB.MEDICATION_NAMES_EXCLUDED_FROM_BALANCE_IN_FIELD_NUMBER ->
+                validTerms(settings.getMedicationNamesExcludedFromBalanceInList());
             case MedOrderGroupSettingsPB.SPECIAL_ORDER_TYPE_FIELD_NUMBER ->
                 settings.getSpecialOrderTypeList().stream()
                     .allMatch(MedOrderGroupSettingsService::validSpecialOrderType);
@@ -121,7 +118,7 @@ public class MedOrderGroupSettingsService {
         "forceGenerateExecutionOrderDay1", "checkOrderTimeForOneTimeExecution",
         "oneTimeExecutionStopStrategy", "notStartedExeRecAdvanceHours", "statusCanceledTxt",
         "prioritizedMedName", "specialOrderType", "enableMedicationSpeed", "doseDecimalPlaces",
-        "denyDischargedOrders");
+        "denyDischargedOrders", "onceCode", "medicationNamesExcludedFromBalanceIn");
     private static final Map<String, FieldDescriptor> EDITABLE_FIELDS =
         MedOrderGroupSettingsPB.getDescriptor().getFields().stream()
             .filter(field -> EDITABLE_JSON_NAMES.contains(field.getJsonName()))

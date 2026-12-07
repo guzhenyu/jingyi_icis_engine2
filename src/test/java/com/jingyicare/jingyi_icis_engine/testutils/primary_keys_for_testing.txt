@@ -8,8 +8,8 @@ departments.dept_id
     "10001"
     "10002"
     "10003"
-    "10004"  // OrderExecutorTests
-    "10005"..// MedicationServiceTests
+    "10004"  // MedicationOrderSchedulerTests
+    "10005"..// MedicationOrderApiTests
     "10006", "10025"  // TubeServiceTests
     "10007"  // PatientTubeServiceTests
     "10008-10011"  // MonitoringServiceTests
@@ -50,10 +50,10 @@ device_infos.device_sn
 
 patient_records.id
     {dept_id: 10001-10002, id: 1-14}  // PatientRecordRepositoryTests
-    {dept_id: 10003, his_patient_id: "hisPatientId101" - "hisPatientId114"}  // OrderGroupGeneratorTests
-    {dept_id: 10004, id: 201 }  // OrderExecutorTests
-    {dept_id: 10004, his_patient_id: "hisPatientId201" - "hisPatientId230"}  // OrderExecutorTests
-    {dept_id: 10005, his_patient_id: "hisPatientId301" - "hisPatientId318"}  // MedicationServiceTests
+    {dept_id: 10003, his_patient_id: "hisPatientId101" - "hisPatientId114"}  // MedicationOrderGroupServiceTests
+    {dept_id: 10004, id: 201 }  // MedicationOrderSchedulerTests
+    {dept_id: 10004, his_patient_id: "hisPatientId201" - "hisPatientId230"}  // MedicationOrderSchedulerTests
+    {dept_id: 10005, his_patient_id: "hisPatientId301" - "hisPatientId318"}  // MedicationOrderApiTests
     {dept_id: 10007, his_patient_id: "hisPatientId401" - "hisPatientId405"}  // PatientTubeServiceTests
     {dept_id: 10011, his_patient_id: "hisPatientId501", id:501}  // MonitoringServiceTests
     {dept_id: 10012, his_patient_id: "hisPatientId601-604", id:601-604}  // PatientMonitoringServiceTests
@@ -79,7 +79,7 @@ patient_records.id
 
 medications.code:
     "med_mdtcode_1" - "med_mdtcode_2"  // MedicationDictionaryTests
-    "med_code_3" - "med_code_4"  // OrderGroupGeneratorTests
+    "med_code_3" - "med_code_4"  // MedicationOrderGroupServiceTests
     "med_code_101" - "med_code_102" // MedicationDictionaryTests
     "med_ah2_manual_1"
     "med_ah2_manual_2"
@@ -94,45 +94,45 @@ medication_frequencies:
     "test_freq_bw135_10_16_22"  // MedicationTestUtils
 
 medical_orders.order_id:
-    "order_id_1" - "order_id_26"  // OrderGroupGeneratorTests
-    "order_id_201" - "order_id_230"  // OrderExecutorTests
-    "order_id_301" - "order_id_325"  // MedicationServiceTests
+    "order_id_1" - "order_id_26"  // MedicationOrderGroupServiceTests
+    "order_id_201" - "order_id_230"  // MedicationOrderSchedulerTests
+    "order_id_301" - "order_id_325"  // MedicationOrderApiTests
     "order_id_901" - "order_id_904"  // MedicationPageDataTests
 
 medication_order_groups(his_patient_id, group_id, medical_order_ids)
-    ("hisPatientId101", "group_id_1", {"order_id_1"})  // OrderGroupGeneratorTests
-    ("hisPatientId102", "group_id_2", {})  // OrderGroupGeneratorTests
-    ("hisPatientId103", "group_id_3", {...})  // OrderGroupGeneratorTests
-    ("hisPatientId104", "group_id_4", {"order_id_20", "order_id_21"})  // OrderGroupGeneratorTests
-    ("hisPatientId105", "group_id_5", {"order_id_22"})  // OrderGroupGeneratorTests
-    ("hisPatientId106", "group_id_6", {"order_id_23"})  // OrderGroupGeneratorTests
-    ("hisPatientId107", "group_id_7", {"order_id_24", "order_id_25"})  // OrderGroupGeneratorTests
-    ("hisPatientId108", "group_id_8", {"order_id_26"})  // OrderGroupGeneratorTests
-    ("hisPatientId109", "", {})  // OrderGroupGeneratorTests
-    ("hisPatientId110", "group_id_9", {"order_id_27"})  // OrderGroupGeneratorTests
-    ("hisPatientId111", "group_id_10", {"order_id_28"})  // OrderGroupGeneratorTests
-    ("hisPatientId112", "group_id_11", {"order_id_29", "order_id_30"})  // OrderGroupGeneratorTests
-    ("hisPatientId113", "group_id_12", {"order_id_31", "order_id_32", "order_id_33"})  // OrderGroupGeneratorTests
-    ("hisPatientId114", "group_id_13", {"order_id_34"})  // OrderGroupGeneratorTests
-    ("hisPatientId201" - "hisPatientId230", "group_id_201" - "group_id_229", {"order_id_201" - "order_id_230"})  // OrderGroupGeneratorTests
-    ("hisPatientId301", "group_id_301" - "group_id_304", {"order_id_301" - "order_id_305"})  // MedicationServiceTests
-    ("hisPatientId302", "group_id_305" - "group_id_310", {"order_id_306" - "order_id_311"})  // MedicationServiceTests
-    ("hisPatientId303", "group_id_311" - "group_id_313", {"order_id_312" - "order_id_314"})  // MedicationServiceTests
-    ("hisPatientId304", "group_id_314", {"order_id_315" - "order_id_316"})  // MedicationServiceTests
-    ("hisPatientId305", "group_id_315", {"order_id_317"})  // MedicationServiceTests
-    ("hisPatientId306", "group_id_316" - "group_id_317", {"order_id_318" - "order_id_319"})  // MedicationServiceTests
-    ("hisPatientId308", "group_id_318", {"order_id_320"})  // MedicationServiceTests
-    ("hisPatientId309", "group_id_319", {"order_id_321"})  // MedicationServiceTests
-    ("hisPatientId310", "group_id_320", {"order_id_322"})  // MedicationServiceTests
-    ("hisPatientId311", "group_id_321", {"order_id_323"})  // MedicationServiceTests
-    ("hisPatientId312", "group_id_322"-"group_id_323", {"order_id_324" - "order_id_325"})  // MedicationServiceTests
-    ("hisPatientId313", "group_id_324", {"order_id_326"})  // MedicationServiceTests
-    ("hisPatientId314", "group_id_325", {"order_id_327"})  // MedicationServiceTests
-    ("hisPatientId315", "group_id_326", {"order_id_328"})  // MedicationServiceTests
-    ("hisPatientId316", "group_id_327", {"order_id_329"})  // MedicationServiceTests
-    ("hisPatientId317", "group_id_328", {"order_id_330"})  // MedicationServiceTests
+    ("hisPatientId101", "group_id_1", {"order_id_1"})  // MedicationOrderGroupServiceTests
+    ("hisPatientId102", "group_id_2", {})  // MedicationOrderGroupServiceTests
+    ("hisPatientId103", "group_id_3", {...})  // MedicationOrderGroupServiceTests
+    ("hisPatientId104", "group_id_4", {"order_id_20", "order_id_21"})  // MedicationOrderGroupServiceTests
+    ("hisPatientId105", "group_id_5", {"order_id_22"})  // MedicationOrderGroupServiceTests
+    ("hisPatientId106", "group_id_6", {"order_id_23"})  // MedicationOrderGroupServiceTests
+    ("hisPatientId107", "group_id_7", {"order_id_24", "order_id_25"})  // MedicationOrderGroupServiceTests
+    ("hisPatientId108", "group_id_8", {"order_id_26"})  // MedicationOrderGroupServiceTests
+    ("hisPatientId109", "", {})  // MedicationOrderGroupServiceTests
+    ("hisPatientId110", "group_id_9", {"order_id_27"})  // MedicationOrderGroupServiceTests
+    ("hisPatientId111", "group_id_10", {"order_id_28"})  // MedicationOrderGroupServiceTests
+    ("hisPatientId112", "group_id_11", {"order_id_29", "order_id_30"})  // MedicationOrderGroupServiceTests
+    ("hisPatientId113", "group_id_12", {"order_id_31", "order_id_32", "order_id_33"})  // MedicationOrderGroupServiceTests
+    ("hisPatientId114", "group_id_13", {"order_id_34"})  // MedicationOrderGroupServiceTests
+    ("hisPatientId201" - "hisPatientId230", "group_id_201" - "group_id_229", {"order_id_201" - "order_id_230"})  // MedicationOrderGroupServiceTests
+    ("hisPatientId301", "group_id_301" - "group_id_304", {"order_id_301" - "order_id_305"})  // MedicationOrderApiTests
+    ("hisPatientId302", "group_id_305" - "group_id_310", {"order_id_306" - "order_id_311"})  // MedicationOrderApiTests
+    ("hisPatientId303", "group_id_311" - "group_id_313", {"order_id_312" - "order_id_314"})  // MedicationOrderApiTests
+    ("hisPatientId304", "group_id_314", {"order_id_315" - "order_id_316"})  // MedicationOrderApiTests
+    ("hisPatientId305", "group_id_315", {"order_id_317"})  // MedicationOrderApiTests
+    ("hisPatientId306", "group_id_316" - "group_id_317", {"order_id_318" - "order_id_319"})  // MedicationOrderApiTests
+    ("hisPatientId308", "group_id_318", {"order_id_320"})  // MedicationOrderApiTests
+    ("hisPatientId309", "group_id_319", {"order_id_321"})  // MedicationOrderApiTests
+    ("hisPatientId310", "group_id_320", {"order_id_322"})  // MedicationOrderApiTests
+    ("hisPatientId311", "group_id_321", {"order_id_323"})  // MedicationOrderApiTests
+    ("hisPatientId312", "group_id_322"-"group_id_323", {"order_id_324" - "order_id_325"})  // MedicationOrderApiTests
+    ("hisPatientId313", "group_id_324", {"order_id_326"})  // MedicationOrderApiTests
+    ("hisPatientId314", "group_id_325", {"order_id_327"})  // MedicationOrderApiTests
+    ("hisPatientId315", "group_id_326", {"order_id_328"})  // MedicationOrderApiTests
+    ("hisPatientId316", "group_id_327", {"order_id_329"})  // MedicationOrderApiTests
+    ("hisPatientId317", "group_id_328", {"order_id_330"})  // MedicationOrderApiTests
     ("hisPatientId604", "group_id_329-"group_id_331", {"order_id_331"-"order_id_333"})  // PatientMonitoringServiceTests
-    ("hisPatientId318", "group_id_330", {"order_id_334"})  // MedicationServiceTests
+    ("hisPatientId318", "group_id_330", {"order_id_334"})  // MedicationOrderApiTests
     ("hisPatientId9003", "ah2_group_901", {"order_id_901"})  // MedicationPageDataTests
     ("hisPatientId9004", "ah2_group_902", {"order_id_902"})  // MedicationPageDataTests
     ("hisPatientId9005", "ah2_group_903", {"order_id_903"})  // MedicationPageDataTests
@@ -140,17 +140,17 @@ medication_order_groups(his_patient_id, group_id, medical_order_ids)
 
 
 administration_routes:
-    "test_route_1" /*code*/, "administration_route_group_infusion_pump"  // MedicationServiceTests
-    "test_route_2" /*code*/, "administration_route_group_others"  // MedicationServiceTests
-    "test_route_3" /*code*/, "administration_route_group_infusion_pump"  // MedicationServiceTests
-    "test_route_4" /*code*/, "administration_route_group_others", is_continuous = true  // MedicationServiceTests
-    "test_route_5" /*code*/, "administration_route_group_infusion_pump", is_continuous = false  // MedicationServiceTests
+    "test_route_1" /*code*/, group_id = 0 /* 微泵 */  // MedicationOrderApiTests
+    "test_route_2" /*code*/, group_id = 4 /* 其他 */  // MedicationOrderApiTests
+    "test_route_3" /*code*/, group_id = 0 /* 微泵 */  // MedicationOrderApiTests
+    "test_route_4" /*code*/, group_id = 4 /* 其他 */, is_continuous = true  // MedicationOrderApiTests
+    "test_route_5" /*code*/, group_id = 0 /* 微泵 */, is_continuous = false  // MedicationOrderApiTests
     "test_route_6" /*code*/, "group_infusion_pump", "intravenous_intake", is_continuous = true  // PatientMonitoringServiceTests
     "test_route_7" /*code*/, "group_enteral", "gastric_intake", is_continuous = true  // PatientMonitoringServiceTests
     "test_route_8" /*code*/, "group_enteral", "gastric_intake", is_continuous = true  // PatientMonitoringServiceTests
     "admin_Code_101-admin_Code_102" /*code*/  // MedicationDictionaryTests
-    "ah2_route_pump" /*code*/, "administration_route_group_infusion_pump", is_continuous = true  // MedicationPageDataTests
-    "ah2_route_other" /*code*/, "administration_route_group_others", is_continuous = false  // MedicationPageDataTests
+    "ah2_route_pump" /*code*/, group_id = 0 /* 微泵 */, is_continuous = true  // MedicationPageDataTests
+    "ah2_route_other" /*code*/, group_id = 4 /* 其他 */, is_continuous = false  // MedicationPageDataTests
 
 monitoring_params:
     deptId: "10008"  // monitoring params

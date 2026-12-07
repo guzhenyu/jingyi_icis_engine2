@@ -1126,5 +1126,3 @@ spec {
         minute: 0
     }
 }
-
-once_code: "once"

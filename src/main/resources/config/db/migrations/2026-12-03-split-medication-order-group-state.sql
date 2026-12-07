@@ -24,3 +24,5 @@ COMMENT ON COLUMN medication_order_groups.from_manual IS '人工补录';
 COMMENT ON COLUMN medication_order_groups.order_duration_type IS '0 长期医嘱，1 一次性医嘱';
 
 COMMIT;
+
+-- 在 医嘱配置 的 medication_names_excluded_from_balance_in 加上 甘露醇注射液
