@@ -166,6 +166,22 @@ public final class LockKeys {
         return patientTimedResource("patient_monitoring_record", pid, code, effectiveTimeUtc);
     }
 
+    // 同一患者各统计日的护理单缓存写入和失效共用此锁。
+    public static String patientNursingReport(long pid) {
+        if (pid <= 0) {
+            throw new IllegalArgumentException("pid must be positive");
+        }
+        return "patient_nursing_reports:" + pid;
+    }
+
+    // 同一患者的危急值补写和处理记录变更共用此锁。
+    public static String patientCriticalLis(long pid) {
+        if (pid <= 0) {
+            throw new IllegalArgumentException("pid must be positive");
+        }
+        return "patient_critical_lis:" + pid;
+    }
+
     /**
      * 护理评分
      */

@@ -209,6 +209,14 @@ class LockKeysTests {
     }
 
     @Test
+    void shouldScopeCriticalLisLockByPatient() {
+        assertThat(LockKeys.patientCriticalLis(42L))
+            .isEqualTo("patient_critical_lis:42")
+            .isNotEqualTo(LockKeys.patientCriticalLis(43L))
+            .isNotEqualTo(LockKeys.patientNursingReport(42L));
+    }
+
+    @Test
     void shouldRejectInvalidPatientTimedResources() {
         LocalDateTime time = LocalDateTime.of(2026, 11, 3, 12, 0);
         assertThatIllegalArgumentException()
@@ -230,6 +238,10 @@ class LockKeysTests {
     void shouldRejectNonPositivePatientIds(long pid) {
         assertThatIllegalArgumentException().isThrownBy(() ->
             LockKeys.patientMonitoringGroups(pid));
+        assertThatIllegalArgumentException().isThrownBy(() ->
+            LockKeys.patientNursingReport(pid));
+        assertThatIllegalArgumentException().isThrownBy(() ->
+            LockKeys.patientCriticalLis(pid));
         assertThatIllegalArgumentException().isThrownBy(() ->
             LockKeys.nursingRecord(pid, LocalDateTime.of(2026, 11, 3, 12, 0)));
         assertThatIllegalArgumentException().isThrownBy(() ->

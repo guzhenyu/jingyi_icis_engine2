@@ -1,10 +1,13 @@
 package com.jingyicare.jingyi_icis_engine.repository.nursingrecords;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
+import org.springframework.dao.support.DataAccessUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import com.jingyicare.jingyi_icis_engine.entity.nursingrecords.NursingRecord;
@@ -19,20 +22,29 @@ public final class NursingRecordJdbc {
         if (ids.isEmpty()) return List.of();
 
         String placeholders = String.join(", ", Collections.nCopies(ids.size(), "?"));
-        String sql = """
-            SELECT id, patient_id, content, effective_time, is_deleted,
-                   deleted_by, deleted_at, source, patient_critical_lis_handling_id,
-                   reviewed_by, reviewed_by_account_name, reviewed_at,
-                   modified_by, modified_by_account_name, modified_at,
-                   created_by, created_by_account_name, created_at
-            FROM nursing_records
+        String sql = SELECT_RECORD + """
             WHERE is_deleted = FALSE AND id IN (%s)
             ORDER BY id
             """.formatted(placeholders);
 
         return jdbcTemplate.query(sql, statement -> {
             for (int i = 0; i < ids.size(); i++) statement.setLong(i + 1, ids.get(i));
-        }, (rs, rowNum) -> NursingRecord.builder()
+        }, NursingRecordJdbc::mapRow);
+    }
+
+    public static NursingRecord lockActiveRecordByHandling(
+        JdbcTemplate jdbcTemplate, long patientId, int handlingId
+    ) {
+        String sql = SELECT_RECORD + """
+            WHERE patient_id = ? AND patient_critical_lis_handling_id = ? AND is_deleted = FALSE
+            FOR UPDATE
+            """;
+        return DataAccessUtils.singleResult(
+            jdbcTemplate.query(sql, NursingRecordJdbc::mapRow, patientId, handlingId));
+    }
+
+    private static NursingRecord mapRow(ResultSet rs, int rowNum) throws SQLException {
+        return NursingRecord.builder()
             .id(rs.getLong("id"))
             .patientId(rs.getLong("patient_id"))
             .content(rs.getString("content"))
@@ -52,6 +64,15 @@ public final class NursingRecordJdbc {
             .createdBy(rs.getString("created_by"))
             .createdByAccountName(rs.getString("created_by_account_name"))
             .createdAt(rs.getObject("created_at", LocalDateTime.class))
-            .build());
+            .build();
     }
+
+    private static final String SELECT_RECORD = """
+        SELECT id, patient_id, content, effective_time, is_deleted,
+               deleted_by, deleted_at, source, patient_critical_lis_handling_id,
+               reviewed_by, reviewed_by_account_name, reviewed_at,
+               modified_by, modified_by_account_name, modified_at,
+               created_by, created_by_account_name, created_at
+        FROM nursing_records
+        """;
 }

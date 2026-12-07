@@ -3,11 +3,14 @@ package com.jingyicare.jingyi_icis_engine.service.nursingrecords;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.TransactionException;
 
 import com.google.protobuf.util.JsonFormat;
 import lombok.*;
@@ -24,6 +27,8 @@ import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
 import com.jingyicare.jingyi_icis_engine.repository.lis.*;
 import com.jingyicare.jingyi_icis_engine.repository.nursingrecords.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.PatientNursingReportInvalidationService;
@@ -45,7 +50,9 @@ public class PatientCriticalLisHandlingService {
         @Autowired PatientLisItemRepository lisItemRepo,
         @Autowired PatientLisResultRepository lisResultRepo,
         @Autowired PatientCriticalLisResultRepository criticalLisResultRepo,
-        @Autowired PatientCriticalLisHandlingRepository criticalLisHandlingRepo
+        @Autowired PatientCriticalLisHandlingRepository criticalLisHandlingRepo,
+        @Autowired LockExecutor lockExecutor,
+        @Autowired JdbcTemplate jdbcTemplate
     ) {
         this.ZONE_ID = protoService.getConfig().getZoneId();
         this.statusCodeMsgList = protoService.getConfig().getText().getStatusCodeMsgList();
@@ -61,10 +68,13 @@ public class PatientCriticalLisHandlingService {
         this.lisResultRepo = lisResultRepo;
         this.criticalLisResultRepo = criticalLisResultRepo;
         this.criticalLisHandlingRepo = criticalLisHandlingRepo;
+        this.lockExecutor = lockExecutor;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
-    @Transactional
-    public GetPatientCriticalLisHandlingsResp getPatientCriticalLisHandlings(String getPatientCriticalLisHandlingsReqJson) {
+    public GetPatientCriticalLisHandlingsResp getPatientCriticalLisHandlings(
+        String getPatientCriticalLisHandlingsReqJson
+    ) {
         final GetPatientCriticalLisHandlingsReq req;
         try {
             GetPatientCriticalLisHandlingsReq.Builder builder = GetPatientCriticalLisHandlingsReq.newBuilder();
@@ -85,8 +95,21 @@ public class PatientCriticalLisHandlingService {
                 .build();
         }
 
-        // 获取患者信息
-        Long pid = req.getPid();
+        long pid = req.getPid();
+        if (pid <= 0) {
+            return GetPatientCriticalLisHandlingsResp.newBuilder()
+                .setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgList, StatusCode.PATIENT_NOT_FOUND))
+                .build();
+        }
+        // 查询时会补写缺失的危急值结果，与保存和删除共用患者锁。
+        return lockExecutor.execute(List.of(LockKeys.patientCriticalLis(pid)),
+            () -> getPatientCriticalLisHandlings(req, account));
+    }
+
+    private GetPatientCriticalLisHandlingsResp getPatientCriticalLisHandlings(
+        GetPatientCriticalLisHandlingsReq req, CurrentAccount account
+    ) {
+        long pid = req.getPid();
         final PatientRecord patientRecord = patientReader.findById(pid).orElse(null);
         if (patientRecord == null) {
             log.error("Patient not found.");
@@ -160,8 +183,9 @@ public class PatientCriticalLisHandlingService {
             .build();
     }
 
-    @Transactional
-    public SavePatientCriticalLisHandlingResp savePatientCriticalLisHandling(String savePatientCriticalLisHandlingReqJson) {
+    public SavePatientCriticalLisHandlingResp savePatientCriticalLisHandling(
+        String savePatientCriticalLisHandlingReqJson
+    ) {
         final SavePatientCriticalLisHandlingReq req;
         try {
             SavePatientCriticalLisHandlingReq.Builder builder = SavePatientCriticalLisHandlingReq.newBuilder();
@@ -182,6 +206,31 @@ public class PatientCriticalLisHandlingService {
                 .build();
         }
 
+        long pid = req.getHandling().getPid();
+        if (pid <= 0) {
+            return SavePatientCriticalLisHandlingResp.newBuilder()
+                .setRt(ReturnCodeUtils.getReturnCode(
+                    statusCodeMsgList, StatusCode.PATIENT_NOT_FOUND)).build();
+        }
+        String criticalLisKey = LockKeys.patientCriticalLis(pid);
+        List<String> keys = req.getSyncToNursingRecord()
+            ? List.of(criticalLisKey, LockKeys.patientNursingReport(pid))
+            : List.of(criticalLisKey);
+        try {
+            return lockExecutor.execute(keys, () -> savePatientCriticalLisHandling(req, account));
+        } catch (DataAccessException | TransactionException e) {
+            // 事务回滚完成后再返回错误码。
+            log.error("保存危急值处理失败，pid={}，resultId={}",
+                pid, req.getPatientCriticalLisResultId(), e);
+            return SavePatientCriticalLisHandlingResp.newBuilder()
+                .setRt(protoService.getReturnCode(StatusCode.INTERNAL_EXCEPTION))
+                .build();
+        }
+    }
+
+    private SavePatientCriticalLisHandlingResp savePatientCriticalLisHandling(
+        SavePatientCriticalLisHandlingReq req, CurrentAccount account
+    ) {
         // 获取患者信息
         Long pid = req.getHandling().getPid();
         final PatientRecord patientRecord = patientReader.findById(pid).orElse(null);
@@ -225,7 +274,7 @@ public class PatientCriticalLisHandlingService {
         PatientCriticalLisHandling handling = null;
         if (handlingId != null) {
             handling = criticalLisHandlingRepo.findByIdAndIsDeletedFalse(handlingId).orElse(null);
-            if (handling == null || handling.getPid() != pid) {
+            if (handling == null || !Objects.equals(handling.getPid(), pid)) {
                 log.warn("Handling with ID {}, pid {} not found", handlingId, pid);
                 return SavePatientCriticalLisHandlingResp.newBuilder()
                     .setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgList, StatusCode.PATIENT_CRITICAL_LIS_HANDLING_NOT_FOUND))
@@ -249,10 +298,8 @@ public class PatientCriticalLisHandlingService {
 
         // 同步到护理记录
         if (syncToNursingRecord) {
-          NursingRecord nursingRecord = recordRepo
-                .findByPatientIdAndPatientCriticalLisHandlingIdAndIsDeletedFalse(
-                    pid, handling.getId()
-                ).orElse(null);
+            NursingRecord nursingRecord = NursingRecordJdbc.lockActiveRecordByHandling(
+                jdbcTemplate, pid, handling.getId());
             if (nursingRecord == null) {
                 nursingRecord = NursingRecord.builder()
                     .patientId(pid)
@@ -272,17 +319,8 @@ public class PatientCriticalLisHandlingService {
                 NursingRecordSettingsPB settingsPb = settingService
                     .getNursingRecordSettings(deptId);
                 boolean enableUpdatingCreatedBy = settingsPb.getEnableUpdatingCreatedBy();
-                StatusCode status = nursingRecordUtils.updateNursingRecord(
-                    nursingRecord.getId(), actions, effectiveTime,
-                    account.autoAcctId(), account.acctName(),
-                    enableUpdatingCreatedBy
-                );
-                if (status != StatusCode.OK) {
-                    log.error("Failed to update nursing record for handling ID {}, status: {}", handling.getId(), status);
-                    return SavePatientCriticalLisHandlingResp.newBuilder()
-                        .setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgList, status))
-                        .build();
-                }
+                nursingRecordUtils.updateNursingRecord(nursingRecord, actions, effectiveTime,
+                    account.autoAcctId(), account.acctName(), now, enableUpdatingCreatedBy);
             }
 
             // 更新护理单的处理时间（为 打印从首页到尾页都一致的护理单 提效，省二院）
@@ -295,8 +333,9 @@ public class PatientCriticalLisHandlingService {
             .build();
     }
 
-    @Transactional
-    public GenericResp deletePatientCriticalLisHandling(String deletePatientCriticalLisHandlingReqJson) {
+    public GenericResp deletePatientCriticalLisHandling(
+        String deletePatientCriticalLisHandlingReqJson
+    ) {
         final DeletePatientCriticalLisHandlingReq req;
         try {
             DeletePatientCriticalLisHandlingReq.Builder builder = DeletePatientCriticalLisHandlingReq.newBuilder();
@@ -316,14 +355,28 @@ public class PatientCriticalLisHandlingService {
                 .setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgList, StatusCode.ACCOUNT_NOT_FOUND))
                 .build();
         }
+        int handlingId = req.getId();
+        Supplier<Long> findPatientId = () ->
+            PatientCriticalLisHandlingJdbc.findActivePatientId(jdbcTemplate, handlingId);
+        return lockExecutor.executePlannedIfPresent(findPatientId,
+            pid -> List.of(LockKeys.patientCriticalLis(pid)),
+            pid -> Objects.equals(pid, findPatientId.get()),
+            pid -> deletePatientCriticalLisHandling(handlingId, account),
+            ReturnCodeUtils.genericResponse(
+                ReturnCodeUtils.getReturnCode(statusCodeMsgList, StatusCode.OK)));
+    }
+
+    private GenericResp deletePatientCriticalLisHandling(
+        int handlingId, CurrentAccount account
+    ) {
         final LocalDateTime now = TimeUtils.getNowUtc();
 
         // 删除对应的处理记录
         PatientCriticalLisHandling handling = criticalLisHandlingRepo
-            .findByIdAndIsDeletedFalse(req.getId())
+            .findByIdAndIsDeletedFalse(handlingId)
             .orElse(null);
         if (handling == null) {
-            log.warn("Handling with ID {} not found", req.getId());
+            log.warn("Handling with ID {} not found", handlingId);
             return GenericResp.newBuilder()
                 .setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgList, StatusCode.OK))
                 .build();
@@ -482,6 +535,8 @@ public class PatientCriticalLisHandlingService {
     private final SettingService settingService;
     private final NursingRecordUtils nursingRecordUtils;
     private final PatientNursingReportInvalidationService pnrUtils;
+    private final LockExecutor lockExecutor;
+    private final JdbcTemplate jdbcTemplate;
 
     private final NursingRecordRepository recordRepo;
     private final PatientLisItemRepository lisItemRepo;
