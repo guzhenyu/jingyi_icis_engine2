@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.function.Consumer;
 
 import jakarta.persistence.EntityManager;
 
@@ -14,7 +15,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.transaction.annotation.Transactional;
 
 import com.jingyicare.jingyi_icis_engine.entity.medications.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
@@ -23,6 +23,8 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGro
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderRules;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.testutils.*;
@@ -38,7 +40,8 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
         @Autowired ConfigProtoService configProtoService,
         @Autowired SettingsStore settingsStore,
         @Autowired MedicationOrderRules orderRules,
-        @Autowired MedicationCatalogRepository catalogRepo
+        @Autowired MedicationCatalogRepository catalogRepo,
+        @Autowired LockExecutor lockExecutor
     ) {
         this.deptId = "10003";
 
@@ -51,6 +54,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
         this.settingsStore = settingsStore;
         this.orderRules = orderRules;
         this.catalogRepo = catalogRepo;
+        this.lockExecutor = lockExecutor;
         this.patientTestUtils = new PatientTestUtils();
         this.medTestUtils = new MedicationTestUtils(configProtoService.getConfig().getMedication(), freqRepo);
 
@@ -83,7 +87,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
             "reviewer_1", TimeUtils.getLocalTime(2024, 9, 11), TimeUtils.getLocalTime(2024, 9, 11));
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = syncFromHisWithLocks(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId101");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_1");
@@ -93,97 +97,89 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
     @ParameterizedTest
     @NullAndEmptySource
     @ValueSource(strings = {" \t "})
-    @Transactional
     public void testOneTimeOrderWithMissingFrequency(String frequency) {
-        PatientRecord patient = patientTestUtils.newPatientRecord(
-            1102L, ADMISSION_STATUS_ADMITTED, deptId);
-        patient.setAdmissionTime(TimeUtils.getLocalTime(2024, 9, 10));
-        patient = patientRecordRepo.save(patient);
-        MedicalOrder order = newOrderWithFrequency(patient, "missing_frequency", 1, frequency);
-        medOrdRepo.save(order);
-        medOrdRepo.save(newOrderWithFrequency(patient, "explicit_once", 1, ONCE_CODE_DEFAULT));
-        MedicalOrder invalidDuration = newOrderWithFrequency(patient, "invalid_duration", 99,
-            frequency);
-        medOrdRepo.save(invalidDuration);
+        withLockedHisFixture(1102L, patient -> {
+            MedicalOrder order = newOrderWithFrequency(patient, "missing_frequency", 1, frequency);
+            medOrdRepo.save(order);
+            medOrdRepo.save(newOrderWithFrequency(patient, "explicit_once", 1, ONCE_CODE_DEFAULT));
+            MedicalOrder invalidDuration = newOrderWithFrequency(patient, "invalid_duration", 99,
+                frequency);
+            medOrdRepo.save(invalidDuration);
 
-        List<MedicationOrderGroup> groups = orderGroupService.syncFromHis(patient, medOgSettings);
+            List<MedicationOrderGroup> groups =
+                orderGroupService.syncFromHis(patient, medOgSettings);
 
-        assertThat(groups).hasSize(1);
-        assertThat(groups.get(0).getOrderDurationType()).isEqualTo(1);
-        assertThat(groups.get(0).getFreqCode()).isEqualTo(ONCE_CODE_DEFAULT);
-        assertThat(groups.get(0).getInconsistencyExplanation()).isEmpty();
-        assertThat(ProtoUtils.decodeDosageGroup(groups.get(0).getMedicationDosageGroup()).getMdCount())
-            .isEqualTo(3);
-        // The fallback belongs to the generated group, not the HIS source record.
-        assertThat(medOrdRepo.findByOrderId(order.getOrderId()).orElseThrow().getFreqCode())
-            .isEqualTo(frequency);
-        MedicalOrder storedInvalidDuration = medOrdRepo.findByOrderId(invalidDuration.getOrderId())
-            .orElseThrow();
-        assertThat(storedInvalidDuration.getOrderDurationType()).isEqualTo(99);
-        assertThat(storedInvalidDuration.getFreqCode()).isEqualTo(frequency);
+            assertThat(groups).hasSize(1);
+            assertThat(groups.get(0).getOrderDurationType()).isEqualTo(1);
+            assertThat(groups.get(0).getFreqCode()).isEqualTo(ONCE_CODE_DEFAULT);
+            assertThat(groups.get(0).getInconsistencyExplanation()).isEmpty();
+            MedicationDosageGroupPB dosage =
+                ProtoUtils.decodeDosageGroup(groups.getFirst().getMedicationDosageGroup());
+            assertThat(dosage.getMdCount()).isEqualTo(3);
+            // The fallback belongs to the generated group, not the HIS source record.
+            assertThat(medOrdRepo.findByOrderId(order.getOrderId()).orElseThrow().getFreqCode())
+                .isEqualTo(frequency);
+            MedicalOrder storedInvalidDuration =
+                medOrdRepo.findByOrderId(invalidDuration.getOrderId()).orElseThrow();
+            assertThat(storedInvalidDuration.getOrderDurationType()).isEqualTo(99);
+            assertThat(storedInvalidDuration.getFreqCode()).isEqualTo(frequency);
 
-        MedOrderGroupSettingsPB changedSettings =
-            medOgSettings.toBuilder().setOnceCode("his-once-new").build();
-        MedicationOrderGroup updated =
-            orderGroupService.syncFromHis(patient, changedSettings).getFirst();
-        assertThat(updated.getId()).isEqualTo(groups.getFirst().getId());
-        assertThat(updated.getFreqCode()).isEqualTo(ONCE_CODE_DEFAULT);
-        assertThat(updated.getInconsistencyExplanation()).isEmpty();
+            MedOrderGroupSettingsPB changedSettings =
+                medOgSettings.toBuilder().setOnceCode("his-once-new").build();
+            MedicationOrderGroup updated =
+                orderGroupService.syncFromHis(patient, changedSettings).getFirst();
+            assertThat(updated.getId()).isEqualTo(groups.getFirst().getId());
+            assertThat(updated.getFreqCode()).isEqualTo(ONCE_CODE_DEFAULT);
+            assertThat(updated.getInconsistencyExplanation()).isEmpty();
+        });
     }
 
     @Test
-    @Transactional
     public void usesConfiguredOnceCodeForMissingHisFrequency() {
-        PatientRecord patient = patientTestUtils.newPatientRecord(
-            1102L, ADMISSION_STATUS_ADMITTED, deptId);
-        patient.setAdmissionTime(TimeUtils.getLocalTime(2024, 9, 10));
-        patient = patientRecordRepo.save(patient);
-        String onceCode = "his-once-configured";
-        MedOrderGroupSettingsPB settings = medOgSettings.toBuilder()
-            .setOnceCode("  " + onceCode + " ").build();
-        settingsStore.saveMedOrderGroupSettingsPB(deptId, settings, "tester");
-        MedicalOrder missing = medOrdRepo.save(
-            newOrderWithFrequency(patient, "missing_custom_frequency", DURATION_ONE_TIME, null));
-        medOrdRepo.save(
-            newOrderWithFrequency(patient, "explicit_custom_frequency", DURATION_ONE_TIME, onceCode));
+        withLockedHisFixture(1102L, patient -> {
+            String onceCode = "his-once-configured";
+            MedOrderGroupSettingsPB settings = medOgSettings.toBuilder()
+                .setOnceCode("  " + onceCode + " ").build();
+            settingsStore.saveMedOrderGroupSettingsPB(deptId, settings, "tester");
+            MedicalOrder missing = medOrdRepo.save(newOrderWithFrequency(
+                patient, "missing_custom_frequency", DURATION_ONE_TIME, null));
+            medOrdRepo.save(newOrderWithFrequency(
+                patient, "explicit_custom_frequency", DURATION_ONE_TIME, onceCode));
 
-        MedicationOrderGroup group = orderGroupService.syncFromHis(
-            patient, settingsStore.getMedOrderGroupSettingsPB(deptId)).getFirst();
+            MedicationOrderGroup group = orderGroupService.syncFromHis(
+                patient, settingsStore.getMedOrderGroupSettingsPB(deptId)).getFirst();
 
-        assertThat(group.getFreqCode()).isEqualTo(onceCode);
-        assertThat(group.getInconsistencyExplanation()).isEmpty();
-        assertThat(freqRepo.existsByCode(onceCode)).isFalse();
-        assertThat(medOrdRepo.findByOrderId(missing.getOrderId()).orElseThrow().getFreqCode())
-            .isNull();
+            assertThat(group.getFreqCode()).isEqualTo(onceCode);
+            assertThat(group.getInconsistencyExplanation()).isEmpty();
+            assertThat(freqRepo.existsByCode(onceCode)).isFalse();
+            assertThat(medOrdRepo.findByOrderId(missing.getOrderId()).orElseThrow().getFreqCode())
+                .isNull();
+        });
     }
 
     @ParameterizedTest
     @NullAndEmptySource
     @ValueSource(strings = {" \t "})
-    @Transactional
     public void testLongTermOrderStillRequiresFrequency(String frequency) {
-        PatientRecord patient = patientTestUtils.newPatientRecord(
-            1102L, ADMISSION_STATUS_ADMITTED, deptId);
-        patient.setAdmissionTime(TimeUtils.getLocalTime(2024, 9, 10));
-        patient = patientRecordRepo.save(patient);
-        medOrdRepo.save(newOrderWithFrequency(patient, "missing_frequency", 0, frequency));
+        withLockedHisFixture(1102L, patient -> {
+            medOrdRepo.save(newOrderWithFrequency(patient, "missing_frequency", 0, frequency));
 
-        assertThat(orderGroupService.syncFromHis(patient, medOgSettings)).isEmpty();
+            assertThat(orderGroupService.syncFromHis(patient, medOgSettings)).isEmpty();
+        });
     }
 
     @Test
-    @Transactional
     public void testOneTimeOrderKeepsExplicitFrequency() {
-        PatientRecord patient = patientTestUtils.newPatientRecord(
-            1102L, ADMISSION_STATUS_ADMITTED, deptId);
-        patient.setAdmissionTime(TimeUtils.getLocalTime(2024, 9, 10));
-        patient = patientRecordRepo.save(patient);
-        medOrdRepo.save(newOrderWithFrequency(patient, "explicit_frequency", 1, "explicit_frequency_code"));
+        withLockedHisFixture(1102L, patient -> {
+            medOrdRepo.save(newOrderWithFrequency(
+                patient, "explicit_frequency", 1, "explicit_frequency_code"));
 
-        List<MedicationOrderGroup> groups = orderGroupService.syncFromHis(patient, medOgSettings);
+            List<MedicationOrderGroup> groups =
+                orderGroupService.syncFromHis(patient, medOgSettings);
 
-        assertThat(groups).hasSize(1);
-        assertThat(groups.get(0).getFreqCode()).isEqualTo("explicit_frequency_code");
+            assertThat(groups).hasSize(1);
+            assertThat(groups.get(0).getFreqCode()).isEqualTo("explicit_frequency_code");
+        });
     }
 
     private MedicalOrder newOrderWithFrequency(
@@ -234,7 +230,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
 
         assertThat(medOrdRepo.findByHisPatientIdAndAdmissionTime(
             "hisPatientId102", TimeUtils.getLocalTime(2024, 9, 10))).hasSize(3);
-        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = syncFromHisWithLocks(patient, medOgSettings);
         assertThat(orderGroups).hasSize(0);
     }
 
@@ -345,7 +341,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
         assertThat(medOrdRepo.findByHisPatientIdAndAdmissionTime(
             "hisPatientId103", TimeUtils.getLocalTime(2024, 9, 10))).hasSize(15);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = syncFromHisWithLocks(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId103");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_3");
@@ -399,7 +395,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
         assertThat(medOrdRepo.findByHisPatientIdAndAdmissionTime(
             "hisPatientId104", TimeUtils.getLocalTime(2024, 9, 10))).hasSize(2);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = syncFromHisWithLocks(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId104");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_4");
@@ -458,7 +454,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
         medOrd.setCancelTime(TimeUtils.getLocalTime(2024, 9, 13));
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = syncFromHisWithLocks(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         // test running date should be after 2024-9-15
         assertThat(orderGroups.get(0).getOrderValidity()).isEqualTo(2);  // medication_order_validity_type_canceled
@@ -486,7 +482,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
 
         MedOrderGroupSettingsPB settings = medOgSettings.toBuilder()
             .setStatusCanceledTxt(canceledStatus).build();
-        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, settings);
+        List<MedicationOrderGroup> orderGroups = syncFromHisWithLocks(patient, settings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getCancelTime()).isNull();
         assertThat(orderGroups.get(0).getOrderValidity()).isEqualTo(2);  // medication_order_validity_type_canceled
@@ -511,7 +507,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
         medOrd.setCancelTime(null);
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = syncFromHisWithLocks(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         // test running date should be after 2024-9-15
         assertThat(orderGroups.get(0).getOrderValidity()).isEqualTo(1);  // medication_order_validity_type_stopped
@@ -534,7 +530,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
             "reviewer_1", TimeUtils.getLocalTime(2024, 9, 11), TimeUtils.getLocalTime(2024, 9, 11));
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = syncFromHisWithLocks(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId107");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_7");
@@ -561,7 +557,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
         medOrd.setMedicationType("med_type_2");
         medOrd = medOrdRepo.save(medOrd);
 
-        orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
+        orderGroups = syncFromHisWithLocks(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId107");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_7");
@@ -607,7 +603,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
             "reviewer_1", TimeUtils.getLocalTime(2024, 9, 11), TimeUtils.getLocalTime(2024, 9, 11));
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = syncFromHisWithLocks(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId108");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_8");
@@ -619,7 +615,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
         assertThat(medOrdRepo.findByHisPatientIdAndAdmissionTime(
             "hisPatientId108", TimeUtils.getLocalTime(2024, 9, 10))).hasSize(1);
 
-        orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
+        orderGroups = syncFromHisWithLocks(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId108");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_8");
@@ -650,7 +646,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
             "reviewer_1", TimeUtils.getLocalTime(2024, 9, 11), TimeUtils.getLocalTime(2024, 9, 11));
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = syncFromHisWithLocks(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId110");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_9");
@@ -666,7 +662,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
         PatientRecord patient = patientTestUtils.newPatientRecord(
             109L, ADMISSION_STATUS_ADMITTED, deptId);
         patient.setAdmissionTime(TimeUtils.getLocalTime(2024, 9, 10));
-        patient = patientRecordRepo.save(patient);
+        PatientRecord savedPatient = patientRecordRepo.save(patient);
 
         // MedicationDosageGroupPB
         MedicationDosageGroupPB dosageGroup = MedicationDosageGroupPB.newBuilder()
@@ -686,8 +682,11 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
                 .build())
             .build();
         final LocalDateTime orderTime = TimeUtils.getLocalTime(2024, 9, 11);
-        MedicationOrderGroup mog = orderGroupService.createManualOrder(
-            patient, medOgSettings, "doctor_1", "doctor_1", orderTime, orderTime, dosageGroup, "route_code_1", "route_name_1", "");
+        MedicationOrderGroup mog = lockExecutor.execute(List.of(
+            LockKeys.medicationOrderGroup(savedPatient.getId()), LockKeys.medications(),
+            LockKeys.administrationMetadata()), () -> orderGroupService.createManualOrder(
+                savedPatient, medOgSettings, "doctor_1", "doctor_1", orderTime, orderTime,
+                dosageGroup, "route_code_1", "route_name_1", ""));
         assertThat(mog.getHisPatientId()).isEqualTo("hisPatientId109");
         assertThat(StrUtils.isBlank(mog.getGroupId())).isTrue();
         assertThat(StrUtils.isBlank(mog.getMedicalOrderIds())).isTrue();
@@ -751,7 +750,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
             "reviewer_1", TimeUtils.getLocalTime(2024, 9, 11), TimeUtils.getLocalTime(2024, 9, 11));
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = syncFromHisWithLocks(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId112");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_11");
@@ -796,7 +795,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
             "reviewer_1", TimeUtils.getLocalTime(2024, 9, 11), TimeUtils.getLocalTime(2024, 9, 11));
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = syncFromHisWithLocks(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId113");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_12");
@@ -807,68 +806,66 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
     }
 
     @Test
-    @Transactional
     public void updatesDisplayNameInPlaceButStillVersionsAnActualDoseChange() {
-        PatientRecord patient = patientTestUtils.newPatientRecord(
-            1103L, ADMISSION_STATUS_ADMITTED, deptId);
-        patient.setAdmissionTime(TimeUtils.getLocalTime(2024, 9, 10));
-        patient = patientRecordRepo.save(patient);
+        withLockedHisFixture(1103L, patient -> {
+            String groupId = "group_dose_display";
+            String medicationName = "剂量显示测试药品";
+            LocalDateTime orderTime = TimeUtils.getLocalTime(2024, 9, 11);
+            MEnums enums = configProtoService.getConfig().getMedication().getEnums();
+            MedicalOrder order = medOrdRepo.save(medTestUtils.newMedicalOrder(
+                "order_dose_display", patient.getHisPatientId(), groupId, "doctor_1",
+                deptId, "西药", "已审核", orderTime,
+                "med_dose_display", medicationName, "spec_1", 1.21, "mg",
+                enums.getOrderDurationTypeLongTerm().getId(), orderTime, "freq_code_1",
+                0, "route_dose_display", "剂量显示测试途径", "reviewer_1",
+                orderTime, orderTime));
+            settingsStore.saveMedOrderGroupSettingsPB(
+                deptId, medOgSettings.toBuilder().setDoseDecimalPlaces(2).build(), "admin");
+            MedicationOrderGroup original = orderGroupService.syncFromHis(
+                patient, settingsStore.getMedOrderGroupSettingsPB(deptId)).getFirst();
+            Long originalId = original.getId();
+            int valid = enums.getMedicationOrderValidityTypeValid().getId();
+            assertThat(original.getOrderValidity()).isEqualTo(valid);
+            MedicationDosageGroupPB originalDosage =
+                ProtoUtils.decodeDosageGroup(original.getMedicationDosageGroup());
+            assertThat(originalDosage.getDisplayName())
+                .isEqualTo(medicationName + "(" + StrUtils.formatDouble(1.21, 2) + "mg)");
 
-        String groupId = "group_dose_display";
-        String medicationName = "剂量显示测试药品";
-        LocalDateTime orderTime = TimeUtils.getLocalTime(2024, 9, 11);
-        MEnums enums = configProtoService.getConfig().getMedication().getEnums();
-        MedicalOrder order = medOrdRepo.save(medTestUtils.newMedicalOrder(
-            "order_dose_display", patient.getHisPatientId(), groupId, "doctor_1",
-            deptId, "西药", "已审核", orderTime,
-            "med_dose_display", medicationName, "spec_1", 1.21, "mg",
-            enums.getOrderDurationTypeLongTerm().getId(), orderTime, "freq_code_1",
-            0, "route_dose_display", "剂量显示测试途径", "reviewer_1", orderTime, orderTime));
-        settingsStore.saveMedOrderGroupSettingsPB(
-            deptId, medOgSettings.toBuilder().setDoseDecimalPlaces(2).build(), "admin");
-        MedicationOrderGroup original = orderGroupService.syncFromHis(
-            patient, settingsStore.getMedOrderGroupSettingsPB(deptId)).getFirst();
-        Long originalId = original.getId();
-        int valid = enums.getMedicationOrderValidityTypeValid().getId();
-        assertThat(original.getOrderValidity()).isEqualTo(valid);
-        MedicationDosageGroupPB originalDosage =
-            ProtoUtils.decodeDosageGroup(original.getMedicationDosageGroup());
-        assertThat(originalDosage.getDisplayName())
-            .isEqualTo(medicationName + "(" + StrUtils.formatDouble(1.21, 2) + "mg)");
+            settingsStore.saveMedOrderGroupSettingsPB(
+                deptId, medOgSettings.toBuilder().setDoseDecimalPlaces(1).build(), "admin");
+            MedicationOrderGroup renamed = orderGroupService.syncFromHis(
+                patient, settingsStore.getMedOrderGroupSettingsPB(deptId)).getFirst();
+            assertThat(renamed.getId()).isEqualTo(originalId);
+            assertThat(renamed.getOrderValidity()).isEqualTo(valid);
 
-        settingsStore.saveMedOrderGroupSettingsPB(
-            deptId, medOgSettings.toBuilder().setDoseDecimalPlaces(1).build(), "admin");
-        MedicationOrderGroup renamed = orderGroupService.syncFromHis(
-            patient, settingsStore.getMedOrderGroupSettingsPB(deptId)).getFirst();
-        assertThat(renamed.getId()).isEqualTo(originalId);
-        assertThat(renamed.getOrderValidity()).isEqualTo(valid);
+            entityManager.flush();
+            entityManager.clear();
+            assertThat(medOrdGroupRepo.findByPatientIdAndGroupId(patient.getId(), groupId))
+                .extracting(MedicationOrderGroup::getId).containsExactly(originalId);
+            MedicationDosageGroupPB stored = ProtoUtils.decodeDosageGroup(
+                medOrdGroupRepo.findById(originalId).orElseThrow().getMedicationDosageGroup());
+            assertThat(stored.getDisplayName())
+                .isEqualTo(medicationName + "(" + StrUtils.formatDouble(1.21, 1) + "mg)");
+            assertThat(stored.getMd(0).getDose()).isEqualTo(1.21);
 
-        entityManager.flush();
-        entityManager.clear();
-        assertThat(medOrdGroupRepo.findByPatientIdAndGroupId(patient.getId(), groupId))
-            .extracting(MedicationOrderGroup::getId).containsExactly(originalId);
-        MedicationDosageGroupPB stored = ProtoUtils.decodeDosageGroup(
-            medOrdGroupRepo.findById(originalId).orElseThrow().getMedicationDosageGroup());
-        assertThat(stored.getDisplayName())
-            .isEqualTo(medicationName + "(" + StrUtils.formatDouble(1.21, 1) + "mg)");
-        assertThat(stored.getMd(0).getDose()).isEqualTo(1.21);
-
-        order.setDose(1.24);
-        medOrdRepo.saveAndFlush(order);
-        MedicationOrderGroup updated = orderGroupService.syncFromHis(
-            patient, settingsStore.getMedOrderGroupSettingsPB(deptId)).getFirst();
-        assertThat(updated.getId()).isNotEqualTo(originalId);
-        assertThat(updated.getOrderValidity()).isEqualTo(valid);
-        assertThat(updated.getMedicalOrderIds()).isEqualTo(original.getMedicalOrderIds());
-        MedicationDosageGroupPB updatedDosage =
-            ProtoUtils.decodeDosageGroup(updated.getMedicationDosageGroup());
-        assertThat(updatedDosage.getDisplayName()).isEqualTo(stored.getDisplayName());
-        assertThat(updatedDosage.getMd(0).getDose()).isEqualTo(1.24);
-        assertThat(medOrdGroupRepo.findByPatientIdAndGroupId(patient.getId(), groupId))
-            .extracting(MedicationOrderGroup::getId).containsExactly(updated.getId(), originalId);
-        MedicationOrderGroup previous = medOrdGroupRepo.findById(originalId).orElseThrow();
-        assertThat(previous.getOrderValidity()).isEqualTo(valid);
-        assertThat(previous.isSuperseded()).isTrue();
+            order.setDose(1.24);
+            medOrdRepo.saveAndFlush(order);
+            MedicationOrderGroup updated = orderGroupService.syncFromHis(
+                patient, settingsStore.getMedOrderGroupSettingsPB(deptId)).getFirst();
+            assertThat(updated.getId()).isNotEqualTo(originalId);
+            assertThat(updated.getOrderValidity()).isEqualTo(valid);
+            assertThat(updated.getMedicalOrderIds()).isEqualTo(original.getMedicalOrderIds());
+            MedicationDosageGroupPB updatedDosage =
+                ProtoUtils.decodeDosageGroup(updated.getMedicationDosageGroup());
+            assertThat(updatedDosage.getDisplayName()).isEqualTo(stored.getDisplayName());
+            assertThat(updatedDosage.getMd(0).getDose()).isEqualTo(1.24);
+            assertThat(medOrdGroupRepo.findByPatientIdAndGroupId(patient.getId(), groupId))
+                .extracting(MedicationOrderGroup::getId)
+                .containsExactly(updated.getId(), originalId);
+            MedicationOrderGroup previous = medOrdGroupRepo.findById(originalId).orElseThrow();
+            assertThat(previous.getOrderValidity()).isEqualTo(valid);
+            assertThat(previous.isSuperseded()).isTrue();
+        });
     }
 
     private void initMedOrderGroupSettings() {
@@ -922,7 +919,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
             "reviewer_1", TimeUtils.getLocalTime(2024, 9, 11), TimeUtils.getLocalTime(2024, 9, 11));
         medOrd = medOrdRepo.save(medOrd);
 
-        List<MedicationOrderGroup> orderGroups = orderGroupService.syncFromHis(patient, medOgSettings);
+        List<MedicationOrderGroup> orderGroups = syncFromHisWithLocks(patient, medOgSettings);
         assertThat(orderGroups).hasSize(1);
         assertThat(orderGroups.get(0).getHisPatientId()).isEqualTo("hisPatientId114");
         assertThat(orderGroups.get(0).getGroupId()).isEqualTo("group_id_13");
@@ -934,37 +931,36 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
     }
 
     @Test
-    @Transactional
     void hisRefreshKeepsThePreviousRateAfterTheCatalogEntryIsDeleted() {
-        PatientRecord patient = patientTestUtils.newPatientRecord(
-            2991L, ADMISSION_STATUS_ADMITTED, deptId);
-        patient.setAdmissionTime(TimeUtils.getLocalTime(2024, 9, 10));
-        patient = patientRecordRepo.save(patient);
-        MedicalOrder order = newOrderWithFrequency(patient, "retired_catalog_order", 0,
-            "catalog_test_unknown_frequency");
-        order.setOrderCode("retired_catalog_medication");
-        order.setShouldCalculateRate(false);
-        medOrdRepo.save(order);
+        withLockedHisFixture(2991L, patient -> {
+            MedicalOrder order = newOrderWithFrequency(patient, "retired_catalog_order", 0,
+                "catalog_test_unknown_frequency");
+            order.setOrderCode("retired_catalog_medication");
+            order.setShouldCalculateRate(false);
+            medOrdRepo.save(order);
 
-        orderGroupService.syncFromHis(patient, medOgSettings);
-        MedicationCatalog entry = catalogRepo.findByCodeAndNameAndSpecAndCompanyAndDeletedFalse(
-            order.getOrderCode(), order.getOrderName(), order.getSpec(), null).orElseThrow();
-        entry.setShouldCalculateRate(true);
-        catalogRepo.save(entry);
-        MedicationOrderGroup configured = orderGroupService.syncFromHis(patient, medOgSettings).get(0);
-        assertThat(ProtoUtils.decodeDosageGroup(configured.getMedicationDosageGroup())
-            .getMd(0).getShouldCalculateRate()).isTrue();
+            orderGroupService.syncFromHis(patient, medOgSettings);
+            MedicationCatalog entry = catalogRepo.findByCodeAndNameAndSpecAndCompanyAndDeletedFalse(
+                order.getOrderCode(), order.getOrderName(), order.getSpec(), null).orElseThrow();
+            entry.setShouldCalculateRate(true);
+            catalogRepo.save(entry);
+            MedicationOrderGroup configured =
+                orderGroupService.syncFromHis(patient, medOgSettings).getFirst();
+            assertThat(ProtoUtils.decodeDosageGroup(configured.getMedicationDosageGroup())
+                .getMd(0).getShouldCalculateRate()).isTrue();
 
-        entry.setDeleted(true);
-        catalogRepo.save(entry);
-        MedicationOrderGroup refreshed = orderGroupService.syncFromHis(patient, medOgSettings).get(0);
-        assertThat(refreshed.getId()).isEqualTo(configured.getId());
-        assertThat(refreshed.getMedicationDosageGroup())
-            .isEqualTo(configured.getMedicationDosageGroup());
-        assertThat(catalogRepo.findByCodeAndNameAndSpecAndCompanyAndDeletedFalse(
-            order.getOrderCode(), order.getOrderName(), order.getSpec(), null)).isEmpty();
-        assertThat(medOrdRepo.findByOrderId(order.getOrderId()).orElseThrow()
-            .getShouldCalculateRate()).isFalse();
+            entry.setDeleted(true);
+            catalogRepo.save(entry);
+            MedicationOrderGroup refreshed =
+                orderGroupService.syncFromHis(patient, medOgSettings).getFirst();
+            assertThat(refreshed.getId()).isEqualTo(configured.getId());
+            assertThat(refreshed.getMedicationDosageGroup())
+                .isEqualTo(configured.getMedicationDosageGroup());
+            assertThat(catalogRepo.findByCodeAndNameAndSpecAndCompanyAndDeletedFalse(
+                order.getOrderCode(), order.getOrderName(), order.getSpec(), null)).isEmpty();
+            assertThat(medOrdRepo.findByOrderId(order.getOrderId()).orElseThrow()
+                .getShouldCalculateRate()).isFalse();
+        });
     }
 
     @Test
@@ -973,6 +969,38 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
         assertThat(orderRules.isOrderTypeValid(medOgSettings, "输血", "血浆")).isTrue();
         assertThat(orderRules.isOrderTypeValid(medOgSettings, "输血", "其他")).isFalse();
     }
+
+    private List<MedicationOrderGroup> syncFromHisWithLocks(
+        PatientRecord patient, MedOrderGroupSettingsPB settings
+    ) {
+        return lockExecutor.execute(hisSyncLocks(patient.getId()),
+            () -> orderGroupService.syncFromHis(patient, settings));
+    }
+
+    private void withLockedHisFixture(long seed, Consumer<PatientRecord> testBody) {
+        PatientRecord patient = PatientTestUtils.newPatientRecord(
+            seed, ADMISSION_STATUS_ADMITTED, deptId);
+        patient.setId(null);
+        patient.setAdmissionTime(TimeUtils.getLocalTime(2024, 9, 10));
+        PatientRecord savedPatient = patientRecordRepo.save(patient);
+        try {
+            lockExecutor.execute(hisSyncLocks(savedPatient.getId()), () -> {
+                testBody.accept(savedPatient);
+                throw new RollbackFixture();
+            });
+        } catch (RollbackFixture ignored) {
+            // 复用相同患者和医嘱夹具的用例依赖回滚隔离。
+        } finally {
+            patientRecordRepo.deleteById(savedPatient.getId());
+        }
+    }
+
+    private static List<String> hisSyncLocks(long patientId) {
+        return List.of(LockKeys.medicationOrderGroup(patientId), LockKeys.medications(),
+            LockKeys.administrationMetadata(), LockKeys.medicationFrequencies());
+    }
+
+    private static final class RollbackFixture extends RuntimeException {}
 
     final private String deptId;
 
@@ -987,6 +1015,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
     private final SettingsStore settingsStore;
     private MedicationOrderRules orderRules;
     private final MedicationCatalogRepository catalogRepo;
+    private final LockExecutor lockExecutor;
     private PatientTestUtils patientTestUtils;
     private MedicationTestUtils medTestUtils;
     @Autowired private EntityManager entityManager;

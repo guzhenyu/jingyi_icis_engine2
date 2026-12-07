@@ -9,8 +9,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import lombok.*;
 import lombok.extern.slf4j.Slf4j;
@@ -45,6 +43,8 @@ import com.jingyicare.jingyi_icis_engine.repository.settings.BalanceStatsShiftRe
 import com.jingyicare.jingyi_icis_engine.repository.tubes.*;
 import com.jingyicare.jingyi_icis_engine.repository.users.AccountRepository;
 import com.jingyicare.jingyi_icis_engine.service.*;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
@@ -77,7 +77,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         @Autowired PatientTubeImpl patientTubeImpl,
         @Autowired PatientNursingReportInvalidationService pnrUtils,
         @Autowired Ah2NursingReportCacheService ah2ReportCacheService,
-        PlatformTransactionManager transactionManager,
+        LockExecutor lockExecutor,
         @Autowired PatientMonitoringRecordRepository pmrRepo,
         @Autowired NursingRecordRepository nrRepo,
         @Autowired PatientShiftRecordRepository psrRepo,
@@ -118,7 +118,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         this.patientTubeImpl = patientTubeImpl;
         this.pnrUtils = pnrUtils;
         this.ah2ReportCacheService = ah2ReportCacheService;
-        this.dailyDataTransaction = new TransactionTemplate(transactionManager);
+        this.lockExecutor = lockExecutor;
         this.pmrRepo = pmrRepo;
         this.nrRepo = nrRepo;
         this.psrRepo = psrRepo;
@@ -607,9 +607,10 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
             .listPatientMonitoringGroups(
                 pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, accountId);
 
-        return dailyDataTransaction.execute(status -> generateDailyData(
-            ctx, pid, deptId, midnightUtc, shiftStartUtc, shiftEndUtc, accountId, nowUtc,
-            dischargeTimeUtc, groupBetaList));
+        return lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(pid)),
+            () -> generateDailyData(
+                ctx, pid, deptId, midnightUtc, shiftStartUtc, shiftEndUtc, accountId, nowUtc,
+                dischargeTimeUtc, groupBetaList));
     }
 
     private Pair<StatusCode, Ah2PageData> generateDailyData(
@@ -719,7 +720,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         /* OUT */ Map<LocalDateTime, PatientData> patientDataMap
     ) {
         PatientMonitoringService.GetMonitoringRecordsResult recordsResult = patientMonitoringService
-            .getMonitoringRecords(
+            .getMonitoringRecordsWithMedicationLock(
                 pid, deptId, MonEnums.GROUP_TYPE_BALANCE,
                 shiftStartUtc, shiftEndUtc, false/*syncDeviceData*/,
                 groupBetaList, accountId
@@ -2152,7 +2153,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     private final PatientTubeImpl patientTubeImpl;
     private final PatientNursingReportInvalidationService pnrUtils;
     private final Ah2NursingReportCacheService ah2ReportCacheService;
-    private final TransactionTemplate dailyDataTransaction;
+    private final LockExecutor lockExecutor;
     private final PatientMonitoringRecordRepository pmrRepo;
     private final NursingRecordRepository nrRepo;
     private final PatientShiftRecordRepository psrRepo;

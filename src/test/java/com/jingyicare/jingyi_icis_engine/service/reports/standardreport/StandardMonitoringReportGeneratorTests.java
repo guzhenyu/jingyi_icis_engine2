@@ -2,6 +2,8 @@ package com.jingyicare.jingyi_icis_engine.service.reports.standardreport;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -12,6 +14,7 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.SimpleTransactionStatus;
@@ -24,6 +27,8 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
@@ -33,7 +38,7 @@ import com.jingyicare.jingyi_icis_engine.utils.Pair;
 
 class StandardMonitoringReportGeneratorTests {
     @Test
-    void preparesBothLayoutsBeforeStartingTheReportTransaction() {
+    void preparesBothLayoutsBeforeLockingAndBuildingTheReport() {
         LocalDateTime start = LocalDateTime.of(2025, 9, 18, 8, 0);
         PatientRecord patient = new PatientRecord();
         patient.setId(42L);
@@ -52,22 +57,27 @@ class StandardMonitoringReportGeneratorTests {
         when(metadata.getPatientMonitoringGroups("{}")).thenReturn(headerLayout);
         when(records.prepareMonitoringRecordsQuery("{}"))
             .thenReturn(new Pair<>(StatusCode.OK, recordLayout));
-        when(records.collectMonitoringRecords(recordLayout)).thenReturn(recordResponse);
+        when(records.collectMonitoringRecordsWithMedicationLock(recordLayout))
+            .thenReturn(recordResponse);
         when(renderer.generateMonitoringReport(
             "report.pdf", start, true, patient, headerLayout, recordResponse))
             .thenReturn(new Pair<>(StatusCode.OK, 90));
         TransactionStatus transaction = new SimpleTransactionStatus();
         when(transactionManager.getTransaction(any())).thenReturn(transaction);
+        String lockKey = LockKeys.medicationOrderGroup(recordLayout.pid());
+        when(jdbcTemplate.queryForObject(anyString(), eq(String.class), eq(lockKey)))
+            .thenReturn(lockKey);
 
         MonitoringReportResult result = createGenerator().generate(request);
 
         assertThat(result.getReturnCode().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertThat(result.getRotationDegree()).isEqualTo(90);
-        InOrder order = inOrder(metadata, records, transactionManager, renderer);
+        InOrder order = inOrder(metadata, records, transactionManager, jdbcTemplate, renderer);
         order.verify(metadata).getPatientMonitoringGroups("{}");
         order.verify(records).prepareMonitoringRecordsQuery("{}");
         order.verify(transactionManager).getTransaction(any());
-        order.verify(records).collectMonitoringRecords(recordLayout);
+        order.verify(jdbcTemplate).queryForObject(anyString(), eq(String.class), eq(lockKey));
+        order.verify(records).collectMonitoringRecordsWithMedicationLock(recordLayout);
         order.verify(renderer).generateMonitoringReport(
             "report.pdf", start, true, patient, headerLayout, recordResponse);
         order.verify(transactionManager).commit(transaction);
@@ -84,7 +94,7 @@ class StandardMonitoringReportGeneratorTests {
             MonitoringReportRequest.builder().rawRequestJson("{}").build());
 
         assertThat(result.getReturnCode()).isEqualTo(error);
-        verifyNoInteractions(records, renderer, transactionManager);
+        verifyNoInteractions(records, renderer, transactionManager, jdbcTemplate);
     }
 
     private StandardMonitoringReportGenerator createGenerator() {
@@ -92,7 +102,8 @@ class StandardMonitoringReportGeneratorTests {
         config.getTextBuilder().addStatusCodeMsg("ok");
         ConfigProtoService protoService = new ConfigProtoService(config.build(), null, null, null);
         return new StandardMonitoringReportGenerator(
-            protoService, metadata, records, renderer, transactionManager);
+            protoService, metadata, records, renderer,
+            new LockExecutor(transactionManager, jdbcTemplate));
     }
 
     private final PatientMonMetaService metadata = mock(PatientMonMetaService.class);
@@ -100,5 +111,6 @@ class StandardMonitoringReportGeneratorTests {
     private final MonitoringReportService renderer = mock(MonitoringReportService.class);
     private final PlatformTransactionManager transactionManager =
         mock(PlatformTransactionManager.class);
+    private final JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
     private final ReturnCode ok = ReturnCode.newBuilder().setCode(StatusCode.OK_VALUE).build();
 }

@@ -16,6 +16,7 @@ import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import lombok.extern.slf4j.Slf4j;
@@ -74,9 +75,9 @@ public class MedicationIntakeService {
 
     /**
      * 将指定患者的用药入量写入观察项记录。已完成的执行优先使用持久化统计，
-     * 进行中的执行按有效动作计算，再按观察项和小时汇总。
+     * 进行中的执行按有效动作计算，再按观察项和小时汇总。调用方须持患者用药锁。
      */
-    @Transactional
+    @Transactional(propagation = Propagation.MANDATORY)
     public List<PatientMonitoringRecord> getPatientMedMonitoringRecords(
         Long patientId, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
         String accountId
@@ -247,7 +248,8 @@ public class MedicationIntakeService {
         return monitoringRecords;
     }
 
-    @Transactional
+    // 由执行派生入口取得患者用药锁后调用。
+    @Transactional(propagation = Propagation.MANDATORY)
     public void deleteIntakeRecords(
         Long pid, String deptId, String routeCode, LocalDateTime startUtc, String accountId
     ) {

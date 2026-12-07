@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import lombok.extern.slf4j.Slf4j;
@@ -59,7 +60,7 @@ public class MedicationOrderGroupService {
     }
 
     // 由调用方持患者用药锁，创建时加入调用方事务。
-    @Transactional
+    @Transactional(propagation = Propagation.MANDATORY)
     public MedicationOrderGroup createManualOrder(
         PatientRecord patient, MedOrderGroupSettingsPB medOgSettings,
         String accountId/*ordering doctor*/, String accountName,
@@ -112,7 +113,7 @@ public class MedicationOrderGroupService {
     }
 
     // 由调用方持患者用药锁同步 HIS。内容变更时保留旧组并创建新版本。
-    @Transactional
+    @Transactional(propagation = Propagation.MANDATORY)
     public List<MedicationOrderGroup> syncFromHis(
         PatientRecord patient, MedOrderGroupSettingsPB medOgSettings
     ) {

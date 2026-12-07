@@ -87,6 +87,14 @@ public class JfkDataService {
                 List<JfkDataSourcePB> remaining = inputs.subList(index + 1, inputs.size());
                 List<String> groupKeys = monitoringGroupKeys(remaining);
                 boolean batchGroupLocksHeld = !groupKeys.isEmpty();
+                List<String> lockKeys = new ArrayList<>(groupKeys);
+                lockKeys.addAll(writer.transactionLockKeys(input));
+                for (JfkDataSourcePB next : remaining) {
+                    if (handlerMap.get(next.getMetaId())
+                        instanceof JfkDataSourceHandler.Transactional laterWriter) {
+                        lockKeys.addAll(laterWriter.transactionLockKeys(next));
+                    }
+                }
                 Supplier<T> runBatch = () -> {
                     DataSourcesResult failure = appendOutput(input, execute.get(), outputs);
                     if (failure != null) return finish.apply(failure);
@@ -98,9 +106,9 @@ public class JfkDataService {
                     }
                     return finish.apply(success(outputs));
                 };
-                return batchGroupLocksHeld
-                    ? lockExecutor.execute(groupKeys, runBatch)
-                    : batchTransaction.execute(ignored -> runBatch.get());
+                return lockKeys.isEmpty()
+                    ? batchTransaction.execute(ignored -> runBatch.get())
+                    : lockExecutor.execute(lockKeys, runBatch);
             }
             DataSourcesResult failure = appendOutput(input, getDataSource(input), outputs);
             if (failure != null) return finish.apply(failure);

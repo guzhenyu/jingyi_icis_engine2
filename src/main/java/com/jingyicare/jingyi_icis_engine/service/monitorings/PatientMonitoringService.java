@@ -3,6 +3,7 @@ package com.jingyicare.jingyi_icis_engine.service.monitorings;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,6 +25,8 @@ import com.jingyicare.jingyi_icis_engine.entity.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.*;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
@@ -58,7 +61,8 @@ public class PatientMonitoringService {
         @Autowired PatientMonitoringRecordRepository recordRepository,
         @Autowired PatientTargetDailyBalanceRepository targetDailyBalanceRepo,
         @Autowired PatientMonitoringTimePointRepository timePointRepository,
-        @Autowired PatientMonitoringRecordStatsDailyRepository dailyStatsRepository
+        @Autowired PatientMonitoringRecordStatsDailyRepository dailyStatsRepository,
+        LockExecutor lockExecutor
     ) {
         this.ZONE_ID = protoService.getConfig().getZoneId();
         this.protoService = protoService;
@@ -80,6 +84,7 @@ public class PatientMonitoringService {
         this.targetDailyBalanceRepo = targetDailyBalanceRepo;
         this.timePointRepository = timePointRepository;
         this.dailyStatsRepository = dailyStatsRepository;
+        this.lockExecutor = lockExecutor;
     }
 
     public static class GetMonitoringRecordsResult {
@@ -112,7 +117,7 @@ public class PatientMonitoringService {
                 .setRt(protoService.getReturnCode(prepared.getFirst()))
                 .build();
         }
-        return collectMonitoringRecords(prepared.getSecond());
+        return collectMonitoringRecords(prepared.getSecond(), false);
     }
 
     // 事务外准备布局，记录处理可以在调用方的业务事务中执行。
@@ -172,8 +177,14 @@ public class PatientMonitoringService {
             account.autoAcctId()));
     }
 
-    public GetPatientMonitoringRecordsResp collectMonitoringRecords(
+    public GetPatientMonitoringRecordsResp collectMonitoringRecordsWithMedicationLock(
         PreparedMonitoringRecordsQuery query
+    ) {
+        return collectMonitoringRecords(query, true);
+    }
+
+    private GetPatientMonitoringRecordsResp collectMonitoringRecords(
+        PreparedMonitoringRecordsQuery query, boolean medicationLockHeld
     ) {
         long pid = query.pid();
         String deptId = query.deptId();
@@ -182,7 +193,7 @@ public class PatientMonitoringService {
         String accountId = query.accountId();
         GetMonitoringRecordsResult recordsResult = getMonitoringRecords(
             pid, deptId, query.groupType(), startTime, endTime, query.syncDeviceData(),
-            query.groups(), accountId);
+            query.groups(), accountId, medicationLockHeld);
         if (recordsResult.statusCode != StatusCode.OK) {
             log.error("Failed to get monitoring records: {}", recordsResult.statusCode);
             return GetPatientMonitoringRecordsResp.newBuilder()
@@ -226,9 +237,28 @@ public class PatientMonitoringService {
             .build();
     }
 
+    // 供事务外的护理快捷项使用，用药入量写入使用独立的患者锁事务。
     public GetMonitoringRecordsResult getMonitoringRecords(
         Long pid, String deptId, int groupType, LocalDateTime startTime, LocalDateTime endTime,
         boolean syncDeviceData, List<MonitoringGroupBetaPB> groupBetaList, String accountId
+    ) {
+        return getMonitoringRecords(pid, deptId, groupType, startTime, endTime,
+            syncDeviceData, groupBetaList, accountId, false);
+    }
+
+    // 报表和用药派生调用方已在外层事务取得患者用药锁。
+    public GetMonitoringRecordsResult getMonitoringRecordsWithMedicationLock(
+        Long pid, String deptId, int groupType, LocalDateTime startTime, LocalDateTime endTime,
+        boolean syncDeviceData, List<MonitoringGroupBetaPB> groupBetaList, String accountId
+    ) {
+        return getMonitoringRecords(pid, deptId, groupType, startTime, endTime,
+            syncDeviceData, groupBetaList, accountId, true);
+    }
+
+    private GetMonitoringRecordsResult getMonitoringRecords(
+        Long pid, String deptId, int groupType, LocalDateTime startTime, LocalDateTime endTime,
+        boolean syncDeviceData, List<MonitoringGroupBetaPB> groupBetaList, String accountId,
+        boolean medicationLockHeld
     ) {
         GetMonitoringRecordsResult result = new GetMonitoringRecordsResult();
 
@@ -266,10 +296,17 @@ public class PatientMonitoringService {
             .toList();
         result.customTimePoints = customTimePoints;
 
-        // 获取医嘱相关的观察项记录（未计入db的补充db），获取已经在观察项记录表中的记录（获取被跟新的医嘱参数，本函数非transactional）
-        List<PatientMonitoringRecord> medRecordList = medMonitoringService
-            .getPatientMedMonitoringRecords(pid, deptId, recordsQueryStartUtc, recordsQueryEndUtc, accountId);
-        result.recordList = recordRepository  // 如果医嘱参数有被更新，则会被下面查到（本函数非transactional）
+        // 在患者用药锁下计算并补写入量，再读取观察项记录。
+        Supplier<List<PatientMonitoringRecord>> refreshMedicationIntake = () -> medMonitoringService
+            .getPatientMedMonitoringRecords(
+                pid, deptId, recordsQueryStartUtc, recordsQueryEndUtc, accountId);
+        if (medicationLockHeld) {
+            refreshMedicationIntake.get();
+        } else {
+            lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(pid)),
+                refreshMedicationIntake);
+        }
+        result.recordList = recordRepository
             .findByPidAndEffectiveTimeRange(pid, recordsQueryStartUtc, recordsQueryEndUtc);
 
         // 获取设备相关的观察项记录
@@ -312,7 +349,7 @@ public class PatientMonitoringService {
     ) {
         log.info(">>>>>> patMon.refreshBalanceGroupRecordStats begin pid={} deptId={} range=[{}, {}] groupBetaSize={}",
             pid, deptId, startUtc, endUtc, groupBetaList == null ? -1 : groupBetaList.size());
-        GetMonitoringRecordsResult recordsResult = getMonitoringRecords(
+        GetMonitoringRecordsResult recordsResult = getMonitoringRecordsWithMedicationLock(
             pid, deptId, MonEnums.GROUP_TYPE_BALANCE,
             startUtc, endUtc, false/*syncDeviceData*/, groupBetaList, accountId
         );
@@ -984,4 +1021,5 @@ public class PatientMonitoringService {
     private final PatientTargetDailyBalanceRepository targetDailyBalanceRepo;
     private final PatientMonitoringTimePointRepository timePointRepository;
     private final PatientMonitoringRecordStatsDailyRepository dailyStatsRepository;
+    private final LockExecutor lockExecutor;
 }

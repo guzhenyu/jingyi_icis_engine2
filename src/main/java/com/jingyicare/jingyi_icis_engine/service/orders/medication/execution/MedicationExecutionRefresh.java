@@ -27,6 +27,7 @@ import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.*;
+import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 @Service
@@ -37,12 +38,14 @@ public class MedicationExecutionRefresh {
         MedicationExecutionRecordStatRepository exeRecordStatRepo,
         MedicationIntakeService intakeService,
         MedicationIntakeRefreshService intakeRefreshService,
+        PatientNursingReportInvalidationService reportInvalidation,
         LockExecutor lockExecutor
     ) {
         this.executionStore = executionStore;
         this.exeRecordStatRepo = exeRecordStatRepo;
         this.intakeService = intakeService;
         this.intakeRefreshService = intakeRefreshService;
+        this.reportInvalidation = reportInvalidation;
         this.lockExecutor = lockExecutor;
     }
 
@@ -86,7 +89,15 @@ public class MedicationExecutionRefresh {
                             }
                         }
                     }
-                    intakeRefresh.ifPresent(intakeRefreshService::refreshIntakeAndInvalidateReport);
+                    intakeRefresh.ifPresent(refresh -> {
+                        MedicationIntakeTimeRange range =
+                            intakeRefreshService.refreshIntake(refresh);
+                        // 即使途径没有入量观察项，用药动作也会影响护理单。
+                        // 在锁内取失效时点，避免较早准备的请求晚执行时写回更早的时间。
+                        reportInvalidation.updateLatestDataTime(
+                            refresh.getPatientId(), refresh.getDeptId(),
+                            range.startUtc(), range.endUtc(), TimeUtils.getNowUtc());
+                    });
                     return null;
                 });
             } catch (RuntimeException e) {
@@ -163,5 +174,6 @@ public class MedicationExecutionRefresh {
     private final MedicationExecutionRecordStatRepository exeRecordStatRepo;
     private final MedicationIntakeService intakeService;
     private final MedicationIntakeRefreshService intakeRefreshService;
+    private final PatientNursingReportInvalidationService reportInvalidation;
     private final LockExecutor lockExecutor;
 }

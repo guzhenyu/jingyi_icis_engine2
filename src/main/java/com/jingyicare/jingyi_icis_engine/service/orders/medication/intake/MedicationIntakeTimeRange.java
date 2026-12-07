@@ -10,7 +10,7 @@ import java.util.Optional;
 import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationExecutionAction;
 import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationExecutionRecord;
 
-/** 用药入量重算和护理单失效所涉及的闭区间。 */
+/** 用药执行变更影响的闭区间。 */
 public record MedicationIntakeTimeRange(LocalDateTime startUtc, LocalDateTime endUtc) {
     public static Optional<MedicationIntakeTimeRange> calculate(
         MedicationExecutionRecord record,

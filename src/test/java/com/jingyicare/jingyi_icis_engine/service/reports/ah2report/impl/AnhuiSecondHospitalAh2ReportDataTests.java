@@ -7,6 +7,7 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -21,6 +22,7 @@ import com.jingyicare.jingyi_icis_engine.repository.monitorings.DeptMonitoringGr
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringGroupRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2NursingReportCacheService;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2PageData;
@@ -84,6 +86,9 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
         assertThat(result.getSecond()).singleElement().satisfies(page ->
             assertThat(page.rowBlocks).anyMatch(row -> row.summary.contains("缓存汇总")));
         assertThat(patientGroupRepo.findByPidAndIsDeletedFalse(patientId)).isEmpty();
+        assertThat(jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM app_transaction_locks WHERE resource_key = ?",
+            Integer.class, LockKeys.medicationOrderGroup(patientId))).isZero();
     }
 
     @Autowired private AnhuiSecondHospitalAh2ReportData reportData;
@@ -92,4 +97,5 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
     @Autowired private DeptMonitoringGroupRepository deptGroupRepo;
     @Autowired private PatientMonitoringGroupRepository patientGroupRepo;
     @Autowired private PatientRecordRepository patientRepo;
+    @Autowired private JdbcTemplate jdbcTemplate;
 }

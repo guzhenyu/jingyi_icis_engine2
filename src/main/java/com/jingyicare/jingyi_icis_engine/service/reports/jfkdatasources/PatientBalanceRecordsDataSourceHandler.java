@@ -13,8 +13,6 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.ResourceLoader;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -30,6 +28,8 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringP
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringRecordValPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.BalanceCalculator;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
@@ -62,7 +62,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
         UserQuery userQuery,
         ReportProperties reportProperties,
         ResourceLoader resourceLoader,
-        PlatformTransactionManager transactionManager
+        LockExecutor lockExecutor
     ) {
         super(support);
         this.patientMonMetaService = patientMonMetaService;
@@ -73,7 +73,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
         this.userQuery = userQuery;
         this.reportProperties = reportProperties;
         this.resourceLoader = resourceLoader;
-        this.balanceTransaction = new TransactionTemplate(transactionManager);
+        this.lockExecutor = lockExecutor;
     }
 
     @Override
@@ -83,12 +83,21 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
 
     @Override
     public Pair<ReturnCode, JfkDataSourcePB> handle(JfkDataSourcePB input) {
-        return prepare(input).get();
+        PreparedBalance prepared = prepare(input, false);
+        return prepared.pid() == null ? prepared.execute().get()
+            : lockExecutor.execute(
+                List.of(LockKeys.medicationOrderGroup(prepared.pid())), prepared.execute());
     }
 
     @Override
     public Supplier<Pair<ReturnCode, JfkDataSourcePB>> prepare(JfkDataSourcePB input) {
-        return prepare(input, false);
+        return prepare(input, false).execute();
+    }
+
+    @Override
+    public List<String> transactionLockKeys(JfkDataSourcePB input) {
+        Long pid = monitoringGroupPatientId(input);
+        return pid == null ? List.of() : List.of(LockKeys.medicationOrderGroup(pid));
     }
 
     @Override
@@ -101,12 +110,10 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
     public Pair<ReturnCode, JfkDataSourcePB> handleWithPatientMonitoringGroupLock(
         JfkDataSourcePB input
     ) {
-        return prepare(input, true).get();
+        return prepare(input, true).execute().get();
     }
 
-    private Supplier<Pair<ReturnCode, JfkDataSourcePB>> prepare(
-        JfkDataSourcePB input, boolean hasPatientMonitoringGroupLock
-    ) {
+    private PreparedBalance prepare(JfkDataSourcePB input, boolean hasPatientMonitoringGroupLock) {
         Long pid = monitoringGroupPatientId(input);
         String requestDeptId = getDeptIdInput(input, FIELD_DEPT_ID);
         String queryStartIso = getStringInput(input, FIELD_QUERY_START);
@@ -123,14 +130,14 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
         if (StrUtils.isBlank(tableId)) missingFields.add(FIELD_TABLE_ID);
         if (paramCodes.isEmpty()) missingFields.add(FIELD_BALANCE_PARAM_CODES);
         if (!missingFields.isEmpty()) {
-            return () -> error(StatusCode.JFK_MISSING_REQUIRED_FIELD,
-                joinMissingFields(missingFields));
+            return new PreparedBalance(null, () -> error(StatusCode.JFK_MISSING_REQUIRED_FIELD,
+                joinMissingFields(missingFields)));
         }
 
         Pair<ReturnCode, JfkDataSourceSupport.PatientDayContext> windowResult = support
             .resolvePatientDayContext(pid, queryStartIso);
         if (windowResult.getFirst().getCode() != StatusCode.OK.ordinal()) {
-            return () -> new Pair<>(windowResult.getFirst(), null);
+            return new PreparedBalance(null, () -> new Pair<>(windowResult.getFirst(), null));
         }
         StatsDayWindow window = windowResult.getSecond().dayWindow();
         String deptId = windowResult.getSecond().patient().getDeptId();
@@ -143,7 +150,8 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
 
         CurrentAccount account = userQuery.getCurrentAccount();
         if (account == null || StrUtils.isBlank(account.autoAcctId())) {
-            return () -> error(StatusCode.ACCOUNT_NOT_FOUND, "pid: " + pid);
+            return new PreparedBalance(null,
+                () -> error(StatusCode.ACCOUNT_NOT_FOUND, "pid: " + pid));
         }
 
         Map<String, MonitoringParamPB> paramMap = deptMonMetaReader.getMonitoringParams(deptId);
@@ -157,10 +165,10 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
             : patientMonMetaService.listPatientMonitoringGroups(
                 pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, account.autoAcctId());
 
-        // 布局准备完成后开启事务，批量调用已有事务时沿用原事务。
-        return () -> balanceTransaction.execute(status -> {
+        // 布局准备完成后，由外层在用药锁事务内读取记录并写入汇总。
+        return new PreparedBalance(pid, () -> {
             PatientMonitoringService.GetMonitoringRecordsResult recordsResult =
-                patientMonitoringService.getMonitoringRecords(
+                patientMonitoringService.getMonitoringRecordsWithMedicationLock(
                     pid, deptId, MonEnums.GROUP_TYPE_BALANCE,
                     window.balanceStartUtc(), window.balanceEndUtc(),
                     false, groupBetaList, account.autoAcctId()
@@ -460,6 +468,10 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
         return null;
     }
 
+    private record PreparedBalance(
+        Long pid, Supplier<Pair<ReturnCode, JfkDataSourcePB>> execute
+    ) {}
+
     private static final String FIELD_PID = "pid";
     private static final String FIELD_DEPT_ID = "dept_id";
     private static final String FIELD_QUERY_START = "query_start";
@@ -481,5 +493,5 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
     private final UserQuery userQuery;
     private final ReportProperties reportProperties;
     private final ResourceLoader resourceLoader;
-    private final TransactionTemplate balanceTransaction;
+    private final LockExecutor lockExecutor;
 }

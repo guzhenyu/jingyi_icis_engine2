@@ -4,14 +4,14 @@ import java.util.List;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringGroupsResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringRecordsResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.reports.MonitoringReportGenerator;
@@ -27,13 +27,13 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
         @Autowired PatientMonMetaService patientMonMetaService,
         @Autowired PatientMonitoringService patientMonitoringService,
         @Autowired MonitoringReportService monitoringReportService,
-        PlatformTransactionManager transactionManager
+        LockExecutor lockExecutor
     ) {
         this.statusCodeMsgs = protoService.getConfig().getText().getStatusCodeMsgList();
         this.patientMonMetaService = patientMonMetaService;
         this.patientMonitoringService = patientMonitoringService;
         this.monitoringReportService = monitoringReportService;
-        this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.lockExecutor = lockExecutor;
     }
 
     @Override
@@ -56,8 +56,9 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
             return new MonitoringReportResult(rt, 0);
         }
 
-        return transactionTemplate.execute(
-            status -> buildReport(request, groupsResp, prepared.getSecond()));
+        PatientMonitoringService.PreparedMonitoringRecordsQuery query = prepared.getSecond();
+        return lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(query.pid())),
+            () -> buildReport(request, groupsResp, query));
     }
 
     private MonitoringReportResult buildReport(
@@ -65,7 +66,7 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
         PatientMonitoringService.PreparedMonitoringRecordsQuery query
     ) {
         GetPatientMonitoringRecordsResp recordsResp =
-            patientMonitoringService.collectMonitoringRecords(query);
+            patientMonitoringService.collectMonitoringRecordsWithMedicationLock(query);
         if (recordsResp.getRt().getCode() != StatusCode.OK.ordinal()) {
             return new MonitoringReportResult(recordsResp.getRt(), 0);
         }
@@ -91,5 +92,5 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
     private final PatientMonMetaService patientMonMetaService;
     private final PatientMonitoringService patientMonitoringService;
     private final MonitoringReportService monitoringReportService;
-    private final TransactionTemplate transactionTemplate;
+    private final LockExecutor lockExecutor;
 }

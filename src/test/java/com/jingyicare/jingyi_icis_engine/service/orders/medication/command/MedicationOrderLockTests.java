@@ -28,6 +28,7 @@ import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationExecutionR
 import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationOrderGroup;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DelExeRecordReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringGroupsReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.RevertDeletedExeRecordReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.SaveOrderExeActionReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
@@ -41,6 +42,7 @@ import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.command.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.testutils.MedicationTestUtils;
@@ -116,6 +118,43 @@ class MedicationOrderLockTests extends TestsBase {
     }
 
     @Test
+    void monitoringQueryWaitsForThePatientMedicationLock() throws Exception {
+        MedicationExecutionRecord record = createExecutionRecord();
+        String lockKey = LockKeys.medicationOrderGroup(record.getPatientId());
+        String request = ProtoUtils.protoToJson(GetPatientMonitoringGroupsReq.newBuilder()
+            .setPid(record.getPatientId()).setDeptId(DEPT_ID)
+            .setGroupType(MonEnums.GROUP_TYPE_BALANCE)
+            .setQueryStartIso8601(TimeUtils.toIso8601String(PLAN_TIME, "UTC"))
+            .setQueryEndIso8601(TimeUtils.toIso8601String(PLAN_TIME.plusHours(1), "UTC"))
+            .build());
+
+        CountDownLatch lockHeld = new CountDownLatch(1);
+        CountDownLatch releaseLock = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> holder = pool.submit(() -> lockExecutor.execute(List.of(lockKey), () -> {
+                lockHeld.countDown();
+                awaitRelease(releaseLock);
+                return null;
+            }));
+            assertThat(lockHeld.await(10, TimeUnit.SECONDS)).isTrue();
+
+            Future<Integer> query = pool.submit(() -> asAdmin(() ->
+                monitoringService.getPatientMonitoringRecords(request).getRt().getCode()));
+            awaitWaitingRequests(1);
+            assertThat(query.isDone()).isFalse();
+
+            releaseLock.countDown();
+            holder.get(15, TimeUnit.SECONDS);
+            assertThat(query.get(15, TimeUnit.SECONDS)).isEqualTo(StatusCode.OK_VALUE);
+        } finally {
+            releaseLock.countDown();
+            pool.shutdownNow();
+            assertThat(pool.awaitTermination(15, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
     void completionAndPatientGroupRemainSavedWhenStatisticsWriteFails() throws Exception {
         MedicationExecutionRecord executionRecord = createExecutionRecord();
         long recordId = executionRecord.getId();
@@ -151,6 +190,57 @@ class MedicationOrderLockTests extends TestsBase {
             jdbc.execute("""
                 ALTER TABLE medication_execution_record_stats DROP CONSTRAINT fail_completion_stats
                 """);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void nursingReportInvalidationSharesTheDerivedTransaction(boolean rejectInvalidation)
+        throws Exception {
+        // 测试途径的入量类型为 0，没有绑定观察项。
+        MedicationExecutionRecord record = createExecutionRecord();
+        long recordId = record.getId();
+        LocalDateTime midnight = TimeUtils.getLocalMidnightUtc(
+            COMPLETION_TIME, protoService.getConfig().getZoneId());
+        Long reportId = jdbc.queryForObject("""
+            INSERT INTO patient_nursing_reports
+                (pid, effective_time_midnight, last_processed_at, latest_data_time)
+            VALUES (?, ?, ?, ?)
+            RETURNING id
+            """, Long.class, record.getPatientId(), midnight, PLAN_TIME, PLAN_TIME);
+
+        if (rejectInvalidation) {
+            jdbc.execute("""
+                ALTER TABLE patient_nursing_reports ADD CONSTRAINT fail_nursing_report_invalidation
+                CHECK (id <> %d OR latest_data_time = last_processed_at)
+                """.formatted(reportId));
+        }
+        try {
+            String request = completionRequest(recordId);
+            assertThat(asAdmin(() -> commands.saveOrderExeAction(request).getRt().getCode()))
+                .isEqualTo(StatusCode.OK_VALUE);
+            assertThat(countActions(recordId)).isEqualTo(1);
+
+            LocalDateTime latestDataTime = jdbc.queryForObject("""
+                SELECT latest_data_time FROM patient_nursing_reports WHERE id = ?
+                """, LocalDateTime.class, reportId);
+            Integer statCount = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM medication_execution_record_stats WHERE exe_record_id = ?
+                """, Integer.class, recordId);
+            if (rejectInvalidation) {
+                assertThat(latestDataTime).isEqualTo(PLAN_TIME);
+                assertThat(statCount).isZero();
+            } else {
+                assertThat(latestDataTime).isAfter(PLAN_TIME);
+                assertThat(statCount).isEqualTo(1);
+            }
+        } finally {
+            if (rejectInvalidation) {
+                jdbc.execute("""
+                    ALTER TABLE patient_nursing_reports
+                    DROP CONSTRAINT fail_nursing_report_invalidation
+                    """);
+            }
         }
     }
 
@@ -254,5 +344,6 @@ class MedicationOrderLockTests extends TestsBase {
     @Autowired private MedicationExecutionRecordRepository recordRepo;
     @Autowired private MedicationOrderGroupRepository groupRepo;
     @Autowired private MedicationExecutionCommands commands;
+    @Autowired private PatientMonitoringService monitoringService;
     @Autowired private PatientRecordRepository patientRepo;
 }

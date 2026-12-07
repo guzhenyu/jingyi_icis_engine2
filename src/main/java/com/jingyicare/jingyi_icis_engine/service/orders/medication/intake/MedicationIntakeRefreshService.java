@@ -26,7 +26,6 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringSe
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
-import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientTubeImpl;
 import com.jingyicare.jingyi_icis_engine.utils.MonitoringRecordUtils;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
@@ -38,7 +37,6 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 @Slf4j
 public class MedicationIntakeRefreshService {
     public MedicationIntakeRefreshService(
-        PatientNursingReportInvalidationService reportInvalidation,
         MedicationIntakeService intakeService,
         MonitoringConfig monConfig,
         DeptMonMetaReader deptMonMetaReader,
@@ -48,7 +46,6 @@ public class MedicationIntakeRefreshService {
         PatientTubeImpl patientTubeImpl,
         AdministrationReader administrationReader
     ) {
-        this.reportInvalidation = reportInvalidation;
         this.intakeService = intakeService;
         this.monConfig = monConfig;
         this.deptMonMetaReader = deptMonMetaReader;
@@ -120,7 +117,7 @@ public class MedicationIntakeRefreshService {
         Optional<MedicationIntakeTimeRange> affectedTimeRange = MedicationIntakeTimeRange.calculate(
             rec, oldActions, newActions, oldIntake, newIntake);
 
-        // 获取最终影响的时间段，批量标记相关护理单记录为脏
+        // 准备本次重算所需的时间范围和观察项分组。
         if (affectedTimeRange.isEmpty()) {
             log.warn("无用药入量重算时间范围：recId={}，oldActions={}，newActions={}",
                 rec.getId(), oldActions, newActions);
@@ -149,7 +146,7 @@ public class MedicationIntakeRefreshService {
 
     // 在患者用药锁的事务内消费布局，并基于已提交的用药数据刷新入量。
     @Transactional(propagation = Propagation.MANDATORY)
-    public void refreshIntakeAndInvalidateReport(IntakeRefreshPB refresh) {
+    public MedicationIntakeTimeRange refreshIntake(IntakeRefreshPB refresh) {
         long pid = refresh.getPatientId();
         String deptId = refresh.getDeptId();
         String accountId = refresh.getAccountId();
@@ -168,12 +165,9 @@ public class MedicationIntakeRefreshService {
             patMonService.refreshBalanceGroupRecordStats(monitoringParams, pid, deptId, startUtc,
                 timeRange.queryEndUtc(), refresh.getGroupsList(), accountId);
         }
-        // 在派生锁内取失效时间，较早准备的请求晚执行时也不会写回更早的时间。
-        reportInvalidation.updateLatestDataTime(
-            pid, deptId, startUtc, endUtc, TimeUtils.getNowUtc());
+        return timeRange;
     }
 
-    private final PatientNursingReportInvalidationService reportInvalidation;
     private final MedicationIntakeService intakeService;
     private final MonitoringConfig monConfig;
     private final DeptMonMetaReader deptMonMetaReader;

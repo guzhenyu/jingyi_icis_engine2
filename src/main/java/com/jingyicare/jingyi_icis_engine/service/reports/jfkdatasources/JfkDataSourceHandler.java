@@ -1,5 +1,6 @@
 package com.jingyicare.jingyi_icis_engine.service.reports.jfkdatasources;
 
+import java.util.List;
 import java.util.function.Supplier;
 
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkDataSourcePB;
@@ -14,6 +15,11 @@ public interface JfkDataSourceHandler {
     // 写库的数据源在进入批次事务前准备，返回的工作由批次事务执行。
     interface Transactional extends JfkDataSourceHandler {
         Supplier<Pair<ReturnCode, JfkDataSourcePB>> prepare(JfkDataSourcePB input);
+
+        // 只从输入提取写入所需的锁键，不能提前执行后续数据源。
+        default List<String> transactionLockKeys(JfkDataSourcePB input) {
+            return List.of();
+        }
     }
 
     interface WithPatientMonitoringGroups extends JfkDataSourceHandler {

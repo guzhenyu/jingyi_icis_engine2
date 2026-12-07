@@ -31,10 +31,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import org.springframework.core.io.DefaultResourceLoader;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.TransactionStatus;
-import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
@@ -52,6 +48,8 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TypeEnumPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.BalanceCalculator;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
@@ -129,10 +127,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
 
         JfkDataSourcePB request = input(List.of("intravenous_intake", "missing", "hourly_intake",
             "total_intake"));
-        Supplier<Pair<ReturnCode, JfkDataSourcePB>> continuation = ctx.handler().prepare(request);
-        verifyNoInteractions(ctx.transactionManager, ctx.patientMonitoringService,
-            ctx.balanceCalculator);
-        Pair<ReturnCode, JfkDataSourcePB> result = continuation.get();
+        Pair<ReturnCode, JfkDataSourcePB> result = ctx.handler().handle(request);
 
         assertThat(result.getFirst().getCode()).isEqualTo(StatusCode.OK.ordinal());
         Map<String, List<List<String>>> output = toOutputMap(result.getSecond());
@@ -143,22 +138,21 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
         assertThat(output.get("hour24")).hasSize(3);
 
         verify(ctx.patientTubeImpl).getMonitoringParamCodes(10001L, balanceStart, balanceStart.plusHours(24));
-        verify(ctx.patientMonitoringService).getMonitoringRecords(
+        verify(ctx.patientMonitoringService).getMonitoringRecordsWithMedicationLock(
             eq(10001L), eq("patient-dept"), eq(1), eq(balanceStart), eq(balanceStart.plusHours(24)),
             eq(false), eq(List.of()), eq("42")
         );
         verify(ctx.balanceCalculator).storeGroupRecordsStats(any(BalanceCalculator.GetGroupRecordsListArgs.class));
-        InOrder order = inOrder(ctx.patientMonMetaService, ctx.transactionManager,
+        InOrder order = inOrder(ctx.patientMonMetaService, ctx.lockExecutor,
             ctx.patientMonitoringService, ctx.balanceCalculator);
         order.verify(ctx.patientMonMetaService).listPatientMonitoringGroups(
             10001L, "patient-dept", 1, List.of(), "42");
-        order.verify(ctx.transactionManager)
-            .getTransaction(any(TransactionDefinition.class));
-        order.verify(ctx.patientMonitoringService).getMonitoringRecords(
+        order.verify(ctx.lockExecutor).execute(
+            eq(List.of(LockKeys.medicationOrderGroup(10001L))), any());
+        order.verify(ctx.patientMonitoringService).getMonitoringRecordsWithMedicationLock(
             10001L, "patient-dept", 1, balanceStart, balanceEnd, false, List.of(), "42");
         order.verify(ctx.balanceCalculator).storeGroupRecordsStats(any());
         order.verify(ctx.balanceCalculator).getGroupRecordsList(any());
-        order.verify(ctx.transactionManager).commit(any(TransactionStatus.class));
         var title = new BalanceTimeRangeDataSourceHandler(ctx.support).handle(request);
         assertThat(title.getFirst().getCode()).isEqualTo(StatusCode.OK.ordinal());
         Map<String, String> labels = title.getSecond().getOutputDataList().stream()
@@ -179,6 +173,8 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
         PatientBalanceRecordsDataSourceHandler handler = ctx.handler();
 
         assertThat(handler.monitoringGroupPatientId(request)).isEqualTo(10001L);
+        assertThat(handler.transactionLockKeys(request))
+            .containsExactly(LockKeys.medicationOrderGroup(10001L));
         Pair<ReturnCode, JfkDataSourcePB> result =
             handler.handleWithPatientMonitoringGroupLock(request);
 
@@ -186,6 +182,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
         verify(ctx.patientMonMetaService).listPatientMonitoringGroupsWithLock(
             10001L, "patient-dept", MonEnums.GROUP_TYPE_BALANCE, List.of(), "42");
         verifyNoMoreInteractions(ctx.patientMonMetaService);
+        verifyNoInteractions(ctx.lockExecutor);
         verify(ctx.balanceCalculator).storeGroupRecordsStats(any());
     }
 
@@ -273,7 +270,8 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
 
         assertThat(result.getFirst().getCode()).isEqualTo(StatusCode.OK.ordinal());
         assertThat(toOutputMap(result.getSecond()).get("hour1")).containsExactly(List.of("12"));
-        verify(ctx.patientMonitoringService).getMonitoringRecords(eq(10001L), eq("patient-dept"),
+        verify(ctx.patientMonitoringService).getMonitoringRecordsWithMedicationLock(
+            eq(10001L), eq("patient-dept"),
             eq(1),
             eq(start), eq(start.plusDays(1)), eq(false), eq(List.of()), eq("42"));
     }
@@ -303,7 +301,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
         assertThat(accountError.getFirst().getCode()).isEqualTo(StatusCode.ACCOUNT_NOT_FOUND
             .ordinal());
         assertThat(accountError.getSecond()).isNull();
-        verifyNoInteractions(ctx.patientMonMetaService, ctx.transactionManager,
+        verifyNoInteractions(ctx.patientMonMetaService, ctx.lockExecutor,
             ctx.patientMonitoringService);
 
         when(ctx.userQuery.getCurrentAccount())
@@ -427,8 +425,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
         private final BalanceCalculator balanceCalculator = mock(BalanceCalculator.class);
         private final PatientTubeImpl patientTubeImpl = mock(PatientTubeImpl.class);
         private final UserQuery userQuery = mock(UserQuery.class);
-        private final PlatformTransactionManager transactionManager =
-            mock(PlatformTransactionManager.class);
+        private final LockExecutor lockExecutor = mock(LockExecutor.class);
 
         private TestContext() {
             this("UTC");
@@ -436,8 +433,8 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
 
         private TestContext(String zoneId) {
             this.support = mockSupport(zoneId);
-            when(transactionManager.getTransaction(any(TransactionDefinition.class)))
-                .thenAnswer(invocation -> new SimpleTransactionStatus());
+            when(lockExecutor.execute(any(), any()))
+                .thenAnswer(invocation -> invocation.<Supplier<?>>getArgument(1).get());
             ReflectionTestUtils.setField(support, "statisticsDayWindowResolver",
                 newStatsDayWindowResolver(statsDayConfigReader, zoneId));
             when(userQuery.getCurrentAccount())
@@ -458,7 +455,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
                 userQuery,
                 new ReportProperties(),
                 new DefaultResourceLoader(),
-                transactionManager
+                lockExecutor
             );
         }
 
@@ -496,7 +493,8 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
             recordsResult.balanceStatTimeUtcHistory = List.of(LocalDateTime.of(2026, 4, 16, 7, 0));
             recordsResult.groupBetaList = List.of();
             recordsResult.recordList = List.of();
-            when(patientMonitoringService.getMonitoringRecords(any(), any(), any(Integer.class), any(), any(), any(Boolean.class), any(), any()))
+            when(patientMonitoringService.getMonitoringRecordsWithMedicationLock(
+                any(), any(), anyInt(), any(), any(), any(Boolean.class), any(), any()))
                 .thenReturn(recordsResult);
             when(balanceCalculator.getGroupRecordsList(any(BalanceCalculator.GetGroupRecordsListArgs.class)))
                 .thenReturn(List.of(MonitoringGroupRecordsPB.newBuilder()
