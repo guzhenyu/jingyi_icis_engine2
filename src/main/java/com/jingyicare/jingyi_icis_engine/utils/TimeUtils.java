@@ -147,6 +147,13 @@ public class TimeUtils {
         return dstTime.format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX"));
     }
 
+    /** 将 UTC 时间转换为指定时区的 ISO 8601 字符串，保留原有纳秒精度。 */
+    public static String toIso8601StringWithNanos(LocalDateTime dateTimeUtc, String zoneId) {
+        if (dateTimeUtc == null) return "";
+        return dateTimeUtc.atZone(UTC).withZoneSameInstant(ZoneId.of(zoneId))
+            .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);
+    }
+
     // 其他
     public static boolean isValidHour(int hour) {
         return hour >= 0 && hour <= 23;

@@ -10,9 +10,8 @@ import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -60,7 +59,6 @@ public class PatientMonMetaService {
         PatientTubeImpl patientTubeImpl,
         MonEnums monEnums,
         LockExecutor lockExecutor,
-        PlatformTransactionManager transactionManager,
         @Value("${monitoring.enable_drainage:true}") boolean enableDrainage,
         @Value("${monitoring.enable_drainage_params:true}") boolean enableDrainageParams
     ) {
@@ -77,9 +75,6 @@ public class PatientMonMetaService {
         this.tubeParamList = config.getTube().getTubeSetting().getParamList();
         this.enableDrainage = enableDrainage;
         this.enableDrainageParams = enableDrainageParams;
-        this.suspendTransactionTemplate = new TransactionTemplate(transactionManager);
-        this.suspendTransactionTemplate.setPropagationBehavior(
-            TransactionDefinition.PROPAGATION_NOT_SUPPORTED);
     }
 
     public GetPatientMonitoringGroupsResp getPatientMonitoringGroups(String reqJson) {
@@ -131,32 +126,51 @@ public class PatientMonMetaService {
 
         Map<String, MonitoringParam> paramsByCode =
             deptMonMetaReader.listEffectiveMonitoringParams(deptId);
-        // 报表等调用方可能已有事务，只在读取患者分组布局时暂挂该事务。
-        List<MonitoringGroupPB> groups = suspendTransactionTemplate.execute(ignored ->
-            lockExecutor.execute(List.of(LockKeys.patientMonitoringGroups(pid)), () -> {
-                List<PatientMonitoringGroup> patientGroups =
-                    patientMonMetaReader.listActiveGroups(pid);
-                if (patientGroups.isEmpty()) {
-                    PatientRecord patient = patientReader.findById(pid).orElse(null);
-                    if (patient == null || !Objects.equals(patient.getDeptId(), deptId)) {
-                        log.warn("无法初始化患者观察项分组：pid={}，deptId={}", pid, deptId);
-                        return List.of();
-                    }
-                    List<DeptMonitoringGroup> deptGroups =
-                        deptMonMetaReader.listActiveGroups(deptId);
-                    patientGroups = createPatientGroupBindings(
-                        pid, deptGroups, accountId, TimeUtils.getNowUtc());
-                }
+        List<MonitoringGroupPB> groups = lockExecutor.execute(
+            List.of(LockKeys.patientMonitoringGroups(pid)),
+            () -> loadPatientGroups(pid, deptId, groupType, accountId, paramsByCode.keySet()));
+        return toMonitoringGroupBetaPBs(deptId, tubeParamCodes, paramsByCode, groups);
+    }
 
-                List<Integer> deptGroupIds = patientGroups.stream()
-                    .map(PatientMonitoringGroup::getDeptMonitoringGroupId).toList();
-                List<DeptMonitoringGroup> deptGroups = deptMonMetaReader
-                    .listGroupsByIdsAndTypeIncludingDeleted(deptGroupIds, groupType);
-                return patientMonMetaReader.readMonitoringGroups(
-                    deptGroups, patientGroups, paramsByCode.keySet());
-            })
-        );
+    // 调用方已在当前事务取得本患者的观察项分组锁。
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<MonitoringGroupBetaPB> listPatientMonitoringGroupsWithLock(
+        Long pid, String deptId, int groupType, List<String> tubeParamCodes, String accountId
+    ) {
+        if (pid == null || pid <= 0) throw new IllegalArgumentException("pid must be positive");
 
+        Map<String, MonitoringParam> paramsByCode =
+            deptMonMetaReader.listEffectiveMonitoringParams(deptId);
+        List<MonitoringGroupPB> groups =
+            loadPatientGroups(pid, deptId, groupType, accountId, paramsByCode.keySet());
+        return toMonitoringGroupBetaPBs(deptId, tubeParamCodes, paramsByCode, groups);
+    }
+
+    private List<MonitoringGroupPB> loadPatientGroups(
+        long pid, String deptId, int groupType, String accountId, Set<String> paramCodes
+    ) {
+        List<PatientMonitoringGroup> patientGroups = patientMonMetaReader.listActiveGroups(pid);
+        if (patientGroups.isEmpty()) {
+            PatientRecord patient = patientReader.findById(pid).orElse(null);
+            if (patient == null || !Objects.equals(patient.getDeptId(), deptId)) {
+                log.warn("无法初始化患者观察项分组：pid={}，deptId={}", pid, deptId);
+                return List.of();
+            }
+            List<DeptMonitoringGroup> deptGroups = deptMonMetaReader.listActiveGroups(deptId);
+            patientGroups = createPatientGroupBindings(pid, deptGroups, accountId,
+                TimeUtils.getNowUtc());
+        }
+        List<Integer> deptGroupIds = patientGroups.stream()
+            .map(PatientMonitoringGroup::getDeptMonitoringGroupId).toList();
+        List<DeptMonitoringGroup> deptGroups =
+            deptMonMetaReader.listGroupsByIdsAndTypeIncludingDeleted(deptGroupIds, groupType);
+        return patientMonMetaReader.readMonitoringGroups(deptGroups, patientGroups, paramCodes);
+    }
+
+    private List<MonitoringGroupBetaPB> toMonitoringGroupBetaPBs(
+        String deptId, List<String> tubeParamCodes, Map<String, MonitoringParam> paramsByCode,
+        List<MonitoringGroupPB> groups
+    ) {
         return MonMapper.toMonitoringGroupBetaPBs(deptId, groups, paramsByCode,
             enableDrainage && tubeParamCodes != null ? tubeParamCodes : List.of(),
             enableDrainageParams ? tubeParamList : List.of());
@@ -363,5 +377,4 @@ public class PatientMonMetaService {
     private final List<MonitoringParamPB> tubeParamList;
     private final boolean enableDrainage;
     private final boolean enableDrainageParams;
-    private final TransactionTemplate suspendTransactionTemplate;
 }

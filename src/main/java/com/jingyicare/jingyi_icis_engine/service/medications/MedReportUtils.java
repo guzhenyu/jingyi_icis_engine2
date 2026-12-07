@@ -11,6 +11,7 @@ import lombok.*;
 import lombok.extern.slf4j.Slf4j;
 
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedicationIntake.IntakeRefreshPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.*;
 
 import com.jingyicare.jingyi_icis_engine.entity.medications.*;
@@ -213,14 +214,8 @@ public class MedReportUtils {
         return summaries;
     }
 
-    /**
-     * 标记相关病人护理记录为“脏”，以便后续更新。适用场景：
-     * - 补录医嘱时，附加了执行动作
-     * - 删除执行记录
-     * - 给定一个执行记录，新增执行动作
-     * - 给定一个执行记录，删除执行动作
-     */
-    public void setDirtyPatientNursingReports(
+    // 动作提交后从事务外调用，患者分组读取及按需初始化先独立完成。
+    Optional<IntakeRefreshPB> prepareIntakeRefresh(
         MedicationOrderGroup orderGroup, MedicationExecutionRecord rec,
         List<MedicationExecutionAction> oldActions,
         List<MedicationExecutionAction> newActions,
@@ -233,7 +228,7 @@ public class MedReportUtils {
         if (pid == null || pid <= 0 || StrUtils.isBlank(deptId)) {
             log.error("无法重算医嘱入量，患者 ID 无效或科室 ID 为空：orderGroupId={}, pid={}, deptId={}",
                 orderGroup.getId(), pid, deptId);
-            return;
+            return Optional.empty();
         }
 
         // 用药分组
@@ -247,7 +242,7 @@ public class MedReportUtils {
         if (dosageGroupPb == null) {
             log.error("Missing dosageGroup: recId={}, orderGroupId={}",
                 rec.getId(), rec.getMedicationOrderGroupId());
-            return;
+            return Optional.empty();
         }
 
         // 获取用药途径
@@ -256,17 +251,18 @@ public class MedReportUtils {
         if (StrUtils.isBlank(routeCode)) {
             log.error("Missing administrationRouteCode: recId={}, orderGroupId={}",
                 rec.getId(), rec.getMedicationOrderGroupId());
-            return;
+            return Optional.empty();
         }
         AdministrationRoute route = routeRepo.findByDeptIdAndCode(deptId, routeCode).orElse(null);
         if (route == null) {
             log.error("Missing administrationRoute: recId={}, routeCode={}",
                 rec.getId(), routeCode);
-            return;
+            return Optional.empty();
         }
 
         // 统计两组执行动作影响的时间段
-        log.info(">>>>>> medReport.setDirtyPatientNursingReports begin pid={}, deptId={}, orderGroupId={}, exeRecId={}, actionCountOld={}, actionCountNew={}",
+        log.info("准备用药入量重算：pid={}，deptId={}，orderGroupId={}，exeRecId={}，"
+                + "旧动作数={}，新动作数={}",
             pid, deptId, orderGroup.getId(), rec.getId(),
             oldActions == null ? 0 : oldActions.size(),
             newActions == null ? 0 : newActions.size());
@@ -280,39 +276,53 @@ public class MedReportUtils {
 
         // 获取最终影响的时间段，批量标记相关护理单记录为脏
         if (affectedTimeRange.isEmpty()) {
-            log.warn("No valid affected time range to mark nursing reports dirty: recId={}, oldActions={}, newActions={}",
+            log.warn("无用药入量重算时间范围：recId={}，oldActions={}，newActions={}",
                 rec.getId(), oldActions, newActions);
-            return;
+            return Optional.empty();
         }
         MedIntakeTimeRange timeRange = affectedTimeRange.get();
-        LocalDateTime affectedStartUtc = timeRange.startUtc();
-        LocalDateTime affectedEndUtc = timeRange.endUtc();
-
-        // 删除对应的观察项记录；重新计算用药入量，小时入量，日入量。
-
-        // 先读取包含科室参数的患者分组，再修改观察项记录并传入分组重算，保持锁顺序。
         Pair<LocalDateTime, LocalDateTime> queryUtcTimeRange = monConfig.normalizePmrQueryTimeRange(
-            MonEnums.GROUP_TYPE_BALANCE, deptId, affectedStartUtc, timeRange.queryEndUtc()
+            MonEnums.GROUP_TYPE_BALANCE, deptId, timeRange.startUtc(), timeRange.queryEndUtc()
         );
         List<String> tubeParamCodes = patientTubeImpl.getMonitoringParamCodes(
             pid, queryUtcTimeRange.getFirst(), queryUtcTimeRange.getSecond()
         );
-        List<MonitoringGroupBetaPB> groupBetaList = patientMonMetaService
-            .listPatientMonitoringGroups(
-                pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, accountId);
+        List<MonitoringGroupBetaPB> groups = patientMonMetaService.listPatientMonitoringGroups(
+            pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, accountId);
+        IntakeRefreshPB.Builder refresh = IntakeRefreshPB.newBuilder()
+            .setPatientId(pid).setDeptId(deptId).setAccountId(accountId)
+            .setStartTimeIso8601(TimeUtils.toIso8601StringWithNanos(timeRange.startUtc(), "UTC"))
+            .setEndTimeIso8601(TimeUtils.toIso8601StringWithNanos(timeRange.endUtc(), "UTC"))
+            .addAllGroups(groups);
+        RouteDetails routeDetails = routeDetailsMap.get(routeCode);
+        if (routeDetails != null && !StrUtils.isBlank(routeDetails.getMonitoringParamCode())) {
+            refresh.setMonitoringParamCode(routeDetails.getMonitoringParamCode());
+        }
+        return Optional.of(refresh.build());
+    }
+
+    // 在患者用药锁的事务内消费布局，并基于已提交的用药数据刷新入量。
+    void refreshIntakeAndInvalidateReport(IntakeRefreshPB refresh) {
+        long pid = refresh.getPatientId();
+        String deptId = refresh.getDeptId();
+        String accountId = refresh.getAccountId();
+        LocalDateTime startUtc = TimeUtils.fromIso8601String(refresh.getStartTimeIso8601(), "UTC");
+        LocalDateTime endUtc = TimeUtils.fromIso8601String(refresh.getEndTimeIso8601(), "UTC");
+        if (startUtc == null || endUtc == null || startUtc.isAfter(endUtc)) {
+            throw new IllegalArgumentException("无效的用药入量重算时间范围");
+        }
+        MedIntakeTimeRange timeRange = new MedIntakeTimeRange(startUtc, endUtc);
+
         Map<String, MonitoringParamPB> monitoringParams =
             deptMonMetaReader.getMonitoringParams(deptId);
-        RouteDetails routeDetails = routeDetailsMap.get(routeCode);
-
-        if (routeDetails != null && !StrUtils.isBlank(routeDetails.getMonitoringParamCode())) {
-            final String monitoringParamCode = routeDetails.getMonitoringParamCode();
-            monRecUtils.deleteRecords(pid, monitoringParamCode, affectedStartUtc, affectedEndUtc, accountId);
-            patMonService.refreshBalanceGroupRecordStats(
-                monitoringParams, pid, deptId, affectedStartUtc, timeRange.queryEndUtc(), groupBetaList, accountId
-            );
+        String monitoringParamCode = refresh.getMonitoringParamCode();
+        if (!StrUtils.isBlank(monitoringParamCode)) {
+            monRecUtils.deleteRecords(pid, monitoringParamCode, startUtc, endUtc, accountId);
+            patMonService.refreshBalanceGroupRecordStats(monitoringParams, pid, deptId, startUtc,
+                timeRange.queryEndUtc(), refresh.getGroupsList(), accountId);
         }
-
-        reportUtils.updateLatestDataTime(pid, deptId, affectedStartUtc, affectedEndUtc, calcTimeUtc);
+        // 在派生锁内取失效时间，较早准备的请求晚执行时也不会写回更早的时间。
+        reportUtils.updateLatestDataTime(pid, deptId, startUtc, endUtc, TimeUtils.getNowUtc());
     }
 
     private List<MedicationExecutionRecord> getOverlappedExeRecords(

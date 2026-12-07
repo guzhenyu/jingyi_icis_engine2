@@ -16,6 +16,8 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.DefaultResourceLoader;
 
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
@@ -36,6 +38,7 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.users.AccountRepository;
 import com.jingyicare.jingyi_icis_engine.service.ca.CaSignatureImageService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
@@ -46,6 +49,46 @@ import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 
 public class PatientNonHourlyMonitoringRecordsDataSourceHandlerTests {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void handleSkipsGroupPreparationWhenNonHourlyRecordsAreEmpty(boolean batchLock) {
+        TestContext ctx = new TestContext();
+        PatientNonHourlyMonitoringRecordsDataSourceHandler handler = ctx.handler();
+        JfkDataSourcePB request = input();
+
+        Pair<ReturnCode, JfkDataSourcePB> result = batchLock
+            ? handler.handleWithPatientMonitoringGroupLock(request)
+            : handler.handle(request);
+
+        assertThat(result.getFirst().getCode()).isEqualTo(StatusCode.OK.ordinal());
+        assertThat(toOutputMap(result.getSecond())).containsEntry("record_time", List.of())
+            .containsEntry("content", List.of()).containsEntry("recorded_by", List.of());
+        verifyNoInteractions(ctx.patientMonMetaService, ctx.deptMonMetaReader, ctx.userQuery);
+    }
+
+    @Test
+    void handleWithPatientMonitoringGroupLockUsesTheBatchLayout() {
+        TestContext ctx = new TestContext();
+        when(ctx.monitoringRecordRepo.findByPidAndEffectiveTimeRange(
+            10001L, MON_START_UTC, MON_END_UTC)).thenReturn(List.of(
+                monitoringRecord(
+                    1L, "temperature", MON_START_UTC.plusMinutes(10),
+                    "36.8", "", "101", MON_START_UTC.plusMinutes(11))));
+        when(ctx.deptMonMetaReader.getMonitoringParams("patient-dept")).thenReturn(Map.of(
+            "temperature", param("temperature", "体温", 10, valueMeta(TypeEnumPB.FLOAT, "℃"))));
+        PatientNonHourlyMonitoringRecordsDataSourceHandler handler = ctx.handler();
+        JfkDataSourcePB request = input();
+
+        assertThat(handler.monitoringGroupPatientId(request)).isEqualTo(10001L);
+        Pair<ReturnCode, JfkDataSourcePB> result =
+            handler.handleWithPatientMonitoringGroupLock(request);
+
+        assertThat(result.getFirst().getCode()).isEqualTo(StatusCode.OK.ordinal());
+        verify(ctx.patientMonMetaService).listPatientMonitoringGroupsWithLock(
+            10001L, "patient-dept", MonEnums.GROUP_TYPE_MONITORING, List.of(), "account-1");
+        verifyNoMoreInteractions(ctx.patientMonMetaService);
+    }
+
     @Test
     public void handleMergesNonHourlyRowsAndUsesLatestModifiedRecordForRecordedBy() {
         TestContext ctx = new TestContext();

@@ -40,6 +40,7 @@ import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordReposi
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.testutils.MedicationTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
@@ -112,9 +113,20 @@ class MedicationOrderLockTests extends TestsBase {
     }
 
     @Test
-    void completionRemainsSavedWhenStatisticsWriteFails() throws Exception {
-        long recordId = createExecutionRecord().getId();
-        // 仅让这条执行记录的派生统计写入失败，动作表和记录表仍可正常写入。
+    void completionAndPatientGroupRemainSavedWhenStatisticsWriteFails() throws Exception {
+        MedicationExecutionRecord executionRecord = createExecutionRecord();
+        long recordId = executionRecord.getId();
+        long patientId = executionRecord.getPatientId();
+        Integer deptGroupId = jdbc.queryForObject("""
+            INSERT INTO dept_monitoring_groups
+                (dept_id, name, group_type, balance_role, display_order, sum_type_pb, is_deleted)
+            VALUES (?, ?, ?, ?, 1, '', FALSE)
+            RETURNING id
+            """, Integer.class, DEPT_ID, "事务顺序测试入量分组",
+            MonEnums.GROUP_TYPE_BALANCE, MonEnums.BALANCE_TYPE_IN);
+        assertThat(listActivePatientGroupIds(patientId)).isEmpty();
+
+        // 让派生统计写入失败，验证此前的动作保存和分组初始化均已独立提交。
         jdbc.execute("""
             ALTER TABLE medication_execution_record_stats ADD CONSTRAINT fail_completion_stats
             CHECK (exe_record_id <> %d)
@@ -128,6 +140,7 @@ class MedicationOrderLockTests extends TestsBase {
             assertThat(record.getStartTime()).isEqualTo(COMPLETION_TIME);
             assertThat(record.getEndTime()).isEqualTo(COMPLETION_TIME);
             assertThat(countActions(recordId)).isEqualTo(1);
+            assertThat(listActivePatientGroupIds(patientId)).containsExactly(deptGroupId);
             assertThat(jdbc.queryForObject("""
                 SELECT COUNT(*) FROM medication_execution_record_stats WHERE exe_record_id = ?
                 """, Integer.class, recordId)).isZero();
@@ -210,6 +223,13 @@ class MedicationOrderLockTests extends TestsBase {
         } finally {
             SecurityContextHolder.clearContext();
         }
+    }
+
+    private List<Integer> listActivePatientGroupIds(long patientId) {
+        return jdbc.queryForList("""
+            SELECT dept_monitoring_group_id FROM patient_monitoring_groups
+            WHERE pid = ? AND is_deleted = FALSE
+            """, Integer.class, patientId);
     }
 
     private int countActions(long recordId) {

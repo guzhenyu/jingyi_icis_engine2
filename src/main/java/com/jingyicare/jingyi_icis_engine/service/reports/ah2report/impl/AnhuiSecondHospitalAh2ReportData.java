@@ -9,6 +9,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import lombok.*;
 import lombok.extern.slf4j.Slf4j;
@@ -75,6 +77,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         @Autowired PatientTubeImpl patientTubeImpl,
         @Autowired PatientNursingReportInvalidationService pnrUtils,
         @Autowired Ah2NursingReportCacheService ah2ReportCacheService,
+        PlatformTransactionManager transactionManager,
         @Autowired PatientMonitoringRecordRepository pmrRepo,
         @Autowired NursingRecordRepository nrRepo,
         @Autowired PatientShiftRecordRepository psrRepo,
@@ -115,6 +118,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         this.patientTubeImpl = patientTubeImpl;
         this.pnrUtils = pnrUtils;
         this.ah2ReportCacheService = ah2ReportCacheService;
+        this.dailyDataTransaction = new TransactionTemplate(transactionManager);
         this.pmrRepo = pmrRepo;
         this.nrRepo = nrRepo;
         this.psrRepo = psrRepo;
@@ -221,6 +225,17 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
             );
         }
 
+        try {
+            return collectPatientPages(ctx, pid, deptId, queryStartUtc, queryEndUtc, accountId);
+        } finally {
+            release(pid);
+        }
+    }
+
+    private Pair<ReturnCode, List<Ah2PageData>> collectPatientPages(
+        Ah2PdfContext ctx, Long pid, String deptId,
+        LocalDateTime queryStartUtc, LocalDateTime queryEndUtc, String accountId
+    ) {
         // 获取病人信息
         final PatientRecord patientRecord = patientReader.findById(pid).orElse(null);
         if (patientRecord == null) {
@@ -236,7 +251,6 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         final LocalDateTime admissionTimeUtc = patientRecord.getAdmissionTime();
         // 本报表从入科日起累计分页，缺少起点时不能构建护理单。
         if (admissionTimeUtc == null) {
-            release(pid);
             return new Pair<>(ReturnCodeUtils.getReturnCode(
                 statusCodeMsgs, StatusCode.INVALID_TIME_FORMAT), null);
         }
@@ -289,7 +303,6 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
             }
             if (dbsuCurUtc == null) {
                 log.error("cannot find deptBalanceStatUtc for midnightUtc=" + midnightUtc);
-                release(pid);
                 return new Pair<>(ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.INTERNAL_EXCEPTION), null);
             }
             LocalDateTime dbsuCurLocal = TimeUtils.getLocalDateTimeFromUtc(dbsuCurUtc, ZONE_ID);
@@ -326,7 +339,6 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
                         "\n\n(debug) AH2 dailyData fetch failed pid={}, midnightUtc={}, statusCode={}",
                         pid, midnightUtc, statusCode
                     );
-                    release(pid);
                     return new Pair<>(ReturnCodeUtils.getReturnCode(statusCodeMsgs, statusCode), null);
                 }
                 // pageData 不可能为 null（前面已判空）
@@ -399,7 +411,6 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
             pid, pagesBeforeFilter, pagesAfterFilter, pagesAfterLimit, expectedPagesInQueryRange,
             finalQueryStartUtc, finalQueryEndUtc
         );
-        release(pid);
         log.info(
             "\n\n(debug) AH2 collectPageData end pid={}, pages={}",
             pid, pageDataList == null ? 0 : pageDataList.size()
@@ -585,11 +596,33 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
             }
         }
 
-        // 获取病人数据
+        // 仅在缓存未命中时准备当天布局，分组事务完成后再写统计及护理单缓存。
+        fillCtxForDailyData(ctx, pid, shiftStartUtc, shiftEndUtc);
+        Pair<LocalDateTime, LocalDateTime> queryUtcTimeRange =
+            monitoringConfig.normalizePmrQueryTimeRange(
+                MonEnums.GROUP_TYPE_BALANCE, deptId, shiftStartUtc, shiftEndUtc);
+        List<String> tubeParamCodes = patientTubeImpl.getMonitoringParamCodes(
+            pid, queryUtcTimeRange.getFirst(), queryUtcTimeRange.getSecond());
+        List<MonitoringGroupBetaPB> groupBetaList = patientMonMetaService
+            .listPatientMonitoringGroups(
+                pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, accountId);
+
+        return dailyDataTransaction.execute(status -> generateDailyData(
+            ctx, pid, deptId, midnightUtc, shiftStartUtc, shiftEndUtc, accountId, nowUtc,
+            dischargeTimeUtc, groupBetaList));
+    }
+
+    private Pair<StatusCode, Ah2PageData> generateDailyData(
+        Ah2PdfContext ctx,
+        long pid, String deptId, LocalDateTime midnightUtc,
+        LocalDateTime shiftStartUtc, LocalDateTime shiftEndUtc,
+        String accountId, LocalDateTime nowUtc, LocalDateTime dischargeTimeUtc,
+        List<MonitoringGroupBetaPB> groupBetaList
+    ) {
         Map<LocalDateTime, PatientData> patientDataMap = new HashMap<>();
         StatusCode statusCode = getPatientData(
-            ctx, pid, deptId, midnightUtc, shiftStartUtc, shiftEndUtc, accountId, nowUtc,
-            patientDataMap
+            ctx, pid, deptId, shiftStartUtc, shiftEndUtc, accountId, nowUtc,
+            groupBetaList, patientDataMap
         );
         if (statusCode != StatusCode.OK) {
             log.info(
@@ -624,18 +657,15 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     }
 
     private StatusCode getPatientData(
-        Ah2PdfContext ctx, long pid, String deptId, LocalDateTime midnightUtc,
+        Ah2PdfContext ctx, long pid, String deptId,
         LocalDateTime shiftStartUtc, LocalDateTime shiftEndUtc,
-        String accountId, LocalDateTime nowUtc,
-        Map<LocalDateTime, PatientData> patientDataMap /*output param*/
+        String accountId, LocalDateTime nowUtc, List<MonitoringGroupBetaPB> groupBetaList,
+        /* OUT */ Map<LocalDateTime, PatientData> patientDataMap
     ) {
-        // 获取班次数据
-        fillCtxForDailyData(ctx, pid, shiftStartUtc, shiftEndUtc);
-
         // 获取出入量记录
         StatusCode statusCode = getBalanceSummary(
-            ctx, pid, deptId, midnightUtc, shiftStartUtc, shiftEndUtc,
-            accountId, nowUtc, patientDataMap
+            ctx, pid, deptId, shiftStartUtc, shiftEndUtc,
+            accountId, groupBetaList, patientDataMap
         );
         if (statusCode != StatusCode.OK) {
             return statusCode;
@@ -683,21 +713,11 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     }
 
     private StatusCode getBalanceSummary(
-        Ah2PdfContext ctx, long pid, String deptId, LocalDateTime midnightUtc,
+        Ah2PdfContext ctx, long pid, String deptId,
         LocalDateTime shiftStartUtc, LocalDateTime shiftEndUtc,
-        String accountId, LocalDateTime nowUtc,
-        Map<LocalDateTime, PatientData> patientDataMap /*output param*/
+        String accountId, List<MonitoringGroupBetaPB> groupBetaList,
+        /* OUT */ Map<LocalDateTime, PatientData> patientDataMap
     ) {
-        // 获取出入量记录
-        Pair<LocalDateTime, LocalDateTime> queryUtcTimeRange = monitoringConfig.normalizePmrQueryTimeRange(
-            MonEnums.GROUP_TYPE_BALANCE, deptId, shiftStartUtc, shiftEndUtc
-        );
-        List<String> tubeParamCodes = patientTubeImpl.getMonitoringParamCodes(
-            pid, queryUtcTimeRange.getFirst(), queryUtcTimeRange.getSecond()
-        );
-        List<MonitoringGroupBetaPB> groupBetaList = patientMonMetaService
-            .listPatientMonitoringGroups(
-                pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, accountId);
         PatientMonitoringService.GetMonitoringRecordsResult recordsResult = patientMonitoringService
             .getMonitoringRecords(
                 pid, deptId, MonEnums.GROUP_TYPE_BALANCE,
@@ -2132,6 +2152,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     private final PatientTubeImpl patientTubeImpl;
     private final PatientNursingReportInvalidationService pnrUtils;
     private final Ah2NursingReportCacheService ah2ReportCacheService;
+    private final TransactionTemplate dailyDataTransaction;
     private final PatientMonitoringRecordRepository pmrRepo;
     private final NursingRecordRepository nrRepo;
     private final PatientShiftRecordRepository psrRepo;

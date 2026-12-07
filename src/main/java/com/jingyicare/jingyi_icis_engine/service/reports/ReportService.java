@@ -215,7 +215,6 @@ public class ReportService {
                 .build();
     }
 
-    @Transactional
     public GetJfkDataResp getJfkData(String getJfkDataReqJson) {
         GetJfkDataReq req;
         try {
@@ -227,23 +226,9 @@ public class ReportService {
                 .build();
         }
 
-        List<JfkDataSourcePB> outputList = new ArrayList<>();
-        for (JfkDataSourcePB inputDataSource : req.getInputList()) {
-            Pair<ReturnCode, JfkDataSourcePB> result = jfkDataService.getDataSource(inputDataSource);
-            if (result.getFirst().getCode() != 0) {
-                return GetJfkDataResp.newBuilder()
-                    .setRt(result.getFirst())
-                    .build();
-            }
-            if (result.getSecond() != null) {
-                outputList.add(result.getSecond());
-            }
-        }
-
-        return GetJfkDataResp.newBuilder()
-            .setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.OK))
-            .addAllOutput(outputList)
-            .build();
+        return jfkDataService.getDataSources(req.getInputList(), result ->
+            GetJfkDataResp.newBuilder().setRt(result.returnCode())
+                .addAllOutput(result.dataSources()).build());
     }
 
     @Transactional
@@ -454,7 +439,6 @@ public class ReportService {
             .build();
     }
 
-    @Transactional
     public GetMonitoringReportResp getMonitoringReport(String getMonitoringReportReqJson) {
         GetPatientMonitoringGroupsReq req;
         try {

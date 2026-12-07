@@ -4,6 +4,8 @@ import java.util.List;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringGroupsResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringRecordsResp;
@@ -24,12 +26,14 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
         @Autowired ConfigProtoService protoService,
         @Autowired PatientMonMetaService patientMonMetaService,
         @Autowired PatientMonitoringService patientMonitoringService,
-        @Autowired MonitoringReportService monitoringReportService
+        @Autowired MonitoringReportService monitoringReportService,
+        PlatformTransactionManager transactionManager
     ) {
         this.statusCodeMsgs = protoService.getConfig().getText().getStatusCodeMsgList();
         this.patientMonMetaService = patientMonMetaService;
         this.patientMonitoringService = patientMonitoringService;
         this.monitoringReportService = monitoringReportService;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
     @Override
@@ -45,8 +49,23 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
             return new MonitoringReportResult(groupsResp.getRt(), 0);
         }
 
+        Pair<StatusCode, PatientMonitoringService.PreparedMonitoringRecordsQuery> prepared =
+            patientMonitoringService.prepareMonitoringRecordsQuery(request.getRawRequestJson());
+        if (prepared.getFirst() != StatusCode.OK) {
+            ReturnCode rt = ReturnCodeUtils.getReturnCode(statusCodeMsgs, prepared.getFirst());
+            return new MonitoringReportResult(rt, 0);
+        }
+
+        return transactionTemplate.execute(
+            status -> buildReport(request, groupsResp, prepared.getSecond()));
+    }
+
+    private MonitoringReportResult buildReport(
+        MonitoringReportRequest request, GetPatientMonitoringGroupsResp groupsResp,
+        PatientMonitoringService.PreparedMonitoringRecordsQuery query
+    ) {
         GetPatientMonitoringRecordsResp recordsResp =
-            patientMonitoringService.getPatientMonitoringRecords(request.getRawRequestJson());
+            patientMonitoringService.collectMonitoringRecords(query);
         if (recordsResp.getRt().getCode() != StatusCode.OK.ordinal()) {
             return new MonitoringReportResult(recordsResp.getRt(), 0);
         }
@@ -72,4 +91,5 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
     private final PatientMonMetaService patientMonMetaService;
     private final PatientMonitoringService patientMonitoringService;
     private final MonitoringReportService monitoringReportService;
+    private final TransactionTemplate transactionTemplate;
 }

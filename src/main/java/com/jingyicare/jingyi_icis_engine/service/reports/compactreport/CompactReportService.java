@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.List;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,6 +22,7 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.archives.ArchiveService;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataService;
+import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataService.DataSourcesResult;
 import com.jingyicare.jingyi_icis_engine.service.reports.MonitoringReportRequest;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.jfkdatasources.JfkSignatureValueResolver;
@@ -63,13 +63,28 @@ public class CompactReportService {
     }
 
     public ReturnCode generate(MonitoringReportRequest request) {
+        final CompactReportTemplatePB compactTemplate;
         try {
-            CompactReportTemplatePB compactTemplate = templateLoader.load();
-            DataSourceLoadResult dataSourceLoadResult = signatures.withCompactSignatures(
-                () -> loadDataSources(compactTemplate, request));
-            if (dataSourceLoadResult.returnCode().getCode() != StatusCode.OK.ordinal()) {
-                return dataSourceLoadResult.returnCode();
-            }
+            compactTemplate = templateLoader.load();
+        } catch (IOException e) {
+            return reportIoFailure(e);
+        }
+        return signatures.withCompactSignatures(() -> jfkDataService.getDataSources(
+            dataSourceBuilder.buildInputs(compactTemplate, request),
+            result -> renderAndArchive(compactTemplate, request, result)));
+    }
+
+    private ReturnCode renderAndArchive(
+        CompactReportTemplatePB compactTemplate, MonitoringReportRequest request,
+        DataSourcesResult dataSourceLoadResult
+    ) {
+        ReturnCode returnCode = dataSourceLoadResult.returnCode();
+        if (returnCode.getCode() != StatusCode.OK_VALUE) {
+            log.error("Failed to load JFK data source: meta_id={}, code={}, msg={}",
+                dataSourceLoadResult.failedMetaId(), returnCode.getCode(), returnCode.getMsg());
+            return returnCode;
+        }
+        try {
             byte[] fontData = loadFontData();
             Path reportPath = Path.of(request.getReportPath());
             JfkRenderResult renderResult = jfkPdfRenderer.render(
@@ -80,15 +95,22 @@ public class CompactReportService {
                 fontData,
                 reportPath
             );
-            storeArchive(compactTemplate, request, dataSourceLoadResult.dataSources(), reportPath, renderResult.pageCount());
-            return ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.OK);
+            storeArchive(compactTemplate, request, dataSourceLoadResult.dataSources(),
+                reportPath, renderResult.pageCount());
+            return returnCode;
         } catch (JfkRenderException e) {
             log.error("Failed to render compact monitoring report: {}", e.getMessage(), e);
-            return ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.INVALID_PARAM_VALUE, e.getMessage());
+            return ReturnCodeUtils.getReturnCode(
+                statusCodeMsgs, StatusCode.INVALID_PARAM_VALUE, e.getMessage());
         } catch (IOException e) {
-            log.error("Failed to generate compact monitoring report: {}", e.getMessage(), e);
-            return ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.INTERNAL_EXCEPTION, e.getMessage());
+            return reportIoFailure(e);
         }
+    }
+
+    private ReturnCode reportIoFailure(IOException e) {
+        log.error("Failed to generate compact monitoring report: {}", e.getMessage(), e);
+        return ReturnCodeUtils.getReturnCode(
+            statusCodeMsgs, StatusCode.INTERNAL_EXCEPTION, e.getMessage());
     }
 
     private void storeArchive(
@@ -140,37 +162,11 @@ public class CompactReportService {
         }
     }
 
-    private DataSourceLoadResult loadDataSources(
-        CompactReportTemplatePB compactTemplate,
-        MonitoringReportRequest request
-    ) {
-        List<JfkDataSourcePB> inputList = dataSourceBuilder.buildInputs(compactTemplate, request);
-        List<JfkDataSourcePB> outputList = new ArrayList<>();
-        for (JfkDataSourcePB input : inputList) {
-            Pair<ReturnCode, JfkDataSourcePB> result = jfkDataService.getDataSource(input);
-            if (result.getFirst().getCode() != StatusCode.OK.ordinal()) {
-                log.error(
-                    "Failed to load JFK data source: meta_id={}, code={}, msg={}",
-                    input.getMetaId(), result.getFirst().getCode(), result.getFirst().getMsg()
-                );
-                return new DataSourceLoadResult(result.getFirst(), List.of());
-            }
-            if (result.getSecond() != null) {
-                outputList.add(result.getSecond());
-            }
-        }
-        return new DataSourceLoadResult(
-            ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.OK), outputList);
-    }
-
     private byte[] loadFontData() throws IOException {
         Resource fontResource = resourceLoader.getResource(reportProperties.getCompact().getFont());
         try (InputStream inputStream = fontResource.getInputStream()) {
             return inputStream.readAllBytes();
         }
-    }
-
-    private record DataSourceLoadResult(ReturnCode returnCode, List<JfkDataSourcePB> dataSources) {
     }
 
     private final List<String> statusCodeMsgs;

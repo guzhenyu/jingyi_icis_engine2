@@ -33,7 +33,20 @@ class TimeUtilsTests {
     }
 
     @Test
+    void shouldRoundTripIso8601WithoutLosingFractionalSeconds() {
+        LocalDateTime time = LocalDateTime.parse("2026-11-04T01:02:03.987654321");
+        String utc = TimeUtils.toIso8601StringWithNanos(time, "UTC");
+        String shanghai = TimeUtils.toIso8601StringWithNanos(time, "Asia/Shanghai");
+
+        assertThat(utc).isEqualTo("2026-11-04T01:02:03.987654321Z");
+        assertThat(shanghai).isEqualTo("2026-11-04T09:02:03.987654321+08:00");
+        assertThat(TimeUtils.fromIso8601String(utc, "UTC")).isEqualTo(time);
+        assertThat(TimeUtils.fromIso8601String(shanghai, "UTC")).isEqualTo(time);
+    }
+
+    @Test
     void shouldKeepNullAsEmptyString() {
+        assertThat(TimeUtils.toIso8601StringWithNanos(null, "UTC")).isEmpty();
         assertThat(TimeUtils.toIso8601StringWithSeconds(null, "UTC")).isEmpty();
         assertThat(TimeUtils.toIso8601String(null, "UTC")).isEmpty();
     }

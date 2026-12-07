@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.springframework.core.io.DefaultResourceLoader;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import com.jingyicare.jingyi_cig.grpc.ca.GetSignImageResponsePB;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
@@ -46,6 +47,7 @@ import com.jingyicare.jingyi_icis_engine.service.ca.CaSignImageValidator;
 import com.jingyicare.jingyi_icis_engine.service.ca.CaSignImageValidator.ValidatedSignImage;
 import com.jingyicare.jingyi_icis_engine.service.ca.CaSignatureImageService;
 import com.jingyicare.jingyi_icis_engine.service.ca.client.CigCaClient;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataService;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.MonitoringReportRequest;
@@ -179,7 +181,10 @@ public class JfkPdfRendererTests {
             });
             handlers.add(handler);
         }
-        return new JfkDataService(mock(JfkDataSourceSupport.class), handlers);
+        JfkDataSourceSupport support = mock(JfkDataSourceSupport.class);
+        when(support.getStatusMsgList()).thenReturn(List.of("ok"));
+        return new JfkDataService(support, handlers, mock(PlatformTransactionManager.class),
+            mock(LockExecutor.class));
     }
 
     private JfkTemplatePB template() {

@@ -104,24 +104,35 @@ public class PatientMonitoringService {
         }
     }
 
-    public GetPatientMonitoringRecordsResp getPatientMonitoringRecords(String getPatientMonitoringRecordsReqJson) {
+    public GetPatientMonitoringRecordsResp getPatientMonitoringRecords(String requestJson) {
+        Pair<StatusCode, PreparedMonitoringRecordsQuery> prepared =
+            prepareMonitoringRecordsQuery(requestJson);
+        if (prepared.getFirst() != StatusCode.OK) {
+            return GetPatientMonitoringRecordsResp.newBuilder()
+                .setRt(protoService.getReturnCode(prepared.getFirst()))
+                .build();
+        }
+        return collectMonitoringRecords(prepared.getSecond());
+    }
+
+    // 事务外准备布局，记录处理可以在调用方的业务事务中执行。
+    public Pair<StatusCode, PreparedMonitoringRecordsQuery> prepareMonitoringRecordsQuery(
+        String requestJson
+    ) {
         GetPatientMonitoringGroupsReq req;
         try {
-            req = ProtoUtils.parseJsonToProto(getPatientMonitoringRecordsReqJson, GetPatientMonitoringGroupsReq.newBuilder());
+            req = ProtoUtils.parseJsonToProto(
+                requestJson, GetPatientMonitoringGroupsReq.newBuilder());
         } catch (Exception e) {
             log.error("Failed to parse JSON: {}", e.getMessage());
-            return GetPatientMonitoringRecordsResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                    .build();
+            return new Pair<>(StatusCode.PARSE_JSON_FAILED, null);
         }
 
         // 获取用户信息
         final CurrentAccount account = userQuery.getCurrentAccount();
         if (account == null) {
             log.error("Account ID is empty.");
-            return GetPatientMonitoringRecordsResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                    .build();
+            return new Pair<>(StatusCode.ACCOUNT_NOT_FOUND, null);
         }
 
         // 解析参数
@@ -135,21 +146,15 @@ public class PatientMonitoringService {
         final LocalDateTime endTime = TimeUtils.fromIso8601String(req.getQueryEndIso8601(), "UTC");
         if (startTime == null || endTime == null || !startTime.isBefore(endTime)) {
             log.error("Invalid time range.");
-            return GetPatientMonitoringRecordsResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.INVALID_TIME_RANGE))
-                .build();
+            return new Pair<>(StatusCode.INVALID_TIME_RANGE, null);
         }
 
         PatientRecord patient = patientReader.findById(pid).orElse(null);
         if (patient == null) {
-            return GetPatientMonitoringRecordsResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PATIENT_NOT_FOUND))
-                .build();
+            return new Pair<>(StatusCode.PATIENT_NOT_FOUND, null);
         }
         if (!Objects.equals(patient.getDeptId(), deptId)) {
-            return GetPatientMonitoringRecordsResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PATIENT_DEPT_MISMATCH))
-                .build();
+            return new Pair<>(StatusCode.PATIENT_DEPT_MISMATCH, null);
         }
 
         Pair<LocalDateTime, LocalDateTime> queryUtcTimeRange = monitoringConfig.normalizePmrQueryTimeRange(
@@ -162,10 +167,22 @@ public class PatientMonitoringService {
         List<MonitoringGroupBetaPB> groupBetaList = patientMonMetaService
             .listPatientMonitoringGroups(
                 pid, deptId, groupType, tubeParamCodes, account.autoAcctId());
-        GetMonitoringRecordsResult recordsResult = getMonitoringRecords(
+        return new Pair<>(StatusCode.OK, new PreparedMonitoringRecordsQuery(
             pid, deptId, groupType, startTime, endTime, syncDeviceData, groupBetaList,
-            account.autoAcctId()
-        );
+            account.autoAcctId()));
+    }
+
+    public GetPatientMonitoringRecordsResp collectMonitoringRecords(
+        PreparedMonitoringRecordsQuery query
+    ) {
+        long pid = query.pid();
+        String deptId = query.deptId();
+        LocalDateTime startTime = query.startTime();
+        LocalDateTime endTime = query.endTime();
+        String accountId = query.accountId();
+        GetMonitoringRecordsResult recordsResult = getMonitoringRecords(
+            pid, deptId, query.groupType(), startTime, endTime, query.syncDeviceData(),
+            query.groups(), accountId);
         if (recordsResult.statusCode != StatusCode.OK) {
             log.error("Failed to get monitoring records: {}", recordsResult.statusCode);
             return GetPatientMonitoringRecordsResp.newBuilder()
@@ -182,7 +199,7 @@ public class PatientMonitoringService {
             deptMonMetaReader.getMonitoringParams(deptId),
             recordsResult.groupBetaList,
             recordsResult.recordList,
-            account.autoAcctId()
+            accountId
         );
         List<MonitoringGroupRecordsPB> groupRecordsList = null;
         if (recordsResult.isBalanceGroups) {  // 平衡组s
@@ -929,6 +946,21 @@ public class PatientMonitoringService {
         if (valueMeta == null) return "";
         GenericValuePB genericValue = ValueMetaUtils.convertFloatTo(value, valueMeta);
         return ValueMetaUtils.extractAndFormatParamValue(genericValue, valueMeta) + valueMeta.getUnit();
+    }
+
+    public record PreparedMonitoringRecordsQuery(
+        long pid,
+        String deptId,
+        int groupType,
+        LocalDateTime startTime,
+        LocalDateTime endTime,
+        boolean syncDeviceData,
+        List<MonitoringGroupBetaPB> groups,
+        String accountId
+    ) {
+        public PreparedMonitoringRecordsQuery {
+            groups = List.copyOf(groups);
+        }
     }
 
     private final String ZONE_ID;

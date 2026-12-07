@@ -1,19 +1,26 @@
 package com.jingyicare.jingyi_icis_engine.service.reports;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import lombok.extern.slf4j.Slf4j;
 
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkDataSourcePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.reports.jfkdatasources.JfkDataSourceHandler;
 import com.jingyicare.jingyi_icis_engine.service.reports.jfkdatasources.JfkDataSourceSupport;
 import com.jingyicare.jingyi_icis_engine.service.reports.jfkdatasources.JfkPatientInfo;
@@ -25,9 +32,13 @@ import com.jingyicare.jingyi_icis_engine.utils.ReturnCodeUtils;
 public class JfkDataService {
     public JfkDataService(
         @Autowired JfkDataSourceSupport support,
-        @Autowired List<JfkDataSourceHandler> handlers
+        @Autowired List<JfkDataSourceHandler> handlers,
+        PlatformTransactionManager transactionManager,
+        LockExecutor lockExecutor
     ) {
         this.support = support;
+        this.batchTransaction = new TransactionTemplate(transactionManager);
+        this.lockExecutor = lockExecutor;
 
         Map<String, JfkDataSourceHandler> nextHandlerMap = new LinkedHashMap<>();
         for (JfkDataSourceHandler handler : handlers) {
@@ -42,6 +53,12 @@ public class JfkDataService {
     }
 
     public Pair<ReturnCode, JfkDataSourcePB> getDataSource(JfkDataSourcePB input) {
+        return getDataSource(input, false);
+    }
+
+    private Pair<ReturnCode, JfkDataSourcePB> getDataSource(
+        JfkDataSourcePB input, boolean batchGroupLocksHeld
+    ) {
         JfkDataSourceHandler handler = handlerMap.get(input.getMetaId());
         if (handler == null) {
             log.error("Unsupported JFK data source metaId: {}", input.getMetaId());
@@ -50,7 +67,75 @@ public class JfkDataService {
                 null
             );
         }
+        if (batchGroupLocksHeld
+            && handler instanceof JfkDataSourceHandler.WithPatientMonitoringGroups layout) {
+            return layout.handleWithPatientMonitoringGroupLock(input);
+        }
         return handler.handle(input);
+    }
+
+    public <T> T getDataSources(
+        List<JfkDataSourcePB> inputs, Function<DataSourcesResult, T> finish
+    ) {
+        List<JfkDataSourcePB> outputs = new ArrayList<>();
+        for (int index = 0; index < inputs.size(); index++) {
+            JfkDataSourcePB input = inputs.get(index);
+            JfkDataSourceHandler handler = handlerMap.get(input.getMetaId());
+            if (handler instanceof JfkDataSourceHandler.Transactional writer) {
+                // 先顺序处理只读的数据源，首个写入数据源只在轮到它时才准备。
+                Supplier<Pair<ReturnCode, JfkDataSourcePB>> execute = writer.prepare(input);
+                List<JfkDataSourcePB> remaining = inputs.subList(index + 1, inputs.size());
+                List<String> groupKeys = monitoringGroupKeys(remaining);
+                boolean batchGroupLocksHeld = !groupKeys.isEmpty();
+                Supplier<T> runBatch = () -> {
+                    DataSourcesResult failure = appendOutput(input, execute.get(), outputs);
+                    if (failure != null) return finish.apply(failure);
+                    for (JfkDataSourcePB next : remaining) {
+                        // 只有轮到当前数据源才执行校验、读取或初始化分组。
+                        failure = appendOutput(
+                            next, getDataSource(next, batchGroupLocksHeld), outputs);
+                        if (failure != null) return finish.apply(failure);
+                    }
+                    return finish.apply(success(outputs));
+                };
+                return batchGroupLocksHeld
+                    ? lockExecutor.execute(groupKeys, runBatch)
+                    : batchTransaction.execute(ignored -> runBatch.get());
+            }
+            DataSourcesResult failure = appendOutput(input, getDataSource(input), outputs);
+            if (failure != null) return finish.apply(failure);
+        }
+        return finish.apply(success(outputs));
+    }
+
+    private List<String> monitoringGroupKeys(List<JfkDataSourcePB> inputs) {
+        List<String> keys = new ArrayList<>();
+        for (JfkDataSourcePB input : inputs) {
+            if (handlerMap.get(input.getMetaId())
+                instanceof JfkDataSourceHandler.WithPatientMonitoringGroups layout) {
+                Long pid = layout.monitoringGroupPatientId(input);
+                if (pid != null && pid > 0) {
+                    keys.add(LockKeys.patientMonitoringGroups(pid));
+                }
+            }
+        }
+        return keys;
+    }
+
+    private static DataSourcesResult appendOutput(
+        JfkDataSourcePB input, Pair<ReturnCode, JfkDataSourcePB> result,
+        /* OUT */ List<JfkDataSourcePB> outputs
+    ) {
+        if (result.getFirst().getCode() != StatusCode.OK_VALUE) {
+            return new DataSourcesResult(result.getFirst(), List.of(), input.getMetaId());
+        }
+        if (result.getSecond() != null) outputs.add(result.getSecond());
+        return null;
+    }
+
+    private DataSourcesResult success(List<JfkDataSourcePB> outputs) {
+        return new DataSourcesResult(ReturnCodeUtils.getReturnCode(
+            support.getStatusMsgList(), StatusCode.OK), List.copyOf(outputs), "");
     }
 
     public Pair<ReturnCode, JfkDataSourcePB> getPatientInfo(JfkDataSourcePB input) {
@@ -81,6 +166,12 @@ public class JfkDataService {
         return support.getJfkPatientInfo(pid, shiftTimeStart);
     }
 
+    public record DataSourcesResult(
+        ReturnCode returnCode, List<JfkDataSourcePB> dataSources, String failedMetaId
+    ) {}
+
     private final JfkDataSourceSupport support;
+    private final TransactionTemplate batchTransaction;
+    private final LockExecutor lockExecutor;
     private final Map<String, JfkDataSourceHandler> handlerMap;
 }

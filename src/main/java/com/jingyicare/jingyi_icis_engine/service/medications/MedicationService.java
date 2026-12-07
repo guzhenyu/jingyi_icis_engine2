@@ -24,6 +24,7 @@ import com.jingyicare.jingyi_icis_engine.entity.users.*;
 import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.*;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedicationIntake.IntakeRefreshPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisShift.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
@@ -1524,7 +1525,11 @@ public class MedicationService {
             long patientId = change.orderGroup().getPatientId();
             long recordId = change.record().getId();
             try {
-                // 动作已经提交。派生重算重新按患者串行，并读取当前执行状态。
+                // 先完成观察项分组事务，再开启按患者串行的派生事务。
+                Optional<IntakeRefreshPB> intakeRefresh =
+                    medReportUtils.prepareIntakeRefresh(change.orderGroup(), change.record(),
+                        change.oldActions(), change.newActions(), change.routeDetails(),
+                        TimeUtils.getNowUtc(), change.accountId());
                 lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(patientId)), () -> {
                     boolean completionChanged = endsWithCompletion(change.oldActions())
                         || endsWithCompletion(change.newActions());
@@ -1548,10 +1553,7 @@ public class MedicationService {
                             }
                         }
                     }
-                    medReportUtils.setDirtyPatientNursingReports(
-                        change.orderGroup(), change.record(), change.oldActions(),
-                        change.newActions(), change.routeDetails(), TimeUtils.getNowUtc(),
-                        change.accountId());
+                    intakeRefresh.ifPresent(medReportUtils::refreshIntakeAndInvalidateReport);
                     return null;
                 });
             } catch (RuntimeException e) {

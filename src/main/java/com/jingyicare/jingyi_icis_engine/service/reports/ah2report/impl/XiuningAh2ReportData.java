@@ -7,6 +7,8 @@ import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -68,6 +70,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         @Autowired PatientMonMetaService patientMonMetaService,
         @Autowired PatientMonitoringService patientMonitoringService,
         @Autowired BalanceCalculator balanceCalculator,
+        PlatformTransactionManager transactionManager,
         @Autowired PatientTubeImpl patientTubeImpl,
         @Autowired PatientMonitoringRecordRepository pmrRepo,
         @Autowired NursingRecordRepository nrRepo,
@@ -98,6 +101,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         this.patientMonMetaService = patientMonMetaService;
         this.patientMonitoringService = patientMonitoringService;
         this.balanceCalculator = balanceCalculator;
+        this.balanceSummaryTransaction = new TransactionTemplate(transactionManager);
         this.patientTubeImpl = patientTubeImpl;
         this.pmrRepo = pmrRepo;
         this.nrRepo = nrRepo;
@@ -652,10 +656,21 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         List<MonitoringGroupBetaPB> groupBetaList = patientMonMetaService
             .listPatientMonitoringGroups(
                 pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, accountId);
-        PatientMonitoringService.GetMonitoringRecordsResult recordsResult = patientMonitoringService.getMonitoringRecords(
-            pid, deptId, MonEnums.GROUP_TYPE_BALANCE, shiftStartUtc, dataEndUtc,
-            false, groupBetaList, accountId
-        );
+        // 取得分组布局后，再开启当天出入量读写的事务。
+        balanceSummaryTransaction.executeWithoutResult(status -> appendBalanceSummaryRows(
+            ctx, pid, deptId, shiftStartUtc, dataEndUtc, shiftEndUtc, accountId, groupBetaList,
+            rows));
+    }
+
+    private void appendBalanceSummaryRows(
+        Ah2PdfContext ctx, Long pid, String deptId, LocalDateTime shiftStartUtc,
+        LocalDateTime dataEndUtc, LocalDateTime shiftEndUtc, String accountId,
+        List<MonitoringGroupBetaPB> groupBetaList, /* OUT */ List<Ah2PageData.RowBlock> rows
+    ) {
+        PatientMonitoringService.GetMonitoringRecordsResult recordsResult =
+            patientMonitoringService.getMonitoringRecords(
+                pid, deptId, MonEnums.GROUP_TYPE_BALANCE, shiftStartUtc, dataEndUtc,
+                false, groupBetaList, accountId);
         if (recordsResult.statusCode != StatusCode.OK) {
             log.warn("Xiuning AH2 balance summary skipped, status={}", recordsResult.statusCode);
             return;
@@ -1695,6 +1710,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     private final PatientMonMetaService patientMonMetaService;
     private final PatientMonitoringService patientMonitoringService;
     private final BalanceCalculator balanceCalculator;
+    private final TransactionTemplate balanceSummaryTransaction;
     private final PatientTubeImpl patientTubeImpl;
     private final PatientMonitoringRecordRepository pmrRepo;
     private final NursingRecordRepository nrRepo;

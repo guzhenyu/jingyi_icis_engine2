@@ -7,11 +7,14 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.ResourceLoader;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -46,7 +49,9 @@ import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 
 @Component
 @Slf4j
-public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourceHandler {
+public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
+    implements JfkDataSourceHandler.Transactional,
+        JfkDataSourceHandler.WithPatientMonitoringGroups {
     public PatientBalanceRecordsDataSourceHandler(
         JfkDataSourceSupport support,
         PatientMonMetaService patientMonMetaService,
@@ -56,7 +61,8 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
         PatientTubeImpl patientTubeImpl,
         UserQuery userQuery,
         ReportProperties reportProperties,
-        ResourceLoader resourceLoader
+        ResourceLoader resourceLoader,
+        PlatformTransactionManager transactionManager
     ) {
         super(support);
         this.patientMonMetaService = patientMonMetaService;
@@ -67,6 +73,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
         this.userQuery = userQuery;
         this.reportProperties = reportProperties;
         this.resourceLoader = resourceLoader;
+        this.balanceTransaction = new TransactionTemplate(transactionManager);
     }
 
     @Override
@@ -76,7 +83,31 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
 
     @Override
     public Pair<ReturnCode, JfkDataSourcePB> handle(JfkDataSourcePB input) {
+        return prepare(input).get();
+    }
+
+    @Override
+    public Supplier<Pair<ReturnCode, JfkDataSourcePB>> prepare(JfkDataSourcePB input) {
+        return prepare(input, false);
+    }
+
+    @Override
+    public Long monitoringGroupPatientId(JfkDataSourcePB input) {
         Long pid = getInt64Input(input, FIELD_PID);
+        return pid != null && pid > 0 ? pid : null;
+    }
+
+    @Override
+    public Pair<ReturnCode, JfkDataSourcePB> handleWithPatientMonitoringGroupLock(
+        JfkDataSourcePB input
+    ) {
+        return prepare(input, true).get();
+    }
+
+    private Supplier<Pair<ReturnCode, JfkDataSourcePB>> prepare(
+        JfkDataSourcePB input, boolean hasPatientMonitoringGroupLock
+    ) {
+        Long pid = monitoringGroupPatientId(input);
         String requestDeptId = getDeptIdInput(input, FIELD_DEPT_ID);
         String queryStartIso = getStringInput(input, FIELD_QUERY_START);
         String tableId = getStringInput(input, FIELD_TABLE_ID);
@@ -87,18 +118,19 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
         double hPadding = getDoubleInput(input, FIELD_H_PADDING, 0d);
 
         List<String> missingFields = new ArrayList<>();
-        if (pid == null || pid <= 0) missingFields.add(FIELD_PID);
+        if (pid == null) missingFields.add(FIELD_PID);
         if (StrUtils.isBlank(queryStartIso)) missingFields.add(FIELD_QUERY_START);
         if (StrUtils.isBlank(tableId)) missingFields.add(FIELD_TABLE_ID);
         if (paramCodes.isEmpty()) missingFields.add(FIELD_BALANCE_PARAM_CODES);
         if (!missingFields.isEmpty()) {
-            return error(StatusCode.JFK_MISSING_REQUIRED_FIELD, joinMissingFields(missingFields));
+            return () -> error(StatusCode.JFK_MISSING_REQUIRED_FIELD,
+                joinMissingFields(missingFields));
         }
 
         Pair<ReturnCode, JfkDataSourceSupport.PatientDayContext> windowResult = support
             .resolvePatientDayContext(pid, queryStartIso);
         if (windowResult.getFirst().getCode() != StatusCode.OK.ordinal()) {
-            return new Pair<>(windowResult.getFirst(), null);
+            return () -> new Pair<>(windowResult.getFirst(), null);
         }
         StatsDayWindow window = windowResult.getSecond().dayWindow();
         String deptId = windowResult.getSecond().patient().getDeptId();
@@ -111,7 +143,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
 
         CurrentAccount account = userQuery.getCurrentAccount();
         if (account == null || StrUtils.isBlank(account.autoAcctId())) {
-            return error(StatusCode.ACCOUNT_NOT_FOUND, "pid: " + pid);
+            return () -> error(StatusCode.ACCOUNT_NOT_FOUND, "pid: " + pid);
         }
 
         Map<String, MonitoringParamPB> paramMap = deptMonMetaReader.getMonitoringParams(deptId);
@@ -119,62 +151,70 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
             pid, window.balanceStartUtc(), window.balanceEndUtc());
         List<String> expandedParamCodes = expandDrainageTubeParamCodes(paramCodes, tubeParamCodes);
         List<String> validParamCodes = validParamCodes(tableId, deptId, expandedParamCodes, paramMap);
-        List<MonitoringGroupBetaPB> groupBetaList = patientMonMetaService
-            .listPatientMonitoringGroups(
+        List<MonitoringGroupBetaPB> groupBetaList = hasPatientMonitoringGroupLock
+            ? patientMonMetaService.listPatientMonitoringGroupsWithLock(
+                pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, account.autoAcctId())
+            : patientMonMetaService.listPatientMonitoringGroups(
                 pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, account.autoAcctId());
 
-        PatientMonitoringService.GetMonitoringRecordsResult recordsResult =
-            patientMonitoringService.getMonitoringRecords(
-                pid, deptId, MonEnums.GROUP_TYPE_BALANCE,
-                window.balanceStartUtc(), window.balanceEndUtc(),
-                false, groupBetaList, account.autoAcctId()
-            );
-        if (recordsResult.statusCode != StatusCode.OK) {
-            return error(recordsResult.statusCode, "pid: " + pid + ", tableId: " + tableId);
-        }
-
-        BalanceCalculator.GetGroupRecordsListArgs args = new BalanceCalculator.GetGroupRecordsListArgs(
-            pid, deptId,
-            recordsResult.recordsQueryStartUtc,
-            recordsResult.recordsQueryEndUtc,
-            recordsResult.balanceStatTimeUtcHistory,
-            paramMap,
-            recordsResult.groupBetaList,
-            recordsResult.recordList,
-            account.autoAcctId()
-        );
-        balanceCalculator.storeGroupRecordsStats(args);
-
-        args.recordList = recordsResult.recordList.stream()
-            .filter(record -> !record.getEffectiveTime().isBefore(window.balanceStartUtc())
-                && record.getEffectiveTime().isBefore(window.balanceEndUtc()))
-            .toList();
-        args.startTime = window.balanceStartUtc();
-        args.endTime = window.balanceEndUtc();
-
-        Map<String, MonitoringCodeRecordsPB> codeRecordsByCode =
-            indexCodeRecords(balanceCalculator.getGroupRecordsList(args));
-        Map<String, Map<Integer, MonitoringRecordValPB>> hourValsByCode =
-            indexHourVals(codeRecordsByCode, window.balanceStartUtc(), window.balanceEndUtc());
-
-        JfkDataSourcePB.Builder outputBuilder = newOutputBuilder(input);
-        try (PDDocument document = new PDDocument()) {
-            PdfFontSet font = validParamCodes.isEmpty() ? null : loadFont(document);
-            addOutput(outputBuilder, FIELD_PARAM_NAME, buildParamNameVals(validParamCodes, paramMap, colWidths, font, fontSize, charSpacing, hPadding));
-            addOutput(outputBuilder, FIELD_ACC_ML, buildAccVals(validParamCodes, paramMap, codeRecordsByCode, colWidths, font, fontSize, charSpacing, hPadding));
-            for (int hourIndex = 0; hourIndex < 24; hourIndex++) {
-                addOutput(
-                    outputBuilder,
-                    "hour" + (hourIndex + 1),
-                    buildHourVals(validParamCodes, paramMap, hourValsByCode, hourIndex, colWidths, font, fontSize, charSpacing, hPadding)
+        // 布局准备完成后开启事务，批量调用已有事务时沿用原事务。
+        return () -> balanceTransaction.execute(status -> {
+            PatientMonitoringService.GetMonitoringRecordsResult recordsResult =
+                patientMonitoringService.getMonitoringRecords(
+                    pid, deptId, MonEnums.GROUP_TYPE_BALANCE,
+                    window.balanceStartUtc(), window.balanceEndUtc(),
+                    false, groupBetaList, account.autoAcctId()
                 );
+            if (recordsResult.statusCode != StatusCode.OK) {
+                return error(recordsResult.statusCode, "pid: " + pid + ", tableId: " + tableId);
             }
-        } catch (IOException e) {
-            log.error("Failed to wrap compact patient balance records text: {}", e.getMessage(), e);
-            return error(StatusCode.INTERNAL_EXCEPTION, e.getMessage());
-        }
 
-        return new Pair<>(returnCode(StatusCode.OK), outputBuilder.build());
+            BalanceCalculator.GetGroupRecordsListArgs args =
+                new BalanceCalculator.GetGroupRecordsListArgs(
+                    pid, deptId,
+                    recordsResult.recordsQueryStartUtc,
+                    recordsResult.recordsQueryEndUtc,
+                    recordsResult.balanceStatTimeUtcHistory,
+                    paramMap,
+                    recordsResult.groupBetaList,
+                    recordsResult.recordList,
+                    account.autoAcctId());
+            balanceCalculator.storeGroupRecordsStats(args);
+
+            args.recordList = recordsResult.recordList.stream()
+                .filter(record -> !record.getEffectiveTime().isBefore(window.balanceStartUtc())
+                    && record.getEffectiveTime().isBefore(window.balanceEndUtc()))
+                .toList();
+            args.startTime = window.balanceStartUtc();
+            args.endTime = window.balanceEndUtc();
+
+            Map<String, MonitoringCodeRecordsPB> codeRecordsByCode =
+                indexCodeRecords(balanceCalculator.getGroupRecordsList(args));
+            Map<String, Map<Integer, MonitoringRecordValPB>> hourValsByCode =
+                indexHourVals(codeRecordsByCode, window.balanceStartUtc(), window.balanceEndUtc());
+
+            JfkDataSourcePB.Builder outputBuilder = newOutputBuilder(input);
+            try (PDDocument document = new PDDocument()) {
+                PdfFontSet font = validParamCodes.isEmpty() ? null : loadFont(document);
+                addOutput(outputBuilder, FIELD_PARAM_NAME,
+                    buildParamNameVals(validParamCodes, paramMap, colWidths, font, fontSize,
+                        charSpacing, hPadding));
+                addOutput(outputBuilder, FIELD_ACC_ML,
+                    buildAccVals(validParamCodes, paramMap, codeRecordsByCode, colWidths, font,
+                        fontSize, charSpacing, hPadding));
+                for (int hourIndex = 0; hourIndex < 24; hourIndex++) {
+                    addOutput(outputBuilder, "hour" + (hourIndex + 1),
+                        buildHourVals(validParamCodes, paramMap, hourValsByCode, hourIndex,
+                            colWidths, font, fontSize, charSpacing, hPadding));
+                }
+            } catch (IOException e) {
+                log.error("Failed to wrap compact patient balance records text: {}",
+                    e.getMessage(), e);
+                return error(StatusCode.INTERNAL_EXCEPTION, e.getMessage());
+            }
+
+            return new Pair<>(returnCode(StatusCode.OK), outputBuilder.build());
+        });
     }
 
     private List<String> expandDrainageTubeParamCodes(
@@ -441,4 +481,5 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
     private final UserQuery userQuery;
     private final ReportProperties reportProperties;
     private final ResourceLoader resourceLoader;
+    private final TransactionTemplate balanceTransaction;
 }

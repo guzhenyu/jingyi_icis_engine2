@@ -47,7 +47,8 @@ import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 @Component
 @Slf4j
 public class PatientNonHourlyMonitoringRecordsDataSourceHandler
-    extends AbstractJfkDataSourceHandler {
+    extends AbstractJfkDataSourceHandler
+    implements JfkDataSourceHandler.WithPatientMonitoringGroups {
     public PatientNonHourlyMonitoringRecordsDataSourceHandler(
         JfkDataSourceSupport support,
         PatientMonitoringRecordRepository monitoringRecordRepo,
@@ -75,7 +76,26 @@ public class PatientNonHourlyMonitoringRecordsDataSourceHandler
 
     @Override
     public Pair<ReturnCode, JfkDataSourcePB> handle(JfkDataSourcePB input) {
+        return handle(input, false);
+    }
+
+    @Override
+    public Long monitoringGroupPatientId(JfkDataSourcePB input) {
         Long pid = getInt64Input(input, FIELD_PID);
+        return pid != null && pid > 0 ? pid : null;
+    }
+
+    @Override
+    public Pair<ReturnCode, JfkDataSourcePB> handleWithPatientMonitoringGroupLock(
+        JfkDataSourcePB input
+    ) {
+        return handle(input, true);
+    }
+
+    private Pair<ReturnCode, JfkDataSourcePB> handle(
+        JfkDataSourcePB input, boolean hasPatientMonitoringGroupLock
+    ) {
+        Long pid = monitoringGroupPatientId(input);
         String requestDeptId = getDeptIdInput(input, FIELD_DEPT_ID);
         String queryStartIso = getStringInput(input, FIELD_QUERY_START);
         String tableId = getStringInput(input, FIELD_TABLE_ID);
@@ -85,7 +105,7 @@ public class PatientNonHourlyMonitoringRecordsDataSourceHandler
         double hPadding = getDoubleInput(input, FIELD_H_PADDING, 0d);
 
         List<String> missingFields = new ArrayList<>();
-        if (pid == null || pid <= 0) missingFields.add(FIELD_PID);
+        if (pid == null) missingFields.add(FIELD_PID);
         if (StrUtils.isBlank(queryStartIso)) missingFields.add(FIELD_QUERY_START);
         if (StrUtils.isBlank(tableId)) missingFields.add(FIELD_TABLE_ID);
         if (!missingFields.isEmpty()) {
@@ -127,7 +147,12 @@ public class PatientNonHourlyMonitoringRecordsDataSourceHandler
         }
 
         Map<String, MonitoringParamPB> paramMap = deptMonMetaReader.getMonitoringParams(deptId);
-        Map<String, Integer> paramOrder = monitoringParamOrder(pid, deptId, account.autoAcctId());
+        List<MonitoringGroupBetaPB> groups = hasPatientMonitoringGroupLock
+            ? patientMonMetaService.listPatientMonitoringGroupsWithLock(
+                pid, deptId, MonEnums.GROUP_TYPE_MONITORING, List.of(), account.autoAcctId())
+            : patientMonMetaService.listPatientMonitoringGroups(
+                pid, deptId, MonEnums.GROUP_TYPE_MONITORING, List.of(), account.autoAcctId());
+        Map<String, Integer> paramOrder = monitoringParamOrder(groups);
         Map<Long, Account> accounts = signatureResolver.loadAccounts(
             nonHourlyRecords.stream()
                 .map(PatientMonitoringRecord::getModifiedBy)
@@ -236,9 +261,7 @@ public class PatientNonHourlyMonitoringRecordsDataSourceHandler
             .thenComparing(PatientMonitoringRecord::getId, Comparator.nullsLast(Long::compareTo));
     }
 
-    private Map<String, Integer> monitoringParamOrder(Long pid, String deptId, String accountId) {
-        List<MonitoringGroupBetaPB> groups = patientMonMetaService.listPatientMonitoringGroups(
-            pid, deptId, MonEnums.GROUP_TYPE_MONITORING, List.of(), accountId);
+    private Map<String, Integer> monitoringParamOrder(List<MonitoringGroupBetaPB> groups) {
         Map<String, Integer> orderByCode = new LinkedHashMap<>();
         int order = 0;
         for (MonitoringGroupBetaPB group : groups.stream()

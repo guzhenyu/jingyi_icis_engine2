@@ -7,16 +7,27 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.jingyicare.jingyi_icis_engine.entity.monitorings.DeptMonitoringGroup;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.Ah2PageDataPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.Ah2RowBlockPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.TableCommonPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
+import com.jingyicare.jingyi_icis_engine.repository.monitorings.DeptMonitoringGroupRepository;
+import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringGroupRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
+import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
+import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2NursingReportCacheService;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2PageData;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2PdfContext;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
+import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 @Transactional
 class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
@@ -39,6 +50,46 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
         }
     }
 
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void cacheHitLeavesPatientMonitoringGroupsUninitialized() {
+        String deptId = "ah2-cached-day-tests";
+        String zoneId = protoService.getConfig().getZoneId();
+        LocalDateTime startUtc = TimeUtils.getUtcFromLocalDateTime(
+            LocalDateTime.of(2025, 8, 1, 12, 0), zoneId);
+        PatientRecord patient = new PatientRecord();
+        patient.setDeptId(deptId);
+        patient.setAdmissionTime(startUtc);
+        long patientId = patientRepo.save(patient).getId();
+
+        deptGroupRepo.save(DeptMonitoringGroup.builder()
+            .deptId(deptId).name("出入量")
+            .groupType(MonEnums.GROUP_TYPE_BALANCE).balanceRole(MonEnums.BALANCE_TYPE_IN)
+            .displayOrder(1).sumTypePb("").isDeleted(false).build());
+        LocalDateTime day = TimeUtils.getLocalMidnightUtc(startUtc, zoneId);
+        Ah2PageDataPB cachedData = Ah2PageDataPB.newBuilder()
+            .addRowBlocks(Ah2RowBlockPB.newBuilder()
+                .setTsIso8601(TimeUtils.toIso8601String(startUtc, "UTC"))
+                .setIsSummaryRow(true).addSummary("缓存汇总"))
+            .build();
+        cacheService.updateLastProcessedAt(patientId, day, cachedData, startUtc.plusHours(1));
+        assertThat(patientGroupRepo.findByPidAndIsDeletedFalse(patientId)).isEmpty();
+
+        Ah2PdfContext ctx = new Ah2PdfContext();
+        ctx.tblCommon = TableCommonPB.newBuilder().setBodyRows(10).build();
+        Pair<ReturnCode, List<Ah2PageData>> result = reportData.collectPageData(
+            ctx, patientId, deptId, startUtc, startUtc.plusMinutes(30), "ah2-test-account");
+
+        assertThat(result.getFirst().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(result.getSecond()).singleElement().satisfies(page ->
+            assertThat(page.rowBlocks).anyMatch(row -> row.summary.contains("缓存汇总")));
+        assertThat(patientGroupRepo.findByPidAndIsDeletedFalse(patientId)).isEmpty();
+    }
+
     @Autowired private AnhuiSecondHospitalAh2ReportData reportData;
+    @Autowired private Ah2NursingReportCacheService cacheService;
+    @Autowired private ConfigProtoService protoService;
+    @Autowired private DeptMonitoringGroupRepository deptGroupRepo;
+    @Autowired private PatientMonitoringGroupRepository patientGroupRepo;
     @Autowired private PatientRecordRepository patientRepo;
 }

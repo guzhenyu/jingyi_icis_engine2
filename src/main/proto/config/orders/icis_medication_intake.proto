@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+import "config/icis_monitoring.proto";
+
+package com.jingyicare.jingyi_icis_engine.proto.config;
+
+// 用药动作提交后准备的入量重算参数，供后续派生事务使用。
+message IntakeRefreshPB {
+    int64 patient_id = 1;
+    string dept_id = 2;
+    // 受影响的闭区间，使用保留小数秒的 UTC ISO 8601 字符串。
+    string start_time_iso8601 = 3;
+    string end_time_iso8601 = 4;
+    string account_id = 5;
+    string monitoring_param_code = 6;  // 空值表示给药途径未配置入量观察项。
+    repeated MonitoringGroupBetaPB groups = 7;
+}
