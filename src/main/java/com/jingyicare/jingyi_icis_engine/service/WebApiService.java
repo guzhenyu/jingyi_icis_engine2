@@ -98,6 +98,7 @@ public class WebApiService {
         @Autowired CaService caService,
         @Autowired DeviceDebugger deviceDebugger,
         @Autowired MedicationDebugger medicationDebugger,
+        @Autowired PatientSnapshotDebugger patientSnapshotDebugger,
         @Autowired Ah2ReportService ah2ReportService,
         @Autowired PrometheusMetricService metricService
     ) {
@@ -146,6 +147,7 @@ public class WebApiService {
         this.caService = caService;
         this.deviceDebugger = deviceDebugger;
         this.medicationDebugger = medicationDebugger;
+        this.patientSnapshotDebugger = patientSnapshotDebugger;
         this.ah2ReportService = ah2ReportService;
 
         this.metricService = metricService;
@@ -2214,6 +2216,10 @@ public class WebApiService {
         return medicationDebugger.getMedOrdGroups(patientId);
     }
 
+    public String debugGetPatientSnapshot(long pid, String date, int forceRefresh) {
+        return patientSnapshotDebugger.getSnapshotText(pid, date, forceRefresh);
+    }
+
     public String debugListDevInfos() {
         return deviceDebugger.listDevInfos();
     }
@@ -2304,6 +2310,7 @@ public class WebApiService {
     private CaService caService;
     private DeviceDebugger deviceDebugger;
     private MedicationDebugger medicationDebugger;
+    private final PatientSnapshotDebugger patientSnapshotDebugger;
     private Ah2ReportService ah2ReportService;
 
     private PrometheusMetricService metricService;

@@ -3,6 +3,7 @@ package com.jingyicare.jingyi_icis_engine.controller;
 import java.nio.charset.StandardCharsets;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -1774,6 +1775,17 @@ public class IcisController {
         return ResponseEntity.ok()
             .contentType(new MediaType(MediaType.TEXT_HTML, StandardCharsets.UTF_8))
             .body(webApiService.debugGetMedOrdGroups(patientId));
+    }
+
+    @GetMapping(value = "/debug/patentsnapshot", produces = MediaType.TEXT_PLAIN_VALUE)
+    public ResponseEntity<String> getPatientSnapshot(
+        @RequestParam("pid") long pid, @RequestParam("date") String date,
+        @RequestParam(value = "forcerefresh", defaultValue = "0") int forceRefresh
+    ) {
+        return ResponseEntity.ok()
+            .contentType(new MediaType(MediaType.TEXT_PLAIN, StandardCharsets.UTF_8))
+            .cacheControl(CacheControl.noStore())
+            .body(webApiService.debugGetPatientSnapshot(pid, date, forceRefresh));
     }
 
     @GetMapping("/debug/listdevinfos")
