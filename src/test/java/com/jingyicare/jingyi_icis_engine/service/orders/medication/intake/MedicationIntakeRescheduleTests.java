@@ -12,6 +12,7 @@ import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -51,10 +52,15 @@ import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.MedicationExecutionRecordViewPB;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationExecutionDayEntryPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.GenericResp;
+import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.WebApiService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
@@ -64,6 +70,7 @@ import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrd
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.command.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.PatientNursingReportInvalidationService;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.testutils.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
@@ -223,9 +230,25 @@ class MedicationIntakeRescheduleTests extends TestsBase {
             saveAction(recordId, 0, complete, at(14, 21), 100, 0);
         assertBalance(Map.of(at(14, 0), 100.0));
 
-        saveAction(recordId, lastActionId(initial), complete, at(13, 21).plusDays(1), 100, 0);
+        LocalDateTime movedTo = at(13, 21).plusDays(1);
+        List<LocalDate> dates = List.of(snapshotDate(at(14, 21)), snapshotDate(movedTo));
+        List<PatientSnapshotPB> initialSnapshots = getSnapshots(dates);
+        assertThat(initialSnapshots.getFirst().getMedicationExecutionsCount()).isEqualTo(1);
+        assertThat(initialSnapshots.getLast().getMedicationExecutionsList()).isEmpty();
+
+        saveAction(recordId, lastActionId(initial), complete, movedTo, 100, 0);
 
         assertBalance(Map.of(at(13, 0).plusDays(1), 100.0));
+        for (LocalDate date : dates) {
+            PatientSnapshotPB stored = storedSnapshot(date);
+            LocalDateTime saved = TimeUtils.fromIso8601String(
+                stored.getMedicationExecutionSaIso8601(), "UTC");
+            assertThat(medicationLma(stored)).isAfterOrEqualTo(saved);
+        }
+        List<PatientSnapshotPB> refreshed = getSnapshots(dates);
+        assertThat(refreshed.getFirst().getMedicationExecutionsList()).isEmpty();
+        assertThat(refreshed.getLast().getMedicationExecutionsList())
+            .extracting(MedicationExecutionDayEntryPB::getExecutionId).containsExactly(recordId);
     }
 
     @Test
@@ -642,6 +665,216 @@ class MedicationIntakeRescheduleTests extends TestsBase {
         }
     }
 
+    @Test
+    void deletingTheOnlyStartInvalidatesBothCachedDaysWithoutMarkingTomorrow() {
+        long recordId = newExecution(true, 3000);
+        LocalDate today = snapshotDate(at(12, 0));
+        LocalDate yesterday = today.minusDays(1);
+        LocalDate tomorrow = today.plusDays(1);
+        List<LocalDate> dates = List.of(yesterday, today, tomorrow);
+        LocalDateTime start = at(23, 0).minusDays(1);
+        LocalDateTime cachedAt = at(12, 0);
+        LocalDateTime deletedAt = at(12, 15);
+        LocalDateTime refreshedAt = at(12, 30);
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            clock.when(TimeUtils::getNowUtc).thenReturn(start.plusMinutes(15));
+            MedicationExecutionRecordViewPB execution =
+                saveAction(recordId, 0, ACTION_TYPE_START, start, 0, 60);
+            clock.when(TimeUtils::getNowUtc).thenReturn(cachedAt);
+            List<PatientSnapshotPB> cached = getSnapshots(dates);
+            for (PatientSnapshotPB day : cached.subList(0, 2)) {
+                assertThat(day.getMedicationExecutionsList())
+                    .extracting(MedicationExecutionDayEntryPB::getExecutionId)
+                    .containsExactly(recordId);
+                assertThat(day.getMedicationExecutions(0).getRunningSpanCount()).isEqualTo(1);
+            }
+            assertThat(cached.getLast().getMedicationExecutionsList()).isEmpty();
+
+            clock.when(TimeUtils::getNowUtc).thenReturn(deletedAt);
+            DelOrderExeActionResp deleted = commands.delOrderExeAction(ProtoUtils.protoToJson(
+                DelOrderExeActionReq.newBuilder().setMedExeActionId(lastActionId(execution))
+                    .setDeleteTimeIso8601(TimeUtils.toIso8601String(deletedAt, "UTC")).build()));
+            assertThat(deleted.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+
+            // 查询前核对已持久化的失效标记，避免进行中医嘱自动刷新掩盖漏标。
+            for (LocalDate date : List.of(yesterday, today)) {
+                assertThat(medicationLma(storedSnapshot(date))).isEqualTo(deletedAt);
+            }
+            assertThat(storedSnapshot(tomorrow)).isEqualTo(cached.getLast());
+
+            clock.when(TimeUtils::getNowUtc).thenReturn(refreshedAt);
+            List<PatientSnapshotPB> refreshed = getSnapshots(dates);
+            assertThat(refreshed).allSatisfy(day ->
+                assertThat(day.getMedicationExecutionsList()).isEmpty());
+            for (PatientSnapshotPB day : refreshed.subList(0, 2)) {
+                assertThat(TimeUtils.fromIso8601String(day.getMedicationExecutionSaIso8601(),
+                    "UTC")).isEqualTo(refreshedAt);
+            }
+        }
+    }
+
+    @Test
+    void deletingLegacyStartWithoutRouteRefreshesFinalizedMiddleDay() {
+        long recordId = newExecution(true, 3000);
+        LocalDate middleDate = LocalDate.of(2025, 9, 17);
+        LocalDateTime start = TimeUtils.fromIso8601String("2025-09-16T18:00:00+08:00", "UTC");
+        LocalDateTime cachedAt =
+            TimeUtils.fromIso8601String("2025-09-18T09:00:00+08:00", "UTC");
+        LocalDateTime deletedAt =
+            TimeUtils.fromIso8601String("2025-09-18T14:22:00+08:00", "UTC");
+        LocalDateTime refreshedAt = deletedAt.plusMinutes(1);
+        List<LocalDate> dates = List.of(middleDate);
+
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            clock.when(TimeUtils::getNowUtc).thenReturn(start.plusMinutes(1));
+            MedicationExecutionRecordViewPB execution =
+                saveAction(recordId, 0, ACTION_TYPE_START, start, 0, 60);
+            // 模拟旧执行记录缺少持续标记，且对应的给药途径已从字典删除。
+            jdbc.update("""
+                UPDATE medication_execution_records
+                SET is_continuous = NULL, administration_route_code = ?
+                WHERE id = ?
+                """, "removed_legacy_infusion", recordId);
+
+            clock.when(TimeUtils::getNowUtc).thenReturn(cachedAt);
+            PatientSnapshotPB cached = getSnapshots(dates).getFirst();
+            assertThat(cached.getMedicationExecutionsList()).singleElement().satisfies(entry -> {
+                assertThat(entry.getExecutionId()).isEqualTo(recordId);
+                assertThat(entry.getRunningSpanCount()).isEqualTo(1);
+                assertThat(entry.getRunningSpan(0).getAdministrationRateMlH()).isEqualTo(60);
+            });
+
+            clock.when(TimeUtils::getNowUtc).thenReturn(deletedAt);
+            DelOrderExeActionResp deleted = commands.delOrderExeAction(ProtoUtils.protoToJson(
+                DelOrderExeActionReq.newBuilder().setMedExeActionId(lastActionId(execution))
+                    .setDeleteTimeIso8601(TimeUtils.toIso8601String(deletedAt, "UTC")).build()));
+            assertThat(deleted.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+            PatientSnapshotPB invalidated = storedSnapshot(middleDate);
+
+            clock.when(TimeUtils::getNowUtc).thenReturn(refreshedAt);
+            assertThat(getSnapshots(dates).getFirst().getMedicationExecutionsList()).isEmpty();
+            assertThat(medicationLma(invalidated)).isEqualTo(deletedAt);
+        }
+    }
+
+    @Test
+    void deletingAndRestoringLegacyExecutionRefreshesCachedActualFacts() {
+        long actualId = newExecution(false, 3000);
+        long planId = newExecution(false, 3000);
+        LocalDateTime actualTime = at(10, 0);
+        LocalDate today = snapshotDate(actualTime);
+        // 历史数据可以有实记开始、结束时间而没有动作，接口仍允许软删这种执行行。
+        MedicationExecutionRecord actual = recordRepo.findById(actualId).orElseThrow();
+        actual.setStartTime(actualTime);
+        actual.setEndTime(actualTime);
+        recordRepo.save(actual);
+
+        LocalDateTime cachedAt = at(11, 0);
+        LocalDateTime afterDelete = at(11, 40);
+        LocalDateTime afterRestore = at(11, 50);
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            clock.when(TimeUtils::getNowUtc).thenReturn(cachedAt);
+            PatientSnapshotPB cached = getSnapshots(List.of(today)).getFirst();
+            assertThat(cached.getMedicationExecutionsList())
+                .extracting(MedicationExecutionDayEntryPB::getExecutionId)
+                .containsExactly(actualId);
+
+            LocalDateTime planDeletedAt = at(11, 15);
+            clock.when(TimeUtils::getNowUtc).thenReturn(planDeletedAt);
+            deleteExecution(planId, planDeletedAt);
+            restoreExecution(planId);
+            assertThat(storedSnapshot(today)).isEqualTo(cached);
+
+            LocalDateTime deletedAt = at(11, 30);
+            clock.when(TimeUtils::getNowUtc).thenReturn(deletedAt);
+            deleteExecution(actualId, deletedAt);
+            assertThat(medicationLma(storedSnapshot(today))).isEqualTo(deletedAt);
+            clock.when(TimeUtils::getNowUtc).thenReturn(afterDelete);
+            assertThat(getSnapshots(List.of(today)).getFirst().getMedicationExecutionsList())
+                .isEmpty();
+
+            LocalDateTime restoredAt = at(11, 45);
+            clock.when(TimeUtils::getNowUtc).thenReturn(restoredAt);
+            restoreExecution(actualId);
+            assertThat(medicationLma(storedSnapshot(today))).isEqualTo(restoredAt);
+            clock.when(TimeUtils::getNowUtc).thenReturn(afterRestore);
+            assertThat(getSnapshots(List.of(today)).getFirst().getMedicationExecutionsList())
+                .extracting(MedicationExecutionDayEntryPB::getExecutionId)
+                .containsExactly(actualId);
+        }
+    }
+
+    @Test
+    void rejectsInvalidTomorrowShiftAndSavesMedicationActionToday() {
+        long recordId = newExecution(true, 3000);
+        LocalDateTime actionTime = at(14, 21);
+        LocalDateTime savedAt = at(14, 22);
+        LocalDate today = snapshotDate(actionTime);
+        String zoneId = protoService.getConfig().getZoneId();
+        LocalDateTime tomorrowMidnightUtc =
+            TimeUtils.getUtcFromLocalDateTime(today.plusDays(1).atStartOfDay(), zoneId);
+        AddDeptBalanceStatsShiftReq invalidShift = AddDeptBalanceStatsShiftReq.newBuilder()
+            .setShift(BalanceStatsShiftPB.newBuilder().setDeptId(DEPT_ID).setStartHour(24)
+                .setEffectiveTimeIso8601(TimeUtils.toIso8601String(tomorrowMidnightUtc, "UTC")))
+            .build();
+
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            clock.when(TimeUtils::getNowUtc).thenReturn(savedAt);
+            AddDeptBalanceStatsShiftResp config =
+                webApiService.addDeptBalanceStatsShift(ProtoUtils.protoToJson(invalidShift));
+
+            // 若配置被错误写入，这里会在动作提交前解析次日统计窗口时失败。
+            MedicationExecutionRecordViewPB saved =
+                saveAction(recordId, 0, ACTION_TYPE_START, actionTime, 0, 60);
+
+            assertThat(config.getRt().getCode()).isEqualTo(StatusCode.INVALID_PARAM_VALUE_VALUE);
+            assertThat(recordRepo.findById(recordId).orElseThrow().getStartTime())
+                .isEqualTo(actionTime);
+            assertThat(jdbc.queryForObject("""
+                SELECT created_at FROM medication_execution_actions
+                WHERE id = ? AND medication_execution_record_id = ? AND is_deleted = false
+                """, LocalDateTime.class, lastActionId(saved), recordId)).isEqualTo(actionTime);
+            assertThat(medicationLma(storedSnapshot(today))).isEqualTo(savedAt);
+        }
+    }
+
+    private void deleteExecution(long recordId, LocalDateTime deletedAt) {
+        GenericResp response = commands.delExeRecord(ProtoUtils.protoToJson(
+            DelExeRecordReq.newBuilder().setMedExeRecId(recordId).setDeleteReason("测试删除")
+                .setDeleteTimeIso8601(TimeUtils.toIso8601String(deletedAt, "UTC")).build()));
+        assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+    }
+
+    private void restoreExecution(long recordId) {
+        GenericResp response = commands.revertDeletedExeRecord(ProtoUtils.protoToJson(
+            RevertDeletedExeRecordReq.newBuilder().setMedExeRecId(recordId).build()));
+        assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+    }
+
+    private List<PatientSnapshotPB> getSnapshots(List<LocalDate> dates) {
+        Pair<ReturnCode, List<PatientSnapshotPB>> result =
+            snapshotService.get(patient.getId(), dates, false);
+        assertThat(result.getFirst().getCode()).as(result.getFirst().getMsg())
+            .isEqualTo(StatusCode.OK_VALUE);
+        return result.getSecond();
+    }
+
+    private PatientSnapshotPB storedSnapshot(LocalDate date) {
+        String payload = jdbc.queryForObject("""
+            SELECT payload FROM patient_snapshots WHERE pid = ? AND statistics_date = ?
+            """, String.class, patient.getId(), date);
+        return ProtoUtils.decodePatientSnapshot(payload);
+    }
+
+    private LocalDate snapshotDate(LocalDateTime utc) {
+        return TimeUtils.getLocalDateTimeFromUtc(utc, protoService.getConfig().getZoneId())
+            .toLocalDate();
+    }
+
+    private LocalDateTime medicationLma(PatientSnapshotPB snapshot) {
+        return TimeUtils.fromIso8601String(snapshot.getMedicationExecutionLmaIso8601(), "UTC");
+    }
+
     private DerivedRows readDerivedRows(long patientId, long oldRecordId, long newRecordId) {
         // 完整保留旧行、新行及删除审计，防止只比活动值时漏掉不完整回滚。
         return new DerivedRows(
@@ -808,4 +1041,6 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     @SpyBean private MedicationIntakeRefreshService intakeRefreshService;
     @SpyBean private PatientNursingReportInvalidationService reportInvalidation;
     @Autowired private SettingsStore settingsStore;
+    @Autowired private SnapshotService snapshotService;
+    @Autowired private WebApiService webApiService;
 }

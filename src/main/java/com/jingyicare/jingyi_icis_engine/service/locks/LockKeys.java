@@ -1,6 +1,5 @@
 package com.jingyicare.jingyi_icis_engine.service.locks;
 
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Objects;
 
@@ -241,18 +240,12 @@ public final class LockKeys {
         return "nursing_record:" + pid + ":" + effectiveTimeUtc;
     }
 
-    /**
-     * 患者快照
-     */
-
-    public static String patientSnapshot(long pid, LocalDate statisticsDate) {
+    // 同一患者的所有统计日共用一把快照锁。
+    public static String patientSnapshot(long pid) {
         if (pid <= 0) {
             throw new IllegalArgumentException("pid must be positive");
         }
-        if (statisticsDate == null) {
-            throw new IllegalArgumentException("statisticsDate must not be null");
-        }
-        return "patient_snapshot:" + pid + ":" + statisticsDate;
+        return "patient_snapshot:" + pid;
     }
 
     private static String patientTimedResource(

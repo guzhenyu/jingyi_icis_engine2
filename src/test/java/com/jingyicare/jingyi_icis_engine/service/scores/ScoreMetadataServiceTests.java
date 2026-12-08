@@ -319,12 +319,13 @@ class ScoreMetadataServiceTests extends TestsBase {
             PID, PARAM, TIME)).isEmpty();
         assertThat(active(moved).getId()).isEqualTo(id);
         assertThat(linked(moved).getParamValueStr()).isEqualTo("15分");
-        assertThat(patientLockKeys())
-            .contains(LockKeys.patientScore(PID, CODE, TIME),
-                LockKeys.patientScore(PID, CODE, moved),
-                LockKeys.patientMonitoringRecord(PID), LockKeys.patientNursingReport(PID))
-            .filteredOn(key -> key.startsWith("patient_monitoring_record:"))
+        List<String> keys = patientLockKeys();
+        assertThat(keys).contains(LockKeys.patientScore(PID, CODE, TIME),
+            LockKeys.patientScore(PID, CODE, moved), LockKeys.patientNursingReport(PID));
+        assertThat(keys).filteredOn(key -> key.startsWith("patient_monitoring_record:"))
             .containsExactly(LockKeys.patientMonitoringRecord(PID));
+        assertThat(keys).filteredOn(key -> key.startsWith("patient_snapshot:"))
+            .containsExactly(LockKeys.patientSnapshot(PID));
         assertMarked(TIME);
         assertMarked(moved);
         assertThat(snapshots.get(PID, oldDates, false).getSecond())
@@ -466,7 +467,7 @@ class ScoreMetadataServiceTests extends TestsBase {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void deleteReplansSnapshotDatesAfterWaitingForLock(boolean departmentChanged) throws Exception {
+    void deleteResolvesSnapshotDatesAfterLock(boolean departmentChanged) throws Exception {
         String targetDept = departmentChanged ? DEPT + "-moved" : DEPT;
         jdbc.update("""
             INSERT INTO balance_stats_shifts
@@ -484,7 +485,7 @@ class ScoreMetadataServiceTests extends TestsBase {
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             Future<?> holder = pool.submit(() -> executor.execute(
-                List.of(LockKeys.patientSnapshot(PID, oldDate)), () -> {
+                List.of(LockKeys.patientSnapshot(PID)), () -> {
                     locked.countDown();
                     await(release);
                     return null;
@@ -523,7 +524,7 @@ class ScoreMetadataServiceTests extends TestsBase {
                 .isNotEmpty();
             assertThat(jdbc.queryForObject("""
                 SELECT COUNT(*) FROM app_transaction_locks WHERE resource_key = ?
-                """, Integer.class, LockKeys.patientSnapshot(PID, newDate))).isEqualTo(1);
+                """, Integer.class, LockKeys.patientSnapshot(PID))).isEqualTo(1);
             verify(invalidation).updateLatestDataTime(
                 eq(PID), eq(targetDept), eq(TIME), eq(TIME), any());
             assertThat(snapshots.get(PID, List.of(newDate), false).getSecond())
@@ -853,7 +854,7 @@ class ScoreMetadataServiceTests extends TestsBase {
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             Future<?> holder = pool.submit(() -> executor.execute(
-                List.of(LockKeys.patientSnapshot(PID, dates(TIME).get(0))), () -> {
+                List.of(LockKeys.patientSnapshot(PID)), () -> {
                     locked.countDown();
                     await(release);
                     return null;
@@ -877,7 +878,7 @@ class ScoreMetadataServiceTests extends TestsBase {
     @ParameterizedTest
     @CsvSource({"ADD,false", "ADD,true", "UPDATE,false", "UPDATE,true",
         "UPSERT,false", "UPSERT,true"})
-    void writesReplanSnapshotDatesAfterWaitingForLock(String mode, boolean departmentChanged)
+    void writesResolveSnapshotDatesAfterLock(String mode, boolean departmentChanged)
         throws Exception {
         String targetDept = departmentChanged ? DEPT + "-moved" : DEPT;
         jdbc.update("""
@@ -898,7 +899,7 @@ class ScoreMetadataServiceTests extends TestsBase {
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             Future<?> holder = pool.submit(() -> executor.execute(
-                List.of(LockKeys.patientSnapshot(PID, oldDate)), () -> {
+                List.of(LockKeys.patientSnapshot(PID)), () -> {
                     locked.countDown();
                     await(release);
                     return null;
@@ -908,7 +909,7 @@ class ScoreMetadataServiceTests extends TestsBase {
             assertTrue(waitForBlocked(1));
             assertThat(count("patient_scores")).isEqualTo(mode.equals("UPDATE") ? 1 : 0);
             assertThat(count("patient_monitoring_records")).isZero();
-            // 旧日期计划已经生成，等待锁期间改变统计日配置或患者科室。
+            // 在评分写入取得患者快照锁前，改变统计日配置或患者科室。
             if (departmentChanged) {
                 jdbc.update("""
                     INSERT INTO balance_stats_shifts
@@ -934,7 +935,7 @@ class ScoreMetadataServiceTests extends TestsBase {
                 .containsExactlyInAnyOrderElementsOf(expectedDates);
             assertThat(jdbc.queryForObject("""
                 SELECT COUNT(*) FROM app_transaction_locks WHERE resource_key = ?
-                """, Integer.class, LockKeys.patientSnapshot(PID, newDate))).isEqualTo(1);
+                """, Integer.class, LockKeys.patientSnapshot(PID))).isEqualTo(1);
             PatientScore stored = active(TIME);
             PatientMonitoringRecord linked = linked(TIME);
             assertThat(stored.getScoreStr()).isEqualTo("15分");
@@ -1131,9 +1132,9 @@ class ScoreMetadataServiceTests extends TestsBase {
     private List<String> patientLockKeys() {
         return jdbc.queryForList("""
             SELECT resource_key FROM app_transaction_locks
-            WHERE resource_key LIKE ? OR resource_key IN (?, ?)
+            WHERE resource_key LIKE ? OR resource_key IN (?, ?, ?)
             """, String.class, "%:" + PID + ":%", LockKeys.patientMonitoringRecord(PID),
-            LockKeys.patientNursingReport(PID));
+            LockKeys.patientNursingReport(PID), LockKeys.patientSnapshot(PID));
     }
 
     private void clean() {
@@ -1149,9 +1150,9 @@ class ScoreMetadataServiceTests extends TestsBase {
         jdbc.execute("DROP INDEX IF EXISTS score_tests_score_unique");
         jdbc.execute("DROP INDEX IF EXISTS score_tests_monitor_unique");
         jdbc.update("DELETE FROM app_transaction_locks "
-            + "WHERE resource_key LIKE ? OR resource_key IN (?, ?)",
+            + "WHERE resource_key LIKE ? OR resource_key IN (?, ?, ?)",
             "%:" + PID + ":%", LockKeys.patientMonitoringRecord(PID),
-            LockKeys.patientNursingReport(PID));
+            LockKeys.patientNursingReport(PID), LockKeys.patientSnapshot(PID));
     }
 
     private static final long PID = 9_620_041L;

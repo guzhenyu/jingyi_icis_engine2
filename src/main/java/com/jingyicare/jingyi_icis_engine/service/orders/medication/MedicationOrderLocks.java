@@ -45,6 +45,7 @@ public class MedicationOrderLocks {
         return lockExecutor.executePlannedIfPresent(findPatientId, patientId -> {
             List<String> keys = new ArrayList<>(extraKeys);
             keys.add(LockKeys.medicationOrderGroup(patientId));
+            keys.add(LockKeys.patientSnapshot(patientId));
             return keys;
         }, patientId -> Objects.equals(patientId, findPatientId.get()),
             patientId -> command.get(), missingResult);

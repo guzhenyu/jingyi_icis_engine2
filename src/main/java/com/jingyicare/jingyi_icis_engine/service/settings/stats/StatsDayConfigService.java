@@ -90,7 +90,8 @@ public class StatsDayConfigService {
         LocalDateTime effectiveTimeUtc = TimeUtils.getUtcFromLocalDateTime(
             effectiveLocal.toLocalDate().atStartOfDay(), zoneId);
         Integer halfDayHours = readHalfDayHours(input);
-        if (halfDayHours != null && !isValidHalfDayHours(halfDayHours)) {
+        if (!TimeUtils.isValidHour(input.getStartHour())
+            || (halfDayHours != null && !isValidHalfDayHours(halfDayHours))) {
             return response.setRt(returnCode(StatusCode.INVALID_PARAM_VALUE)).build();
         }
 
@@ -131,7 +132,8 @@ public class StatsDayConfigService {
             return ReturnCodeUtils.genericResponse(returnCode(StatusCode.INVALID_TIME_FORMAT));
         }
         Integer halfDayHours = readHalfDayHours(input);
-        if (halfDayHours != null && !isValidHalfDayHours(halfDayHours)) {
+        if (!TimeUtils.isValidHour(input.getStartHour())
+            || (halfDayHours != null && !isValidHalfDayHours(halfDayHours))) {
             return ReturnCodeUtils.genericResponse(returnCode(StatusCode.INVALID_PARAM_VALUE));
         }
 

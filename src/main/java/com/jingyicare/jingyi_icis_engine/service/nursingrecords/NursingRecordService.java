@@ -4,7 +4,6 @@ import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.math.BigDecimal;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -14,7 +13,6 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.BiConsumer;
-import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -54,10 +52,9 @@ import com.jingyicare.jingyi_icis_engine.service.reports.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.PatientNursingReportInvalidationService;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingService;
 import com.jingyicare.jingyi_icis_engine.service.shifts.*;
-import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotChangePlan;
-import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotChangePlan.Change;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService.Change;
 import com.jingyicare.jingyi_icis_engine.service.tubes.*;
 import com.jingyicare.jingyi_icis_engine.service.users.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
@@ -179,12 +176,10 @@ public class NursingRecordService {
         }
 
         Change change = new Change(patientId, effectiveTime);
-        return lockExecutor.executePlanned(
-            () -> snapshotService.planChanges(List.of(change)),
-            plan -> withNursingReportKeys(
-                NursingRecordLockPlan.resourceKeys(plan, List.of()), List.of(change)),
-            snapshotService::isPlanCurrent,
-            plan -> {
+        List<String> keys = List.of(LockKeys.nursingRecord(patientId, effectiveTime),
+            LockKeys.patientNursingReport(patientId), LockKeys.patientSnapshot(patientId));
+        return lockExecutor.execute(keys,
+            () -> {
                 NursingRecord existing = recordRepo
                 .findByPatientIdAndEffectiveTimeAndPatientCriticalLisHandlingIdAndIsDeletedFalse(
                     patientId, effectiveTime, null).orElse(null);
@@ -212,7 +207,7 @@ public class NursingRecordService {
                     .createdAt(formatTime(nowUtc))
                     .build());
                 snapshotService.markModified(SnapshotModule.Kind.NURSING_RECORD,
-                    plan, List.of(change), nowUtc);
+                    List.of(change), nowUtc);
                 pnrUtils.updateLatestDataTime(patientId, patient.getDeptId(),
                     effectiveTime, effectiveTime, nowUtc);
                 return AddNursingRecordResp.newBuilder()
@@ -241,10 +236,7 @@ public class NursingRecordService {
         if (!recordPb.getEffectiveTimeIso8601().isEmpty() && targetTime == null) {
             return nursingRecordResponse(StatusCode.INVALID_TIME_FORMAT);
         }
-        return withNursingRecordLocks(List.of(recordPb.getId()),
-            record -> targetTime == null ? formatTime(record.getEffectiveTime()) : targetTime,
-            true,
-            (records, snapshotPlan) -> {
+        return withNursingRecordLocks(List.of(recordPb.getId()), targetTime, true, records -> {
             if (records.isEmpty()) {
                 return nursingRecordResponse(StatusCode.NURSING_RECORD_NOT_EXISTS);
             }
@@ -295,7 +287,7 @@ public class NursingRecordService {
             recordRepo.save(replacement);
             if (StrUtils.isBlank(old.getContent())) recordRepo.delete(old);
 
-            snapshotService.markModified(SnapshotModule.Kind.NURSING_RECORD, snapshotPlan,
+            snapshotService.markModified(SnapshotModule.Kind.NURSING_RECORD,
                 List.of(new Change(old.getPatientId(), oldTime),
                     new Change(old.getPatientId(), newTime)), nowUtc);
             // 跨日修改按时间顺序更新护理单，避免反向移动记录时交叉等待日报行锁。
@@ -332,7 +324,7 @@ public class NursingRecordService {
         if (account == null) return nursingRecordResponse(StatusCode.ACCOUNT_NOT_FOUND);
 
         return withNursingRecordLocks(List.of(req.getId()), null, true,
-            (records, snapshotPlan) -> {
+            records -> {
                 if (records.isEmpty()) return nursingRecordResponse(StatusCode.OK);
                 NursingRecord record = records.get(0);
                 PatientRecord patient = patientReader.findById(record.getPatientId()).orElse(null);
@@ -346,9 +338,8 @@ public class NursingRecordService {
                 record.setModifiedByAccountName(account.acctName());
                 record.setModifiedAt(formatTime(nowUtc));
                 recordRepo.save(record);
-                snapshotService.markModified(SnapshotModule.Kind.NURSING_RECORD, snapshotPlan,
-                    List.of(new Change(
-                        record.getPatientId(), record.getEffectiveTime())), nowUtc);
+                snapshotService.markModified(SnapshotModule.Kind.NURSING_RECORD,
+                    List.of(new Change(record.getPatientId(), record.getEffectiveTime())), nowUtc);
                 pnrUtils.updateLatestDataTime(record.getPatientId(), patient.getDeptId(),
                     record.getEffectiveTime(), record.getEffectiveTime(), nowUtc);
                 return nursingRecordResponse(StatusCode.OK);
@@ -373,7 +364,7 @@ public class NursingRecordService {
         List<Long> recordIds = req.getIdList().stream().distinct().toList();
         if (recordIds.isEmpty()) return nursingRecordResponse(StatusCode.OK);
 
-        return withNursingRecordLocks(recordIds, null, false, (records, snapshotPlan) -> {
+        return withNursingRecordLocks(recordIds, null, false, records -> {
             if (records.size() != recordIds.size()) {
                 return nursingRecordResponse(StatusCode.NURSING_RECORD_NOT_EXISTS);
             }
@@ -394,8 +385,10 @@ public class NursingRecordService {
                 record.setReviewedAt(reviewTime);
             }
             recordRepo.saveAll(changed);
-            snapshotService.markModified(SnapshotModule.Kind.NURSING_RECORD, snapshotPlan,
-                NursingRecordLockPlan.recordChanges(changed).values(), nowUtc);
+            List<Change> changes = changed.stream()
+                .map(record -> new Change(record.getPatientId(), record.getEffectiveTime()))
+                .toList();
+            snapshotService.markModified(SnapshotModule.Kind.NURSING_RECORD, changes, nowUtc);
             return nursingRecordResponse(StatusCode.OK);
         });
     }
@@ -408,43 +401,26 @@ public class NursingRecordService {
         return GenericResp.newBuilder().setRt(protoService.getReturnCode(code)).build();
     }
 
-    private <T> T withNursingRecordLocks(
-        List<Long> ids, Function<NursingRecord, LocalDateTime> targetTimeResolver,
-        boolean invalidatesNursingReport,
-        BiFunction<List<NursingRecord>, SnapshotChangePlan, T> action
+    private GenericResp withNursingRecordLocks(
+        List<Long> ids, LocalDateTime targetTime, boolean invalidatesNursingReport,
+        Function<List<NursingRecord>, GenericResp> action
     ) {
         Supplier<List<NursingRecord>> loader =
             () -> NursingRecordJdbc.findActiveRecords(jdbcTemplate, ids);
         List<NursingRecord> initial = loader.get();
-        if (initial.isEmpty()) return action.apply(initial, null);
+        if (initial.isEmpty()) return action.apply(initial);
         List<String> fallbackKeys = NursingRecordLockPlan.recordKeys(initial);
         return lockExecutor.executePlanned(
-            () -> {
-                List<NursingRecord> plannedRecords = loader.get();
-                SnapshotChangePlan snapshotPlan = snapshotService.planChanges(
-                    NursingRecordLockPlan.affectedChanges(plannedRecords, targetTimeResolver));
-                return NursingRecordLockPlan.create(plannedRecords, snapshotPlan, fallbackKeys);
-            },
-            plan -> invalidatesNursingReport
-                ? withNursingReportKeys(plan.resourceKeys(), plan.recordChanges().values())
-                : plan.resourceKeys(),
+            () -> NursingRecordLockPlan.create(
+                loader.get(), targetTime, invalidatesNursingReport, fallbackKeys),
+            NursingRecordLockPlan::resourceKeys,
             plan -> {
                 List<NursingRecord> current = loader.get();
-                if (!plan.matchesRecords(current)
-                    || !snapshotService.isPlanCurrent(plan.snapshotPlan())) return false;
+                if (!plan.matchesRecords(current)) return false;
                 plan.records().addAll(current);
                 return true;
             },
-            plan -> action.apply(plan.records(), plan.snapshotPlan()));
-    }
-
-    private List<String> withNursingReportKeys(
-        List<String> resourceKeys, Collection<Change> changes
-    ) {
-        List<String> keys = new ArrayList<>(resourceKeys);
-        changes.stream().map(Change::pid).distinct()
-            .map(LockKeys::patientNursingReport).forEach(keys::add);
-        return keys;
+            plan -> action.apply(plan.records()));
     }
 
     public GetNursingRecordShortcutsResp getNursingRecordShortcuts(String getNursingRecordShortcutsReqJson) {

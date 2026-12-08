@@ -61,7 +61,8 @@ public class MedicationManualOrderCommand {
         PatientReader patientReader,
         SettingsStore settingsStore,
         MedicationOrderScheduler scheduler,
-        LockExecutor lockExecutor
+        LockExecutor lockExecutor,
+        MedicationSnapshotChanges snapshotChanges
     ) {
         this.protoService = protoService;
         this.userQuery = userQuery;
@@ -76,6 +77,7 @@ public class MedicationManualOrderCommand {
         this.settingsStore = settingsStore;
         this.scheduler = scheduler;
         this.lockExecutor = lockExecutor;
+        this.snapshotChanges = snapshotChanges;
         this.zoneId = protoService.getConfig().getZoneId();
     }
 
@@ -160,7 +162,8 @@ public class MedicationManualOrderCommand {
             new ArrayList<>(1);
         try {
             MedicationOrderGroupViewPB orderGroup = lockExecutor.execute(List.of(
-                LockKeys.medicationOrderGroup(req.getPatientId()), LockKeys.medications(),
+                LockKeys.medicationOrderGroup(req.getPatientId()),
+                LockKeys.patientSnapshot(req.getPatientId()), LockKeys.medications(),
                 LockKeys.administrationMetadata()), () -> {
                     Pair<StatusCode, MedicationDosageGroupPB> selection =
                         medicationSelection.prepare(req.getDosageGroup(), null);
@@ -302,6 +305,9 @@ public class MedicationManualOrderCommand {
         MedicationOrderGroupViewPB orderGroupPB =
             views.composeOrderGroupPB(orderGroup, records, actionMap);
         if (!newlyAddedActions.isEmpty()) {
+            snapshotChanges.markChanged(medExeRec.getPatientId(), nowUtc, List.of(),
+                MedicationSnapshotChanges.actualRanges(
+                    medExeRec, newlyAddedActions, nowUtc));
             executionChanges.add(new MedicationExecutionRefresh.ExecutionChange(
                 orderGroup, medExeRec, List.of(),
                 MedicationExecutionRefresh.snapshotActions(newlyAddedActions),
@@ -332,4 +338,5 @@ public class MedicationManualOrderCommand {
     private final SettingsStore settingsStore;
     private final MedicationOrderScheduler scheduler;
     private final LockExecutor lockExecutor;
+    private final MedicationSnapshotChanges snapshotChanges;
 }

@@ -125,6 +125,39 @@ class MedicationOrderLockTests extends TestsBase {
     }
 
     @Test
+    void actionSaveWaitsForPatientSnapshotLockBeforeWriting() throws Exception {
+        MedicationExecutionRecord record = createExecutionRecord();
+        long recordId = record.getId();
+        String lockKey = LockKeys.patientSnapshot(record.getPatientId());
+        String request = completionRequest(recordId);
+        CountDownLatch lockHeld = new CountDownLatch(1);
+        CountDownLatch releaseLock = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> holder = pool.submit(() -> lockExecutor.execute(List.of(lockKey), () -> {
+                lockHeld.countDown();
+                awaitRelease(releaseLock);
+                return null;
+            }));
+            assertThat(lockHeld.await(10, TimeUnit.SECONDS)).isTrue();
+
+            Future<Integer> save = pool.submit(() -> asAdmin(() ->
+                commands.saveOrderExeAction(request).getRt().getCode()));
+            awaitWaitingRequests(1);
+            assertThat(countActions(recordId)).isZero();
+
+            releaseLock.countDown();
+            holder.get(15, TimeUnit.SECONDS);
+            assertThat(save.get(15, TimeUnit.SECONDS)).isEqualTo(StatusCode.OK_VALUE);
+            assertThat(countActions(recordId)).isEqualTo(1);
+        } finally {
+            releaseLock.countDown();
+            pool.shutdownNow();
+            assertThat(pool.awaitTermination(15, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
     void monitoringQueryWaitsForThePatientMedicationLock() throws Exception {
         MedicationExecutionRecord record = createExecutionRecord();
         String lockKey = LockKeys.medicationOrderGroup(record.getPatientId());

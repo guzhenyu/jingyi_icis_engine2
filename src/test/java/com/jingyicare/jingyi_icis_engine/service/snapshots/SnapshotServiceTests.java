@@ -1,6 +1,8 @@
 package com.jingyicare.jingyi_icis_engine.service.snapshots;
 
+import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mockStatic;
@@ -12,7 +14,6 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -31,9 +32,16 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import com.jingyicare.jingyi_icis_engine.entity.nursingrecords.NursingRecord;
 import com.jingyicare.jingyi_icis_engine.entity.snapshots.PatientSnapshot;
+import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.AdministrationRoutePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosageGroupPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosagePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingRecord.NursingRecordPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingScore.ScoreGroupPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationExecutionDayActionPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationExecutionDayEntryPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationRunningSpanPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.repository.nursingrecords.NursingRecordRepository;
@@ -41,9 +49,11 @@ import com.jingyicare.jingyi_icis_engine.repository.snapshots.PatientSnapshotRep
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationCommand;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
-import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotChangePlan.Change;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver.BalanceRange;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService.Change;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
@@ -92,27 +102,22 @@ class SnapshotServiceTests extends TestsBase {
     @ParameterizedTest
     @NullSource
     @ValueSource(strings = {"", " ", "\u3000"})
-    void skipsStatisticsForBlankDepartmentAndRechecksTheChange(String deptId) {
+    void skipsStatisticsForBlankDepartment(String deptId) {
         jdbcTemplate.update("UPDATE patient_records SET dept_id = ? WHERE id = ?", deptId, PID);
         LocalDateTime utc = TimeUtils.getUtcFromLocalDateTime(
             DAY.atTime(12, 0), protoService.getZoneId());
         Change change = new Change(PID, utc);
 
-        SnapshotChangePlan plan = service.planChanges(List.of(change));
+        executor.execute(List.of(LockKeys.patientSnapshot(PID)), () -> {
+            service.markModified(SnapshotModule.Kind.NURSING_RECORD, List.of(change), NOW);
+            return null;
+        });
 
-        assertThat(plan.departments()).isEmpty();
-        assertThat(plan.changes()).containsExactly(change);
-        assertThat(plan.statisticsDates()).containsEntry(change, List.of());
-        assertThat(plan.resourceKeys()).isEmpty();
-        assertThat(service.isPlanCurrent(plan)).isTrue();
-
-        jdbcTemplate.update("UPDATE patient_records SET dept_id = ? WHERE id = ?", DEPT, PID);
-
-        assertThat(service.isPlanCurrent(plan)).isFalse();
+        assertThat(snapshotCount()).isZero();
     }
 
     @Test
-    void plansStatisticDatesIndependentlyForEachDepartmentAtTheSameTime() {
+    void invalidatesStatisticDatesIndependentlyForEachDepartmentAtTheSameTime() {
         long sameDeptPid = PID + 1;
         long otherDeptPid = PID + 2;
         String otherDept = DEPT + "-other";
@@ -131,20 +136,31 @@ class SnapshotServiceTests extends TestsBase {
             Change first = new Change(PID, utc);
             Change sameDepartment = new Change(sameDeptPid, utc);
             Change otherDepartment = new Change(otherDeptPid, utc);
-            Change missing = new Change(Long.MAX_VALUE, utc);
-            SnapshotChangePlan plan = service.planChanges(
-                List.of(otherDepartment, first, missing, sameDepartment, first));
+            long missingPid = PID + 3;
+            Change missing = new Change(missingPid, utc);
+            List<LocalDate> dates = List.of(DAY.minusDays(1), DAY);
+            List<String> keys = List.of(LockKeys.patientSnapshot(PID),
+                LockKeys.patientSnapshot(sameDeptPid), LockKeys.patientSnapshot(otherDeptPid),
+                LockKeys.patientSnapshot(missingPid));
+            executor.execute(keys, () -> {
+                service.markModified(SnapshotModule.Kind.NURSING_RECORD,
+                    List.of(otherDepartment, first, missing, sameDepartment, first), NOW);
+                return null;
+            });
 
-            assertThat(plan.departments())
-                .isEqualTo(Map.of(PID, DEPT, sameDeptPid, DEPT, otherDeptPid, otherDept));
-            assertThat(plan.statisticsDates()).isEqualTo(Map.of(
-                first, List.of(DAY), sameDepartment, List.of(DAY),
-                otherDepartment, List.of(DAY.minusDays(1)), missing, List.of()));
+            assertThat(snapshots.findByPidAndStatisticsDateIn(PID, dates))
+                .extracting(PatientSnapshot::getStatisticsDate).containsExactly(DAY);
+            assertThat(snapshots.findByPidAndStatisticsDateIn(sameDeptPid, dates))
+                .extracting(PatientSnapshot::getStatisticsDate).containsExactly(DAY);
+            assertThat(snapshots.findByPidAndStatisticsDateIn(otherDeptPid, dates))
+                .extracting(PatientSnapshot::getStatisticsDate).containsExactly(DAY.minusDays(1));
+            assertThat(snapshots.findByPidAndStatisticsDateIn(missingPid, dates)).isEmpty();
         } finally {
             jdbcTemplate.update("DELETE FROM balance_stats_shifts WHERE dept_id IN (?, ?)",
                 DEPT, otherDept);
-            jdbcTemplate.update("DELETE FROM patient_records WHERE id IN (?, ?)",
-                sameDeptPid, otherDeptPid);
+            cleanPatientSnapshots(sameDeptPid);
+            cleanPatientSnapshots(otherDeptPid);
+            cleanPatientSnapshots(PID + 3);
         }
     }
 
@@ -176,7 +192,175 @@ class SnapshotServiceTests extends TestsBase {
             assertThat(ProtoUtils.decodePatientSnapshot(stored.getPayload())).isEqualTo(snapshot);
         }
         assertThat(snapshotCount()).isEqualTo(2);
-        assertThat(lockCount()).isEqualTo(2);
+        assertThat(lockCount()).isEqualTo(1);
+    }
+
+    @Test
+    void storesActualMedicationExecutionsForEachBalanceDay() {
+        LocalDate nextDay = DAY.plusDays(1);
+        LocalDateTime configTime = window(DAY).dayMidnightUtc();
+        jdbcTemplate.update("""
+            INSERT INTO balance_stats_shifts
+                (dept_id, start_hour, mon_start_hour, effective_time, is_deleted, modified_at)
+            VALUES (?, 8, 6, ?, FALSE, ?)
+            """, DEPT, configTime, configTime);
+        try {
+            StatsDayWindow dayWindow = window(DAY);
+            LocalDateTime from = dayWindow.balanceStartUtc();
+            LocalDateTime until = dayWindow.balanceEndUtc();
+            LocalDateTime now = until.plusHours(8);
+            LocalDateTime futureCompletion = now.plusMinutes(3);
+            LocalDateTime start = from.minusHours(9);
+            LocalDateTime completedAt = from.plusHours(7);
+            MedicationDosageGroupPB groupDose = MedicationDosageGroupPB.newBuilder()
+                .addMd(MedicationDosagePB.newBuilder().setCode("group-dose").setDose(100)
+                    .setDoseUnit("mg").setIntakeVolMl(3000))
+                .build();
+            MedicationDosageGroupPB historicalDose = groupDose.toBuilder()
+                .setMd(0, groupDose.getMd(0).toBuilder().setCode("execution-dose").setDose(80))
+                .build();
+
+            long groupId = insertMedicationGroup(start, ProtoUtils.encodeDosageGroup(groupDose));
+            long active = insertExecution(groupId, start, start, futureCompletion, true, false,
+                ProtoUtils.encodeDosageGroup(historicalDose));
+            insertExecutionAction(active, start, ACTION_TYPE_START, 60.0, null, false);
+            insertExecutionAction(active, from.minusHours(1),
+                ACTION_TYPE_FAST_PUSH, null, 50.0, false);
+            insertExecutionAction(active, from, ACTION_TYPE_FAST_PUSH, null, 25.0, false);
+            insertExecutionAction(active, from.plusHours(2),
+                ACTION_TYPE_FAST_PUSH, null, 100.0, false);
+            insertExecutionAction(active, from.plusHours(3), ACTION_TYPE_PAUSE, null, null, true);
+            insertExecutionAction(active, until, ACTION_TYPE_FAST_PUSH, null, 20.0, false);
+            insertExecutionAction(active, now.plusMinutes(1),
+                ACTION_TYPE_FAST_PUSH, null, 15.0, false);
+            insertExecutionAction(active, futureCompletion, ACTION_TYPE_COMPLETE, null, null,
+                false);
+            LocalDateTime futureDoseTime = futureCompletion.plusHours(1);
+            long futureDose = insertExecution(groupId, futureDoseTime, futureDoseTime,
+                futureDoseTime, false, false, null);
+            insertExecutionAction(futureDose, futureDoseTime, ACTION_TYPE_COMPLETE, null, 25.0,
+                false);
+            long completed = insertExecution(groupId, completedAt, completedAt, completedAt,
+                false, false, null);
+            insertExecutionAction(completed, completedAt, ACTION_TYPE_COMPLETE, null, 80.0, false);
+            long deleted = insertExecution(groupId, completedAt, completedAt, completedAt,
+                false, true, null);
+            insertExecutionAction(deleted, completedAt, ACTION_TYPE_COMPLETE, null, 80.0, false);
+            insertExecution(groupId, completedAt, null, null, false, false, null);
+
+            List<PatientSnapshotPB> result = getAt(now, List.of(DAY, nextDay), true);
+
+            PatientSnapshotPB day = result.getFirst();
+            assertThat(day.getMonitoringStartIso8601()).isEqualTo(iso(from.minusHours(2)));
+            assertThat(day.getBalanceStartIso8601()).isEqualTo(iso(from));
+            assertThat(day.getMedicationExecutionsList())
+                .extracting(MedicationExecutionDayEntryPB::getExecutionId)
+                .containsExactlyInAnyOrder(active, completed);
+            MedicationExecutionDayEntryPB activeDay = medicationExecution(day, active);
+            assertThat(activeDay.getOrderGroupId()).isEqualTo(groupId);
+            assertThat(activeDay.getStartTimeIso8601()).isEqualTo(iso(start));
+            assertThat(activeDay.getEndTimeIso8601()).isEmpty();
+            assertThat(activeDay.getEffectiveDosageGroup()).isEqualTo(historicalDose);
+            assertThat(activeDay.getActionList())
+                .extracting(MedicationExecutionDayActionPB::getActionType,
+                    MedicationExecutionDayActionPB::getActionTimeIso8601,
+                    MedicationExecutionDayActionPB::getIntakeMl)
+                .containsExactly(tuple(ACTION_TYPE_FAST_PUSH, iso(from), 25.0),
+                    tuple(ACTION_TYPE_FAST_PUSH, iso(from.plusHours(2)), 100.0));
+            assertRunningSpan(activeDay, from, until);
+
+            MedicationExecutionDayEntryPB completedDay = medicationExecution(day, completed);
+            assertThat(completedDay.getStartTimeIso8601()).isEqualTo(iso(completedAt));
+            assertThat(completedDay.getEndTimeIso8601()).isEqualTo(iso(completedAt));
+            assertThat(completedDay.getEffectiveDosageGroup()).isEqualTo(groupDose);
+            assertThat(completedDay.getRunningSpanList()).isEmpty();
+
+            PatientSnapshotPB following = result.getLast();
+            assertThat(following.getMedicationExecutionsList())
+                .extracting(MedicationExecutionDayEntryPB::getExecutionId).containsExactly(active);
+            MedicationExecutionDayEntryPB activeFollowing = medicationExecution(following, active);
+            assertThat(activeFollowing.getActionList())
+                .extracting(MedicationExecutionDayActionPB::getActionTimeIso8601)
+                .containsExactly(iso(until));
+            assertRunningSpan(activeFollowing, until, now);
+            for (PatientSnapshotPB snapshot : result) {
+                assertThat(snapshot.getMedicationExecutionLmaIso8601()).isEmpty();
+                assertThat(snapshot.getMedicationExecutionSaIso8601()).isEqualTo(iso(now));
+                PatientSnapshot row = stored(LocalDate.parse(snapshot.getStatisticsDate()));
+                assertThat(ProtoUtils.decodePatientSnapshot(row.getPayload())).isEqualTo(snapshot);
+            }
+
+            LocalDateTime later = now.plusMinutes(2);
+            List<LocalDate> dates = List.of(DAY, nextDay);
+            List<PatientSnapshotPB> advanced = getAt(later, dates, false);
+            assertThat(advanced.getFirst()).isEqualTo(day);
+            MedicationExecutionDayEntryPB running = medicationExecution(advanced.getLast(), active);
+            assertRunningSpan(running, until, later);
+            assertThat(running.getActionList())
+                .extracting(MedicationExecutionDayActionPB::getActionTimeIso8601)
+                .containsExactly(iso(until), iso(now.plusMinutes(1)));
+
+            List<PatientSnapshotPB> completedDays = getAt(futureCompletion, dates, false);
+            MedicationExecutionDayEntryPB former = medicationExecution(completedDays.getFirst(),
+                active);
+            assertThat(former.getEndTimeIso8601()).isEqualTo(iso(futureCompletion));
+            assertThat(former.getActionList()).isEqualTo(activeDay.getActionList());
+            assertRunningSpan(former, from, until);
+            MedicationExecutionDayEntryPB current = medicationExecution(completedDays.getLast(),
+                active);
+            assertThat(current.getEndTimeIso8601()).isEqualTo(iso(futureCompletion));
+            assertRunningSpan(current, until, futureCompletion);
+
+            String version = rowVersion(nextDay);
+            assertThat(getAt(futureCompletion.plusMinutes(1), dates, false).getLast())
+                .isEqualTo(completedDays.getLast());
+            assertThat(rowVersion(nextDay)).isEqualTo(version);
+            PatientSnapshotPB doseReached = getAt(futureDoseTime, dates, false).getLast();
+            assertThat(medicationExecution(doseReached, futureDose).getActionList())
+                .extracting(MedicationExecutionDayActionPB::getIntakeMl).containsExactly(25.0);
+        } finally {
+            cleanMedicationExecutions();
+            jdbcTemplate.update("DELETE FROM balance_stats_shifts WHERE dept_id = ?", DEPT);
+        }
+    }
+
+    @Test
+    void routeDictionaryChangePreservesHistoricalInfusionOnCacheHitAndForceRefresh() {
+        LocalDate date = LocalDate.of(2025, 9, 17);
+        LocalDateTime from = window(date).balanceStartUtc();
+        LocalDateTime start = from.minusHours(14);
+        LocalDateTime complete = from.plusHours(2);
+        LocalDateTime cachedAt = window(date).balanceEndUtc().plusHours(1);
+        LocalDateTime refreshedAt = cachedAt.plusHours(2);
+        List<LocalDate> dates = List.of(date);
+        int routeId = jdbcTemplate.queryForObject("""
+            INSERT INTO administration_routes
+                (dept_id, code, name, is_continuous, group_id, intake_type_id, is_valid)
+            VALUES (?, 'infusion', '静脉输注', TRUE, ?, 0, TRUE) RETURNING id
+            """, Integer.class, DEPT, ADMINISTRATION_ROUTE_GROUP_INTRAVENOUS_DRIP);
+        try {
+            long groupId = insertMedicationGroup(start, null);
+            long executionId = insertExecution(groupId, start, start, complete, null, false, null);
+            insertExecutionAction(executionId, start, ACTION_TYPE_START, 60.0, null, false);
+            insertExecutionAction(executionId, complete, ACTION_TYPE_COMPLETE, null, null, false);
+            PatientSnapshotPB cached = getAt(cachedAt, dates, false).getFirst();
+            assertRunningSpan(medicationExecution(cached, executionId), from, complete);
+
+            AdministrationRoutePB once = AdministrationRoutePB.newBuilder()
+                .setCode("infusion").setName("静脉输注").setIsContinuous(0)
+                .setGroupId(ADMINISTRATION_ROUTE_GROUP_INTRAVENOUS_DRIP).build();
+            CurrentAccount admin = new CurrentAccount("admin", "admin", "管理员");
+            assertThat(administrationCommand.updateRoute(routeId, once, admin))
+                .isEqualTo(StatusCode.OK);
+            assertThat(getAt(refreshedAt, dates, false).getFirst()).isEqualTo(cached);
+
+            PatientSnapshotPB refreshed = getAt(refreshedAt, dates, true).getFirst();
+            assertThat(refreshed.getMedicationExecutionSaIso8601()).isEqualTo(iso(refreshedAt));
+            assertRunningSpan(medicationExecution(refreshed, executionId), from, complete);
+        } finally {
+            cleanMedicationExecutions();
+            jdbcTemplate.update("DELETE FROM administration_routes WHERE id = ?", routeId);
+        }
     }
 
     @Test
@@ -352,6 +536,29 @@ class SnapshotServiceTests extends TestsBase {
     }
 
     @Test
+    void medicationModificationAfterSnapshotInSameSecondRefreshesClosedDay() {
+        LocalDateTime readAt = NOW.plusDays(2);
+        LocalDateTime modifiedAt = readAt.plusNanos(200);
+        getAt(readAt, List.of(DAY), false);
+        LocalDateTime time = window(DAY).balanceStartUtc().plusHours(1);
+        executor.execute(List.of(LockKeys.medicationOrderGroup(PID),
+            LockKeys.patientSnapshot(PID)), () -> {
+            service.markMedicationModified(PID, List.of(new BalanceRange(time, time)), modifiedAt);
+            return null;
+        });
+
+        PatientSnapshotPB stale = ProtoUtils.decodePatientSnapshot(stored(DAY).getPayload());
+        assertThat(TimeUtils.fromIso8601String(stale.getMedicationExecutionLmaIso8601(), "UTC"))
+            .isEqualTo(modifiedAt);
+        assertThat(TimeUtils.fromIso8601String(stale.getMedicationExecutionSaIso8601(), "UTC"))
+            .isEqualTo(readAt);
+        LocalDateTime nextRead = modifiedAt.plusNanos(200);
+        PatientSnapshotPB refreshed = getAt(nextRead, List.of(DAY), false).getFirst();
+        assertThat(TimeUtils.fromIso8601String(refreshed.getMedicationExecutionSaIso8601(), "UTC"))
+            .isEqualTo(nextRead);
+    }
+
+    @Test
     void equivalentWindowOffsetsAllowCacheHit() {
         PatientSnapshotPB.Builder payload = getAt(NOW, List.of(DAY), false).get(0).toBuilder();
         StatsDayWindow current = window(DAY);
@@ -395,23 +602,13 @@ class SnapshotServiceTests extends TestsBase {
         CountDownLatch release = new CountDownLatch(1);
         ExecutorService pool = Executors.newFixedThreadPool(3);
         try {
-            Future<?> holder = pool.submit(() -> executor.execute(
-                List.of(LockKeys.patientSnapshot(PID, DAY)), () -> {
-                    locked.countDown();
-                    try {
-                        assertTrue(release.await(20, TimeUnit.SECONDS), "释放快照锁超时");
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        throw new IllegalStateException(e);
-                    }
-                    return null;
-                }));
+            Future<?> holder = pool.submit(() -> holdSnapshotLock(PID, locked, release));
             assertTrue(locked.await(10, TimeUnit.SECONDS), "未取得快照锁");
             Future<Pair<ReturnCode, List<PatientSnapshotPB>>> first = pool.submit(
                 () -> service.get(PID, List.of(DAY), false));
             Future<Pair<ReturnCode, List<PatientSnapshotPB>>> second = pool.submit(
                 () -> service.get(PID, List.of(DAY), false));
-            assertTrue(waitForBlockedGets(), "两个读取请求应等待同一个快照锁");
+            assertTrue(waitForBlockedGets(2), "两个读取请求应等待同一个快照锁");
             release.countDown();
             holder.get(15, TimeUnit.SECONDS);
             var firstResult = first.get(15, TimeUnit.SECONDS);
@@ -429,6 +626,61 @@ class SnapshotServiceTests extends TestsBase {
             pool.shutdownNow();
             assertTrue(pool.awaitTermination(15, TimeUnit.SECONDS));
         }
+    }
+
+    @Test
+    void serializesDifferentDatesOfOnePatientWhileAnotherPatientCanRefresh() throws Exception {
+        long otherPid = PID + 4;
+        LocalDate nextDay = DAY.plusDays(1);
+        getAt(NOW, List.of(DAY), false);
+        jdbcTemplate.update("INSERT INTO patient_records (id, dept_id) VALUES (?, ?)",
+            otherPid, DEPT);
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(3);
+        try {
+            Future<?> holder = pool.submit(() -> holdSnapshotLock(PID, locked, release));
+            assertTrue(locked.await(10, TimeUnit.SECONDS), "未取得患者快照锁");
+            Future<Pair<ReturnCode, List<PatientSnapshotPB>>> same = pool.submit(
+                () -> service.get(PID, List.of(nextDay), false));
+            assertTrue(waitForBlockedGets(1), "同一患者的次日快照应等待患者锁");
+
+            Future<Pair<ReturnCode, List<PatientSnapshotPB>>> other = pool.submit(
+                () -> service.get(otherPid, List.of(nextDay), false));
+            Pair<ReturnCode, List<PatientSnapshotPB>> otherResult =
+                other.get(5, TimeUnit.SECONDS);
+            assertCode(otherResult, StatusCode.OK);
+            assertThat(otherResult.getSecond().getFirst().getPid()).isEqualTo(otherPid);
+            assertThat(same.isDone()).isFalse();
+
+            release.countDown();
+            holder.get(15, TimeUnit.SECONDS);
+            Pair<ReturnCode, List<PatientSnapshotPB>> sameResult =
+                same.get(15, TimeUnit.SECONDS);
+            assertCode(sameResult, StatusCode.OK);
+            assertThat(sameResult.getSecond().getFirst().getStatisticsDate())
+                .isEqualTo(nextDay.toString());
+            assertThat(snapshotCount()).isEqualTo(2);
+            assertThat(lockCount()).isEqualTo(1);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(15, TimeUnit.SECONDS));
+            cleanPatientSnapshots(otherPid);
+        }
+    }
+
+    private void holdSnapshotLock(long pid, CountDownLatch locked, CountDownLatch release) {
+        executor.execute(List.of(LockKeys.patientSnapshot(pid)), () -> {
+            locked.countDown();
+            try {
+                assertTrue(release.await(20, TimeUnit.SECONDS), "释放快照锁超时");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+            return null;
+        });
     }
 
     private List<PatientSnapshotPB> getAt(
@@ -455,6 +707,58 @@ class SnapshotServiceTests extends TestsBase {
     private NursingRecord saveRecord(LocalDateTime effectiveTime, String content, boolean deleted) {
         return records.save(NursingRecord.builder().patientId(PID).effectiveTime(effectiveTime)
             .content(content).isDeleted(deleted).build());
+    }
+
+    private long insertMedicationGroup(LocalDateTime start, String dosage) {
+        return jdbcTemplate.queryForObject("""
+            INSERT INTO medication_order_groups
+                (patient_id, dept_id, his_patient_id, group_id, order_type, status, order_time,
+                 order_validity, is_superseded, from_manual, medication_dosage_group,
+                 order_duration_type, plan_time, freq_code, administration_route_code,
+                 administration_route_name, created_at)
+            VALUES (?, ?, 'his', 'snapshot-group', '', '', ?, 0, FALSE, FALSE, ?, 0, ?,
+                    'once', 'infusion', '静脉输注', ?) RETURNING id
+            """, Long.class, PID, DEPT, start, dosage, start, start);
+    }
+
+    private long insertExecution(
+        long groupId, LocalDateTime plannedAt, LocalDateTime start, LocalDateTime end,
+        Boolean continuous, boolean deleted, String dosage
+    ) {
+        return jdbcTemplate.queryForObject("""
+            INSERT INTO medication_execution_records
+                (medication_order_group_id, his_order_group_id, patient_id, plan_time,
+                 start_time, end_time, is_continuous, is_deleted, user_touched,
+                 medication_dosage_group, create_account_id, created_at)
+            VALUES (?, 'snapshot-group', ?, ?, ?, ?, ?, ?, FALSE, ?, 'nurse', ?) RETURNING id
+            """, Long.class, groupId, PID, plannedAt, start, end, continuous, deleted,
+            dosage, plannedAt);
+    }
+
+    private void insertExecutionAction(
+        long executionId, LocalDateTime time, int type, Double rate, Double intake, boolean deleted
+    ) {
+        jdbcTemplate.update("""
+            INSERT INTO medication_execution_actions
+                (medication_execution_record_id, create_account_id, created_at, action_type,
+                 administration_rate, intake_vol_ml, is_deleted)
+            VALUES (?, 'nurse', ?, ?, ?, ?, ?)
+            """, executionId, time, type, rate, intake, deleted);
+    }
+
+    private MedicationExecutionDayEntryPB medicationExecution(PatientSnapshotPB day, long id) {
+        return day.getMedicationExecutionsList().stream()
+            .filter(execution -> execution.getExecutionId() == id).findFirst().orElseThrow();
+    }
+
+    private void assertRunningSpan(
+        MedicationExecutionDayEntryPB execution, LocalDateTime start, LocalDateTime end
+    ) {
+        assertThat(execution.getRunningSpanList())
+            .extracting(MedicationRunningSpanPB::getStartTimeIso8601,
+                MedicationRunningSpanPB::getEndTimeIso8601,
+                MedicationRunningSpanPB::getAdministrationRateMlH)
+            .containsExactly(tuple(iso(start), iso(end), 60.0));
     }
 
     private void savePayload(LocalDate day, PatientSnapshotPB payload, LocalDateTime modifiedAt) {
@@ -491,11 +795,11 @@ class SnapshotServiceTests extends TestsBase {
 
     private int lockCount() {
         return jdbcTemplate.queryForObject(
-            "SELECT COUNT(*) FROM app_transaction_locks WHERE resource_key LIKE ?",
-            Integer.class, "patient_snapshot:" + PID + ":%");
+            "SELECT COUNT(*) FROM app_transaction_locks WHERE resource_key = ?",
+            Integer.class, LockKeys.patientSnapshot(PID));
     }
 
-    private boolean waitForBlockedGets() throws InterruptedException {
+    private boolean waitForBlockedGets(int expected) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (System.nanoTime() < deadline) {
             Integer waiting = jdbcTemplate.queryForObject("""
@@ -503,20 +807,34 @@ class SnapshotServiceTests extends TestsBase {
                 WHERE datname = current_database() AND wait_event_type = 'Lock'
                   AND query LIKE '%app_transaction_locks%'
                 """, Integer.class);
-            if (waiting != null && waiting == 2) return true;
+            if (waiting != null && waiting == expected) return true;
             Thread.sleep(50);
         }
         return false;
+    }
+
+    private void cleanMedicationExecutions() {
+        jdbcTemplate.update("""
+            DELETE FROM medication_execution_actions WHERE medication_execution_record_id IN (
+                SELECT id FROM medication_execution_records WHERE patient_id = ?
+            )
+            """, PID);
+        jdbcTemplate.update("DELETE FROM medication_execution_records WHERE patient_id = ?", PID);
+        jdbcTemplate.update("DELETE FROM medication_order_groups WHERE patient_id = ?", PID);
     }
 
     private void cleanRecords() {
         jdbcTemplate.execute("ALTER TABLE patient_snapshots DROP CONSTRAINT IF EXISTS "
             + FAIL_CONSTRAINT);
         jdbcTemplate.update("DELETE FROM nursing_records WHERE patient_id = ?", PID);
-        jdbcTemplate.update("DELETE FROM patient_snapshots WHERE pid = ?", PID);
-        jdbcTemplate.update("DELETE FROM patient_records WHERE id = ?", PID);
-        jdbcTemplate.update("DELETE FROM app_transaction_locks WHERE resource_key LIKE ?",
-            "patient_snapshot:" + PID + ":%");
+        cleanPatientSnapshots(PID);
+    }
+
+    private void cleanPatientSnapshots(long pid) {
+        jdbcTemplate.update("DELETE FROM patient_snapshots WHERE pid = ?", pid);
+        jdbcTemplate.update("DELETE FROM patient_records WHERE id = ?", pid);
+        jdbcTemplate.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?)",
+            LockKeys.patientSnapshot(pid), LockKeys.medicationOrderGroup(pid));
     }
 
     private static final long PID = 9_310_041L;
@@ -532,4 +850,5 @@ class SnapshotServiceTests extends TestsBase {
     @Autowired private StatsDayWindowResolver resolver;
     @Autowired private LockExecutor executor;
     @Autowired private JdbcTemplate jdbcTemplate;
+    @Autowired private AdministrationCommand administrationCommand;
 }

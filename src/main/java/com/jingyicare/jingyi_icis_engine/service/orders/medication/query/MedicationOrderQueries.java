@@ -103,7 +103,8 @@ public class MedicationOrderQueries {
                 .setRt(returnCode(StatusCode.PATIENT_NOT_FOUND)).build();
         }
         return lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(req.getPatientId()),
-            LockKeys.medications(), LockKeys.administrationMetadata(),
+            LockKeys.patientSnapshot(req.getPatientId()), LockKeys.medications(),
+            LockKeys.administrationMetadata(),
             LockKeys.medicationFrequencies()), () -> getOrderGroups(req, account));
     }
 

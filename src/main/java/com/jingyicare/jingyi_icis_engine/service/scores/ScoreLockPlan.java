@@ -8,24 +8,26 @@ import java.util.Objects;
 
 import com.jingyicare.jingyi_icis_engine.entity.scores.PatientScore;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
-import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotChangePlan;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService.Change;
 
 /** 只组装旧、新业务锁和快照锁，比较决定锁范围的字段；不访问数据库。 */
 record ScoreLockPlan(
-    PatientScore plannedRecord, Long pid, String deptId,
+    PatientScore plannedRecord, Long pid, String fallbackDeptId,
     String code, LocalDateTime targetTime, String patientScoreStr,
-    String paramCode, SnapshotChangePlan snapshotPlan, List<String> resourceKeys,
+    String paramCode, List<String> resourceKeys,
     String accountId, String accountName
 ) {
     static ScoreLockPlan create(
-        PatientScore record, Long pid, String deptId,
+        PatientScore record, Long pid, String fallbackDeptId,
         String code, LocalDateTime targetTime, String patientScoreStr,
-        String paramCode, SnapshotChangePlan snapshotPlan,
+        String paramCode,
         String accountId, String accountName
     ) {
-        List<String> keys = new ArrayList<>(snapshotPlan.resourceKeys());
+        List<String> keys = new ArrayList<>();
         keys.add(LockKeys.patientNursingReport(pid));
+        keys.add(LockKeys.patientSnapshot(pid));
         if (record != null) {
+            keys.add(LockKeys.patientSnapshot(record.getPid()));
             addKeys(record.getPid(), record.getScoreGroupCode(),
                 record.getEffectiveTime(), paramCode, keys /* OUT */);
         }
@@ -33,9 +35,9 @@ record ScoreLockPlan(
             addKeys(pid, code, targetTime, paramCode, keys /* OUT */);
         }
 
-        return new ScoreLockPlan(record, pid, deptId,
+        return new ScoreLockPlan(record, pid, fallbackDeptId,
             code, targetTime, patientScoreStr,
-            paramCode, snapshotPlan, keys.stream().distinct().sorted().toList(),
+            paramCode, keys.stream().distinct().sorted().toList(),
             accountId, accountName);
     }
 
@@ -44,6 +46,15 @@ record ScoreLockPlan(
     ) {
         keys.add(LockKeys.patientScore(pid, code, time.truncatedTo(ChronoUnit.MINUTES)));
         if (paramCode != null) keys.add(LockKeys.patientMonitoringRecord(pid));
+    }
+
+    List<Change> snapshotChanges() {
+        List<Change> changes = new ArrayList<>(2);
+        if (plannedRecord != null) {
+            changes.add(new Change(plannedRecord.getPid(), plannedRecord.getEffectiveTime()));
+        }
+        if (targetTime != null) changes.add(new Change(pid, targetTime));
+        return changes;
     }
 
     boolean matches(PatientScore current) {

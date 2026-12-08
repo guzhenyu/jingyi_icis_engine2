@@ -32,6 +32,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationD
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicalOrderRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationOrderGroupRepository;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderRules;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.execution.*;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationCommand;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.*;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.medications.MedicationCommand;
@@ -49,7 +50,8 @@ public class MedicationOrderGroupService {
         MedicationFrequencyCommand frequencies,
         AdministrationCommand administration,
         MedicalOrderRepository medOrdRepo,
-        MedicationOrderGroupRepository medOrdGroupRepo
+        MedicationOrderGroupRepository medOrdGroupRepo,
+        MedicationSnapshotChanges snapshotChanges
     ) {
         this.rules = rules;
         this.medications = medications;
@@ -57,6 +59,7 @@ public class MedicationOrderGroupService {
         this.administration = administration;
         this.medOrdRepo = medOrdRepo;
         this.medOrdGroupRepo = medOrdGroupRepo;
+        this.snapshotChanges = snapshotChanges;
     }
 
     // 由调用方持患者用药锁，创建时加入调用方事务。
@@ -118,6 +121,7 @@ public class MedicationOrderGroupService {
         PatientRecord patient, MedOrderGroupSettingsPB medOgSettings
     ) {
         List<MedicationOrderGroup> resultGroups = new ArrayList<>();
+        List<Long> changedDosageGroupIds = new ArrayList<>();
         Map<String, List<MedicalOrder>> groupsById =
             getMedicalOrdersByGroupId(patient.getHisPatientId(), patient.getAdmissionTime());
         for (Map.Entry<String, List<MedicalOrder>> entry : groupsById.entrySet()) {
@@ -128,9 +132,11 @@ public class MedicationOrderGroupService {
                 patient, medOgSettings, groupId, entry.getValue(), current);
             if (group == null) continue;
 
-            resultGroups.add(updateOrderGroups(group, current));
+            resultGroups.add(updateOrderGroups(group, current, changedDosageGroupIds));
         }
 
+        snapshotChanges.markGroupDosageChanged(
+            patient.getId(), changedDosageGroupIds, TimeUtils.getNowUtc());
         resultGroups.sort(Comparator.comparing(MedicationOrderGroup::getGroupId));
         return resultGroups;
     }
@@ -407,7 +413,8 @@ public class MedicationOrderGroupService {
     }
 
     private MedicationOrderGroup updateOrderGroups(
-        MedicationOrderGroup orderGroup, MedicationOrderGroup curMog
+        MedicationOrderGroup orderGroup, MedicationOrderGroup curMog,
+        /* OUT */ List<Long> changedDosageGroupIds
     ) {
         if (curMog == null) {
             medOrdGroupRepo.save(orderGroup);
@@ -448,6 +455,7 @@ public class MedicationOrderGroupService {
         boolean update = false;
         if (dosageGroupChanged) {
             curMog.setMedicationDosageGroup(nextDosageGroup);
+            changedDosageGroupIds.add(curMog.getId());
             update = true;
         }
         if (!Objects.equals(curMog.getStopTime(), orderGroup.getStopTime())) {
@@ -481,4 +489,5 @@ public class MedicationOrderGroupService {
     private final AdministrationCommand administration;
     private final MedicalOrderRepository medOrdRepo;
     private final MedicationOrderGroupRepository medOrdGroupRepo;
+    private final MedicationSnapshotChanges snapshotChanges;
 }

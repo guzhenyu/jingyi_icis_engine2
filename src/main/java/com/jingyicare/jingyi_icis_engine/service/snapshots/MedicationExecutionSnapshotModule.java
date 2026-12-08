@@ -1,0 +1,95 @@
+package com.jingyicare.jingyi_icis_engine.service.snapshots;
+
+import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+import org.springframework.stereotype.Component;
+
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationExecutionDayEntryPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.query.MedicationExecutionReader;
+import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
+import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
+
+@Component
+public class MedicationExecutionSnapshotModule implements SnapshotModule {
+    public MedicationExecutionSnapshotModule(MedicationExecutionReader reader) {
+        this.reader = reader;
+    }
+
+    @Override
+    public Kind kind() {
+        return Kind.MEDICATION_EXECUTION;
+    }
+
+    @Override
+    public String lastModifiedAt(PatientSnapshotPB snapshot) {
+        return snapshot.getMedicationExecutionLmaIso8601();
+    }
+
+    @Override
+    public String snapshotAt(PatientSnapshotPB snapshot) {
+        return snapshot.getMedicationExecutionSaIso8601();
+    }
+
+    @Override
+    public void markModified(PatientSnapshotPB.Builder snapshot, String modifiedAt) {
+        snapshot.setMedicationExecutionLmaIso8601(modifiedAt);
+    }
+
+    @Override
+    public boolean needsRefresh(Context context, PatientSnapshotPB snapshot) {
+        LocalDateTime savedAt = TimeUtils.fromIso8601String(snapshotAt(snapshot), "UTC");
+        if (savedAt == null) return true;
+        String modifiedIso = lastModifiedAt(snapshot);
+        if (!StrUtils.isBlank(modifiedIso)) {
+            LocalDateTime modifiedAt = TimeUtils.fromIso8601String(modifiedIso, "UTC");
+            if (modifiedAt == null || !modifiedAt.isBefore(savedAt)) return true;
+        }
+        LocalDateTime now = context.snapshotAt();
+        if (!now.isAfter(savedAt) || now.isBefore(context.window().balanceStartUtc())) return false;
+        LocalDateTime dayEnd = context.window().balanceEndUtc();
+        if (savedAt.isBefore(dayEnd)) {
+            if (!now.isBefore(dayEnd) || !savedAt.isAfter(context.window().balanceStartUtc())
+                || snapshot.getMedicationExecutionsList().stream()
+                    .anyMatch(entry -> isRunning(entry, savedAt))) return true;
+            return reader.hasActualEventSince(context.pid(), savedAt, now);
+        }
+        List<Long> unfinished = snapshot.getMedicationExecutionsList().stream()
+            .filter(entry -> entry.getEndTimeIso8601().isEmpty())
+            .map(MedicationExecutionDayEntryPB::getExecutionId).toList();
+        return reader.hasCompletedSince(unfinished, savedAt, now);
+    }
+
+    private boolean isRunning(MedicationExecutionDayEntryPB entry, LocalDateTime savedAt) {
+        if ((entry.hasIsContinuous() && !entry.getIsContinuous())
+            || !entry.getEndTimeIso8601().isEmpty()) return false;
+        for (int i = entry.getActionCount() - 1; i >= 0; i--) {
+            if (!entry.getAction(i).hasActionType()) continue;
+            switch (entry.getAction(i).getActionType()) {
+                case ACTION_TYPE_START, ACTION_TYPE_RESUME, ACTION_TYPE_ADJUST_SPEED:
+                    return true;
+                case ACTION_TYPE_PAUSE, ACTION_TYPE_COMPLETE:
+                    return false;
+                default:
+                    break;
+            }
+        }
+        // 窗口内只有快推或无动作时，延至上次快照时点的区间来自此前的运行状态。
+        return entry.getRunningSpanCount() > 0 && savedAt.equals(TimeUtils.fromIso8601String(
+            entry.getRunningSpan(entry.getRunningSpanCount() - 1).getEndTimeIso8601(), "UTC"));
+    }
+
+    @Override
+    public void refresh(Context context, /* OUT */ PatientSnapshotPB.Builder snapshot) {
+        snapshot.clearMedicationExecutions().addAllMedicationExecutions(reader.getDayRecords(
+            context.pid(), context.window().balanceStartUtc(), context.window().balanceEndUtc(),
+            context.snapshotAt()));
+        snapshot.setMedicationExecutionSaIso8601(
+            TimeUtils.toIso8601StringWithNanos(context.snapshotAt(), "UTC"));
+    }
+
+    private final MedicationExecutionReader reader;
+}

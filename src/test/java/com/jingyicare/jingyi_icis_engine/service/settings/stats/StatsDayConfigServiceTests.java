@@ -106,6 +106,31 @@ class StatsDayConfigServiceTests extends TestsBase {
         assertThat(testLocks()).containsExactly(LockKeys.statsDayConfig(DEPT_ID));
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 24})
+    void rejectsInvalidStartHourOnAdd(int startHour) {
+        BalanceStatsShiftPB shift = BalanceStatsShiftPB.newBuilder().setDeptId(DEPT_ID)
+            .setEffectiveTimeIso8601(TimeUtils.toIso8601String(ANCHOR, "UTC"))
+            .setStartHour(startHour).build();
+
+        assertThat(webApi.addDeptBalanceStatsShift(writeRequest(shift)).getRt().getCode())
+            .isEqualTo(StatusCode.INVALID_PARAM_VALUE_VALUE);
+        assertThat(listActive(DEPT_ID)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 24})
+    void rejectsInvalidStartHourOnUpdate(int startHour) {
+        long id = seedShift(DEPT_ID, ANCHOR);
+        BalanceStatsShift original = repository.findById(id).orElseThrow();
+        BalanceStatsShiftPB update = updateRequest(id, DEPT_ID, ANCHOR.plusDays(1)).toBuilder()
+            .setStartHour(startHour).build();
+
+        assertThat(webApi.updateDeptBalanceStatsShift(writeRequest(update)).getRt().getCode())
+            .isEqualTo(StatusCode.INVALID_PARAM_VALUE_VALUE);
+        assertThat(repository.findById(id).orElseThrow()).isEqualTo(original);
+    }
+
     @Test
     void changedTimeChecksForDuplicatesInMatchingDepartment() {
         long id = seedShift(DEPT_ID, ANCHOR);

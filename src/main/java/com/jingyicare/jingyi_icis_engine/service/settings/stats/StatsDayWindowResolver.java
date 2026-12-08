@@ -4,7 +4,9 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -165,6 +167,44 @@ public class StatsDayWindowResolver {
         return firstDay.datesUntil(lastDay.plusDays(1))
             .map(day -> resolveDay(day, shifts))
             .toList();
+    }
+
+    /** 返回出入量区间最早和最晚命中的统计日及中间日期。 */
+    public List<LocalDate> resolveAffectedBalanceDates(
+        String deptId, Collection<BalanceRange> ranges
+    ) {
+        if (deptId == null || deptId.isBlank()) {
+            throw new IllegalArgumentException("Department is required");
+        }
+        if (ranges.isEmpty()) return List.of();
+
+        List<BalanceStatsShift> shifts = statsDayConfigReader.listActiveByDept(deptId);
+        Map<LocalDate, StatsDayWindow> windows = new HashMap<>();
+        List<LocalDate> boundaryDates = new ArrayList<>();
+        for (BalanceRange range : ranges) {
+            // 每个统计日窗口跨相邻当地日期，首尾命中日期在区间两端附近。
+            List<LocalDate> candidates = new ArrayList<>(candidateDays(range.startUtc()));
+            candidates.addAll(candidateDays(range.endUtc()));
+            for (LocalDate day : candidates) {
+                StatsDayWindow window =
+                    windows.computeIfAbsent(day, key -> resolveDay(key, shifts));
+                if (!range.endUtc().isBefore(window.balanceStartUtc())
+                    && range.startUtc().isBefore(window.balanceEndUtc())) {
+                    boundaryDates.add(day);
+                }
+            }
+        }
+        List<LocalDate> sortedDates = boundaryDates.stream().distinct().sorted().toList();
+        return sortedDates.isEmpty() ? List.of()
+            : sortedDates.getFirst().datesUntil(sortedDates.getLast().plusDays(1)).toList();
+    }
+
+    public record BalanceRange(LocalDateTime startUtc, LocalDateTime endUtc) {
+        public BalanceRange {
+            if (startUtc == null || endUtc == null || startUtc.isAfter(endUtc)) {
+                throw new IllegalArgumentException("Invalid balance time range");
+            }
+        }
     }
 
     private List<LocalDate> resolveStatisticDatesFromShifts(

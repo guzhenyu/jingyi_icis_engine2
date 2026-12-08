@@ -129,6 +129,56 @@ public interface MedicationExecutionRecordRepository extends JpaRepository<Medic
         Long patientId, LocalDateTime startTime, LocalDateTime endTime
     );
 
+    // 包含窗口内动作，以及可能跨日的已执行记录。历史行可能只有动作或存量起止时间。
+    @Query("""
+        SELECT r FROM MedicationExecutionRecord r
+        WHERE r.patientId = :patientId AND r.isDeleted = false
+          AND (
+            (r.startTime < :endUtc AND r.startTime <= :snapshotAt
+              AND (r.endTime IS NULL OR r.endTime >= :startUtc))
+            OR (r.endTime >= :startUtc AND r.endTime < :endUtc AND r.endTime <= :snapshotAt)
+            OR EXISTS (
+                SELECT 1 FROM MedicationExecutionAction a
+                WHERE a.medicationExecutionRecordId = r.id AND a.isDeleted = false
+                  AND a.createdAt < :endUtc AND a.createdAt <= :snapshotAt
+                  AND (a.createdAt >= :startUtc
+                    OR (r.startTime IS NULL AND (r.endTime IS NULL OR r.endTime >= :startUtc)))
+            )
+          )
+        ORDER BY r.id
+        """)
+    List<MedicationExecutionRecord> findActualDayCandidates(
+        @Param("patientId") long patientId, @Param("startUtc") LocalDateTime startUtc,
+        @Param("endUtc") LocalDateTime endUtc, @Param("snapshotAt") LocalDateTime snapshotAt);
+
+    @Query(value = """
+        SELECT EXISTS (
+            SELECT 1 FROM medication_execution_records r
+            WHERE r.patient_id = :pid AND r.is_deleted = false
+              AND (
+                  (r.start_time > :after AND r.start_time <= :through)
+                  OR (r.end_time > :after AND r.end_time <= :through)
+                  OR EXISTS (
+                      SELECT 1 FROM medication_execution_actions a
+                      WHERE a.medication_execution_record_id = r.id AND a.is_deleted = false
+                        AND a.created_at > :after AND a.created_at <= :through)
+              )
+        )
+        """, nativeQuery = true)
+    boolean hasActualEventSince(
+        @Param("pid") long pid, @Param("after") LocalDateTime after,
+        @Param("through") LocalDateTime through);
+
+    @Query("""
+        SELECT r FROM MedicationExecutionRecord r
+        WHERE r.medicationOrderGroupId IN :groupIds AND r.isDeleted = false
+          AND (r.startTime IS NOT NULL OR r.endTime IS NOT NULL OR EXISTS (
+              SELECT 1 FROM MedicationExecutionAction a
+              WHERE a.medicationExecutionRecordId = r.id AND a.isDeleted = false))
+        """)
+    List<MedicationExecutionRecord> findActualCandidatesByGroupIds(
+        @Param("groupIds") List<Long> groupIds);
+
     // For test
     @Query("SELECT r FROM MedicationExecutionRecord r WHERE r.hisOrderGroupId = :hisOrdGroupId")
     List<MedicationExecutionRecord> findByHisGroupId(@Param("hisOrdGroupId") String hisOrdGroupId);

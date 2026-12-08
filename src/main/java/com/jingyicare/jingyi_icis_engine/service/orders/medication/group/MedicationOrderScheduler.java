@@ -33,6 +33,7 @@ import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.Medica
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.MedicationFrequencyReader;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.OrderFrequencySchedule;
 import com.jingyicare.jingyi_icis_engine.service.settings.ShiftDayResolver;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver.BalanceRange;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
@@ -45,7 +46,8 @@ public class MedicationOrderScheduler {
         MedicationFrequencyReader frequencyReader,
         MedicationIntakeService medicationIntakeService,
         MedicationExecutionRecordRepository medExeRecordRepo,
-        MedicationExecutionActionRepository medExeActionRepo
+        MedicationExecutionActionRepository medExeActionRepo,
+        MedicationSnapshotChanges snapshotChanges
     ) {
         this.ZONE_ID = protoService.getConfig().getZoneId();
         this.orderEnums = orderEnums;
@@ -54,6 +56,7 @@ public class MedicationOrderScheduler {
         this.medicationIntakeService = medicationIntakeService;
         this.medExeRecordRepo = medExeRecordRepo;
         this.medExeActionRepo = medExeActionRepo;
+        this.snapshotChanges = snapshotChanges;
     }
 
     public List<List<MedicationExecutionRecord>> retrieveExeRecords(
@@ -124,6 +127,11 @@ public class MedicationOrderScheduler {
             shiftSettings, stopUtcTime, ZONE_ID);
         final String orderDosageGroupDisplayName =
             ProtoUtils.decodeDosageGroup(medOrdGroup.getMedicationDosageGroup()).getDisplayName();
+        // 停止、取消仍可清理无动作但保留旧实记时间的记录。
+        Set<Long> previouslyVisible = records.stream()
+            .filter(record -> !record.getIsDeleted()
+                && (record.getStartTime() != null || record.getEndTime() != null))
+            .map(MedicationExecutionRecord::getId).collect(Collectors.toSet());
         clearCanceledAndStoppedRecords(
             records, durationType, fromManual, isCanceled, stopUtcTime, stopShiftTime,
             medOrdGroupSettings, accountId, curUtcTime, retrieveShiftTime,
@@ -131,6 +139,11 @@ public class MedicationOrderScheduler {
         List<MedicationExecutionRecord> deletedRecords =
             records.stream().filter(record -> record.getIsDeleted()).collect(Collectors.toList());
         medExeRecordRepo.saveAll(deletedRecords);
+        List<BalanceRange> removed = deletedRecords.stream()
+            .filter(record -> previouslyVisible.contains(record.getId()))
+            .flatMap(record -> MedicationSnapshotChanges.storedTimes(record, curUtcTime).stream())
+            .toList();
+        snapshotChanges.markChanged(patientId, curUtcTime, removed, List.of());
 
         if (!records.isEmpty() || !patientInIcu) {
             List<MedicationExecutionRecord> activeRecords = records.stream()
@@ -465,4 +478,5 @@ public class MedicationOrderScheduler {
     private final MedicationIntakeService medicationIntakeService;
     private final MedicationExecutionRecordRepository medExeRecordRepo;
     private final MedicationExecutionActionRepository medExeActionRepo;
+    private final MedicationSnapshotChanges snapshotChanges;
 }

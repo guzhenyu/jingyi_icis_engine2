@@ -102,8 +102,8 @@ public class MedicationExecutionRecord {
     @Column(name = "administration_route_name")
     private String administrationRouteName;
 
-    
-    @Column(name = "is_continuous", nullable = false)
+    // 旧执行记录允许缺少持续用药标记。
+    @Column(name = "is_continuous")
     private Boolean isContinuous;
 
     public Integer getMedicationChannel() {

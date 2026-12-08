@@ -3,7 +3,6 @@ package com.jingyicare.jingyi_icis_engine.service.locks;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 import org.junit.jupiter.api.Test;
@@ -184,14 +183,12 @@ class LockKeysTests {
     }
 
     @Test
-    void shouldScopeSnapshotKeyToPatientAndStatisticsDate() {
-        LocalDate date = LocalDate.of(2026, 11, 3);
-        String key = LockKeys.patientSnapshot(42L, date);
+    void shouldScopeSnapshotKeyToPatient() {
+        String key = LockKeys.patientSnapshot(42L);
 
-        assertThat(key).isEqualTo("patient_snapshot:42:2026-11-03");
-        assertThat(key).isNotEqualTo(LockKeys.patientSnapshot(43L, date));
-        assertThat(key).isNotEqualTo(LockKeys.patientSnapshot(42L, date.plusDays(1)));
-        assertThat(key).isNotEqualTo(LockKeys.nursingRecord(42L, date.atStartOfDay()));
+        assertThat(key).isEqualTo("patient_snapshot:42");
+        assertThat(key).isNotEqualTo(LockKeys.patientSnapshot(43L));
+        assertThat(key).isNotEqualTo(LockKeys.medicationOrderGroup(42L));
     }
 
     @Test
@@ -251,12 +248,11 @@ class LockKeysTests {
         assertThatIllegalArgumentException().isThrownBy(() ->
             LockKeys.nursingRecord(pid, LocalDateTime.of(2026, 11, 3, 12, 0)));
         assertThatIllegalArgumentException().isThrownBy(() ->
-            LockKeys.patientSnapshot(pid, LocalDate.of(2026, 11, 3)));
+            LockKeys.patientSnapshot(pid));
     }
 
     @Test
-    void shouldRejectMissingEffectiveTimeOrStatisticsDate() {
+    void shouldRejectMissingEffectiveTime() {
         assertThatIllegalArgumentException().isThrownBy(() -> LockKeys.nursingRecord(42L, null));
-        assertThatIllegalArgumentException().isThrownBy(() -> LockKeys.patientSnapshot(42L, null));
     }
 }

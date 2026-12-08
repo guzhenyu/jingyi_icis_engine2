@@ -39,6 +39,7 @@ import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.Medica
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.query.MedicationOrderViews;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.medications.MedicationSelection;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver.BalanceRange;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
@@ -59,7 +60,8 @@ public class MedicationExecutionCommands {
         MedicationExecutionRefresh executionRefresh,
         MedicationOrderViews views,
         AdministrationReader administrationReader,
-        MedicationOrderLocks orderLocks
+        MedicationOrderLocks orderLocks,
+        MedicationSnapshotChanges snapshotChanges
     ) {
         this.protoService = protoService;
         this.userQuery = userQuery;
@@ -71,6 +73,7 @@ public class MedicationExecutionCommands {
         this.views = views;
         this.administrationReader = administrationReader;
         this.orderLocks = orderLocks;
+        this.snapshotChanges = snapshotChanges;
     }
 
     public SaveOrderExeActionResp saveOrderExeAction(String saveOrderExeActionReqJson) {
@@ -211,6 +214,9 @@ public class MedicationExecutionCommands {
             ProtoUtils.encodeMedicationRateCalculation(req.getRateCalculation());
         List<MedicationExecutionAction> oldExeActions =
             MedicationExecutionRefresh.snapshotActions(exeActions);
+        LocalDateTime modifiedAt = TimeUtils.getNowUtc();
+        List<BalanceRange> previous = MedicationSnapshotChanges.actualRanges(
+            exeRec, oldExeActions, modifiedAt);
         MedicationExecutionAction savedAction;
         List<MedicationExecutionAction> updatedExeActions = new ArrayList<>(exeActions);
         if (actionId > 0) {
@@ -263,6 +269,10 @@ public class MedicationExecutionCommands {
         if (updateExeRecord) {
             executionStore.updateExeRecord(exeRec);
         }
+
+        snapshotChanges.markChanged(exeRec.getPatientId(), modifiedAt, previous,
+            MedicationSnapshotChanges.actualRanges(
+                exeRec, updatedExeActions, modifiedAt));
 
         // 使用锁内动作计算本次响应，派生写入在提交后处理。
         MedicationExecutionRecordViewPB exeRecPb = views.composeExeRecordPB(
@@ -357,13 +367,17 @@ public class MedicationExecutionCommands {
             TimeUtils.fromIso8601String(req.getDeleteTimeIso8601(), "UTC");
         List<MedicationExecutionAction> oldExeActions =
             MedicationExecutionRefresh.snapshotActions(exeActions);
+        Map<String, RouteDetails> routeDetailsMap =
+            administrationReader.indexRouteDetailsByCode(orderGroup.getDeptId());
+        Boolean isContinuous = intakeService.isRouteContinuous(routeDetailsMap, orderGroup, exeRec);
+        LocalDateTime modifiedAt = TimeUtils.getNowUtc();
+        List<BalanceRange> previous = MedicationSnapshotChanges.actualRanges(
+            exeRec, oldExeActions, modifiedAt);
         executionStore.deleteExeAction(lastAction, account.autoAcctId(), deleteTime);
         exeActions.remove(exeActions.size() - 1);
 
         // 更新执行记录的开始和结束时间
         boolean updateExeRecord = false;
-        Map<String, RouteDetails> routeDetailsMap =
-            administrationReader.indexRouteDetailsByCode(orderGroup.getDeptId());
         if (isCompleteAction) {
             exeRec.setEndTime(null);
             updateExeRecord = true;
@@ -375,14 +389,15 @@ public class MedicationExecutionCommands {
         if (updateExeRecord) {
             executionStore.updateExeRecord(exeRec);
         }
+        snapshotChanges.markChanged(exeRec.getPatientId(), modifiedAt, previous,
+            MedicationSnapshotChanges.actualRanges(
+                exeRec, exeActions, modifiedAt));
         executionChanges.add(new MedicationExecutionRefresh.ExecutionChange(
             orderGroup, exeRec, oldExeActions,
             MedicationExecutionRefresh.snapshotActions(exeActions),
             routeDetailsMap, account.autoAcctId()));
 
         // 重新计算药物剩余量
-        final Boolean isContinuous =
-            intakeService.isRouteContinuous(routeDetailsMap, orderGroup, exeRec);
         final MedicationDosageGroupPB dosageGroupPb =
             intakeService.getDosageGroupPB(orderGroup, exeRec);
         final MedicationExecutionRecordViewPB exeRecPb = views.composeExeRecordPB(
@@ -443,6 +458,12 @@ public class MedicationExecutionCommands {
                 .build();
         }
 
+        CurrentAccount account = userQuery.getCurrentAccount();
+        if (account == null) {
+            return ReturnCodeUtils.genericResponse(
+                protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND));
+        }
+
         // 如果dosage_group发生变化，或者route有发生变化，才更新；否则，noop
         Boolean updated = false;
         MedicationDosageGroupPB orderDosageGroup =
@@ -499,6 +520,7 @@ public class MedicationExecutionCommands {
             updated = true;
         }
 
+        boolean snapshotChanged = updated;
         // 更新用药途径
         Integer medicationChannel = req.getMedicationChannel();
         if (!medicationChannel.equals(exeRec.getMedicationChannel())) {
@@ -519,15 +541,13 @@ public class MedicationExecutionCommands {
         }
 
         if (updated) {
-            final CurrentAccount account = userQuery.getCurrentAccount();
-            if (account == null) {
-                log.error("accountId is empty.");
-                return GenericResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                    .build();
-            }
-
             executionStore.updateExeRecord(exeRec);
+            if (snapshotChanged) {
+                LocalDateTime modifiedAt = TimeUtils.getNowUtc();
+                snapshotChanges.markChanged(exeRec.getPatientId(), modifiedAt, List.of(),
+                    MedicationSnapshotChanges.actualRanges(
+                        exeRec, List.of(), modifiedAt));
+            }
             log.info(
                 "ExecutionRecord updated (by ", account.autoAcctId(), "): ", medExeRecId,
                 " dosageGroup:\n", ProtoUtils.protoToTxt(req.getDosageGroup()),
@@ -601,11 +621,15 @@ public class MedicationExecutionCommands {
                 .setRt(protoService.getReturnCode(StatusCode.ORDER_GROUP_NOT_FOUND))
                 .build();
         }
+        LocalDateTime modifiedAt = TimeUtils.getNowUtc();
+        List<BalanceRange> previous = MedicationSnapshotChanges.actualRanges(
+            exeRec, List.of(), modifiedAt);
         executionStore.deleteExeRecord(
             exeRec, account.autoAcctId(),
             TimeUtils.fromIso8601String(req.getDeleteTimeIso8601(), "UTC"),
             req.getDeleteReason(),
             ProtoUtils.decodeDosageGroup(orderGroup.getMedicationDosageGroup()).getDisplayName());
+        snapshotChanges.markChanged(exeRec.getPatientId(), modifiedAt, previous, List.of());
 
         return GenericResp.newBuilder()
             .setRt(protoService.getReturnCode(StatusCode.OK))
@@ -649,6 +673,11 @@ public class MedicationExecutionCommands {
             exeRec.setMedicationDosageGroup(null);
         }
         executionStore.updateExeRecord(exeRec);
+        LocalDateTime modifiedAt = TimeUtils.getNowUtc();
+        List<MedicationExecutionAction> actions = executionStore.getExeActions(exeRec.getId());
+        snapshotChanges.markChanged(exeRec.getPatientId(), modifiedAt, List.of(),
+            MedicationSnapshotChanges.actualRanges(
+                exeRec, actions, modifiedAt));
 
         return GenericResp.newBuilder()
             .setRt(protoService.getReturnCode(StatusCode.OK))
@@ -666,4 +695,5 @@ public class MedicationExecutionCommands {
     private final MedicationOrderViews views;
     private final AdministrationReader administrationReader;
     private final MedicationOrderLocks orderLocks;
+    private final MedicationSnapshotChanges snapshotChanges;
 }

@@ -503,7 +503,7 @@ class NursingRecordServiceLockTests extends TestsBase {
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             Future<?> holder = pool.submit(() -> executor.execute(
-                List.of(LockKeys.patientSnapshot(PID, date)), () -> {
+                List.of(LockKeys.patientSnapshot(PID)), () -> {
                     locked.countDown();
                     try {
                         assertTrue(release.await(30, TimeUnit.SECONDS), "等待释放快照锁超时");
@@ -603,6 +603,7 @@ class NursingRecordServiceLockTests extends TestsBase {
         }
 
         assertThat(snapshotCount()).isZero();
+        assertThat(lockCount(LockKeys.patientSnapshot(PID))).isEqualTo(1);
         assertSnapshotModified(PID + 1, TIME, modifiedAt);
         assertThat(records.findById(changed.getId()).orElseThrow().getReviewedAt())
             .isEqualTo(reviewTime);
@@ -635,21 +636,28 @@ class NursingRecordServiceLockTests extends TestsBase {
     }
 
     @Test
-    void reviewReplansWhenPatientDepartmentChangesAfterPreRead() throws Exception {
+    void reviewUsesNewDepartmentWindowsWithoutReplanningPatientLock() throws Exception {
         NursingRecord original = saveRecord(TIME);
+        String movedDept = DEPT_ID + "-moved";
+        LocalDateTime effectiveAt = TIME.minusDays(3);
         AtomicInteger reads = new AtomicInteger();
         JdbcTemplate replanningJdbc = mock(JdbcTemplate.class, delegatesTo(jdbcTemplate));
         ExecutorService pool = Executors.newSingleThreadExecutor();
         try {
+            jdbcTemplate.update("""
+                INSERT INTO balance_stats_shifts
+                    (dept_id, start_hour, mon_start_hour, effective_time, is_deleted, modified_at)
+                VALUES (?, 14, 14, ?, FALSE, ?)
+                """, movedDept, effectiveAt, effectiveAt);
             doAnswer(invocation -> {
                 List<NursingRecord> result = jdbcTemplate.query(invocation.<String>getArgument(0),
                     invocation.<PreparedStatementSetter>getArgument(1),
                     invocation.<RowMapper<NursingRecord>>getArgument(2));
                 if (reads.incrementAndGet() == 3) {
-                    // 在独立连接提交科室变更，保证锁计划回滚后仍能看到新科室。
+                    // 从独立事务提交科室变更，快照标记时在当前事务重新读取科室。
                     pool.submit(() -> jdbcTemplate.update(
                         "UPDATE patient_records SET dept_id = ? WHERE id = ?",
-                        DEPT_ID + "-moved", PID)).get(10, TimeUnit.SECONDS);
+                        movedDept, PID)).get(10, TimeUnit.SECONDS);
                 }
                 return result;
             }).when(replanningJdbc).query(anyString(), any(PreparedStatementSetter.class),
@@ -658,16 +666,19 @@ class NursingRecordServiceLockTests extends TestsBase {
 
             assertOk(review(TIME.plusHours(2), original.getId()));
 
-            assertThat(reads.get()).isGreaterThanOrEqualTo(5);
-            assertThat(jdbcTemplate.queryForObject(
-                "SELECT dept_id FROM patient_records WHERE id = ?", String.class, PID))
-                .isEqualTo(DEPT_ID + "-moved");
+            assertThat(reads.get()).isEqualTo(3);
             assertThat(records.findById(original.getId()).orElseThrow().getReviewedBy())
                 .isEqualTo(ACCOUNT);
-            assertThat(snapshotCount()).isPositive();
+            List<LocalDate> movedDates = windowResolver.resolveStatisticDates(TIME, movedDept);
+            assertThat(movedDates).isNotEmpty().doesNotContainAnyElementsOf(statDates(TIME));
+            assertThat(jdbcTemplate.queryForList("""
+                SELECT statistics_date FROM patient_snapshots
+                WHERE pid = ? ORDER BY statistics_date
+                """, LocalDate.class, PID)).containsExactlyElementsOf(movedDates);
         } finally {
             pool.shutdownNow();
             assertTrue(pool.awaitTermination(15, TimeUnit.SECONDS));
+            jdbcTemplate.update("DELETE FROM balance_stats_shifts WHERE dept_id = ?", movedDept);
         }
     }
 
@@ -688,8 +699,8 @@ class NursingRecordServiceLockTests extends TestsBase {
                 SELECT last_modified_at FROM patient_snapshots
                 WHERE pid = ? AND statistics_date = ?
                 """, LocalDateTime.class, pid, date)).isEqualTo(expectedTime);
-            assertThat(lockCount(LockKeys.patientSnapshot(pid, date))).isEqualTo(1);
         }
+        assertThat(lockCount(LockKeys.patientSnapshot(pid))).isEqualTo(1);
     }
 
     private int snapshotCount() {
@@ -802,8 +813,8 @@ class NursingRecordServiceLockTests extends TestsBase {
             jdbcTemplate.update("DELETE FROM patient_records WHERE id = ?", pid);
             jdbcTemplate.update("DELETE FROM app_transaction_locks WHERE resource_key LIKE ?",
                 "nursing_record:" + pid + ":%");
-            jdbcTemplate.update("DELETE FROM app_transaction_locks WHERE resource_key LIKE ?",
-                "patient_snapshot:" + pid + ":%");
+            jdbcTemplate.update("DELETE FROM app_transaction_locks WHERE resource_key = ?",
+                LockKeys.patientSnapshot(pid));
             jdbcTemplate.update("DELETE FROM app_transaction_locks WHERE resource_key = ?",
                 LockKeys.patientNursingReport(pid));
         }

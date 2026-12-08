@@ -5,18 +5,20 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import lombok.extern.slf4j.Slf4j;
@@ -34,7 +36,7 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
-import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotChangePlan.Change;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver.BalanceRange;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
@@ -80,9 +82,9 @@ public class SnapshotService {
         List<LocalDate> dates = statDates.stream().distinct().sorted().toList();
         if (dates.isEmpty()) return response(StatusCode.OK, List.of());
 
-        // 取得锁后再通过 JDBC 读取，避免 JPA 一级缓存掩盖计划变化。
-        List<String> keys = dates.stream()
-            .map(date -> LockKeys.patientSnapshot(pid, date)).toList();
+        // 所有日期共用患者快照锁，并使用患者用药锁读取执行事实。
+        List<String> keys = List.of(LockKeys.medicationOrderGroup(pid),
+            LockKeys.patientSnapshot(pid));
         try {
             return lockExecutor.execute(keys, () -> getLocked(pid, dates, forceRefresh));
         } catch (RuntimeException e) {
@@ -92,15 +94,18 @@ public class SnapshotService {
         }
     }
 
-    /**
-     * 供 executePlanned 的 planSupplier 从事务外预读快照锁计划。
-     * isPlanCurrent 在锁后复用本方法，比较患者科室和时间点对应的统计日。
-     * 缺失患者或科室为空时跳过统计日解析，保留空日期供业务加锁及锁后复查。
-     */
-    public SnapshotChangePlan planChanges(Collection<Change> changes) {
-        List<Change> points = changes.stream().distinct()
-            .sorted(Comparator.comparing(Change::pid).thenComparing(Change::effectiveTime))
-            .toList();
+    /** 调用方已持患者快照锁。锁内按实际变更时点解析统计日并更新 LMA。 */
+    public void markModified(
+        SnapshotModule.Kind kind, Collection<Change> changed, LocalDateTime modifiedAt
+    ) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException(
+                "Snapshot changes require the caller's transaction");
+        }
+        Objects.requireNonNull(modifiedAt, "modifiedAt");
+        if (changed.isEmpty()) return;
+
+        List<Change> points = changed.stream().distinct().toList();
         List<Long> pids = points.stream().map(Change::pid).distinct().toList();
         Map<Long, String> departments = SnapshotJdbc.findPatientDepartments(jdbcTemplate, pids);
         Map<String, List<LocalDateTime>> timesByDept = new LinkedHashMap<>();
@@ -116,46 +121,65 @@ public class SnapshotService {
         timesByDept.forEach((deptId, times) ->
             datesByDept.put(deptId, windowResolver.resolveStatisticDates(times, deptId)));
 
-        Map<Change, List<LocalDate>> dates = new LinkedHashMap<>();
+        Map<Long, TreeSet<LocalDate>> datesByPatient = new TreeMap<>();
         for (Change change : points) {
             String deptId = departments.get(change.pid());
-            dates.put(change, deptId == null ? List.of()
-                : datesByDept.get(deptId).get(change.effectiveTime()));
-        }
-        return new SnapshotChangePlan(departments, dates);
-    }
-
-    /** 取得全部锁后再次通过 JDBC 读取，避免 JPA 一级缓存掩盖计划变化。 */
-    public boolean isPlanCurrent(SnapshotChangePlan plan) {
-        // 当前使用的 record、List、Map、日期和字符串都支持内容比较
-        return plan.equals(planChanges(plan.changes()));
-    }
-
-    /**
-     * 供护理及后续模块在业务数据实际变更后更新 lma，changed 仅包含实际变化的点。
-     * 调用方必须已通过 LockExecutor 取得 plan 中的快照锁，并处于同一事务。
-     * 不添加 @Transactional，也不再次调用 LockExecutor：事务由调用方统一管理，
-     * 业务写入和快照标记必须一起提交或回滚，不能通过独立事务提前提交标记。
-     */
-    public void markModified(
-        SnapshotModule.Kind kind, SnapshotChangePlan plan, Collection<Change> changed,
-        LocalDateTime modifiedAt
-    ) {
-        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
-            throw new IllegalStateException(
-                "Snapshot changes require the caller's transaction");
-        }
-        SnapshotModule module = Objects.requireNonNull(modules.get(kind), "snapshot module");
-        Objects.requireNonNull(modifiedAt, "modifiedAt");
-        Map<Long, TreeSet<LocalDate>> datesByPatient = new TreeMap<>();
-        for (Change change : changed) {
-            List<LocalDate> dates = plan.statisticsDates().get(change);
-            if (dates == null) {
-                throw new IllegalArgumentException("Change is outside the lock plan");
-            }
+            if (deptId == null) continue;
+            List<LocalDate> dates = datesByDept.get(deptId).get(change.effectiveTime());
             datesByPatient.computeIfAbsent(change.pid(), ignored -> new TreeSet<>()).addAll(dates);
         }
-        String modifiedIso = TimeUtils.toIso8601StringWithSeconds(modifiedAt, "UTC");
+        markModifiedDates(kind, datesByPatient, modifiedAt);
+    }
+
+    /** 调用方已持患者快照锁。事务内合并用药变更，提交前按统计日批量标记。 */
+    public void markMedicationModified(
+        long pid, Collection<BalanceRange> ranges, LocalDateTime modifiedAt
+    ) {
+        if (ranges.isEmpty()) return;
+        if (!TransactionSynchronizationManager.isActualTransactionActive()
+            || !TransactionSynchronizationManager.isSynchronizationActive()) {
+            throw new IllegalStateException("用药快照失效须加入写入事务");
+        }
+        PendingMedicationChanges pending = TransactionSynchronizationManager
+            .getSynchronizations().stream()
+            .filter(PendingMedicationChanges.class::isInstance)
+            .map(PendingMedicationChanges.class::cast).findFirst().orElseGet(() -> {
+                PendingMedicationChanges created = new PendingMedicationChanges();
+                TransactionSynchronizationManager.registerSynchronization(created);
+                return created;
+            });
+        pending.add(pid, ranges, modifiedAt);
+    }
+
+    private final class PendingMedicationChanges implements TransactionSynchronization {
+        void add(long pid, Collection<BalanceRange> ranges, LocalDateTime time) {
+            rangesByPatient.computeIfAbsent(pid, key -> new HashSet<>()).addAll(ranges);
+            if (modifiedAt == null || time.isAfter(modifiedAt)) modifiedAt = time;
+        }
+
+        @Override
+        public void beforeCommit(boolean readOnly) {
+            if (readOnly) throw new IllegalStateException("只读事务不能标记用药快照失效");
+            Map<Long, String> departments = SnapshotJdbc.findPatientDepartments(
+                jdbcTemplate, List.copyOf(rangesByPatient.keySet()));
+            Map<Long, List<LocalDate>> dates = new TreeMap<>();
+            departments.forEach((pid, deptId) -> dates.put(pid,
+                windowResolver.resolveAffectedBalanceDates(deptId, rangesByPatient.get(pid))));
+            markModifiedDates(SnapshotModule.Kind.MEDICATION_EXECUTION, dates, modifiedAt);
+        }
+
+        private final Map<Long, Set<BalanceRange>> rangesByPatient = new TreeMap<>();
+        private LocalDateTime modifiedAt;
+    }
+
+    private void markModifiedDates(
+        SnapshotModule.Kind kind, Map<Long, ? extends Collection<LocalDate>> datesByPatient,
+        LocalDateTime modifiedAt
+    ) {
+        SnapshotModule module = Objects.requireNonNull(modules.get(kind), "snapshot module");
+        String modifiedIso = kind == SnapshotModule.Kind.MEDICATION_EXECUTION
+            ? TimeUtils.toIso8601StringWithNanos(modifiedAt, "UTC")
+            : TimeUtils.toIso8601StringWithSeconds(modifiedAt, "UTC");
         List<PatientSnapshot> updates = new ArrayList<>();
         datesByPatient.forEach((pid, dates) -> {
             if (dates.isEmpty()) return;
@@ -168,7 +192,10 @@ public class SnapshotService {
                 if (!valid) row.setSnapshotAt(null);
                 module.markModified(builder, modifiedIso);
                 row.setPayload(ProtoUtils.encodePatientSnapshot(builder.build()));
-                row.setLastModifiedAt(modifiedAt);
+                if (row.getLastModifiedAt() == null
+                    || modifiedAt.isAfter(row.getLastModifiedAt())) {
+                    row.setLastModifiedAt(modifiedAt);
+                }
                 updates.add(row);
             }
         });
@@ -264,6 +291,15 @@ public class SnapshotService {
         StatusCode code, List<PatientSnapshotPB> snapshots
     ) {
         return new Pair<>(protoService.getReturnCode(code), List.copyOf(snapshots));
+    }
+
+    /** 一个发生变更的业务时间点。改时同时提交旧、新时点。 */
+    public record Change(Long pid, LocalDateTime effectiveTime) {
+        public Change {
+            if (pid == null || pid <= 0 || effectiveTime == null) {
+                throw new IllegalArgumentException("Patient and effective time are required");
+            }
+        }
     }
 
     private final ConfigProtoService protoService;

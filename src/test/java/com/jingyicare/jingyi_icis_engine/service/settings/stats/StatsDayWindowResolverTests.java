@@ -29,6 +29,7 @@ import org.springframework.dao.DataAccessResourceFailureException;
 
 import com.jingyicare.jingyi_icis_engine.entity.settings.BalanceStatsShift;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver.BalanceRange;
 
 class StatsDayWindowResolverTests {
     @Test
@@ -322,6 +323,35 @@ class StatsDayWindowResolverTests {
             .isThrownBy(() -> resolver.resolveBalanceStartsUtc(DEPT, Arrays.asList(ANCHOR, null)));
         assertThatIllegalArgumentException()
             .isThrownBy(() -> resolver.resolveBalanceStartsUtc(" ", List.of()));
+        verifyNoMoreInteractions(reader);
+    }
+
+    @Test
+    void shouldFillDatesBetweenDisjointBalanceRanges() {
+        LocalDateTime first = ANCHOR.plusHours(12);
+        LocalDateTime last = ANCHOR.plusDays(3).plusHours(10);
+
+        assertThat(resolver.resolveAffectedBalanceDates(DEPT,
+            List.of(new BalanceRange(last, last), new BalanceRange(first, first))))
+            .containsExactly(LocalDate.of(2026, 10, 23), LocalDate.of(2026, 10, 24),
+                LocalDate.of(2026, 10, 25), LocalDate.of(2026, 10, 26));
+        verify(reader).listActiveByDept(DEPT);
+        verifyNoMoreInteractions(reader);
+    }
+
+    @Test
+    void shouldFindFirstHitAfterGapAtStartOfBalanceRange() {
+        LocalDateTime nextDay = ANCHOR.plusDays(1);
+        configure(ANCHOR, shift(8, 8, 12));
+        configure(nextDay, shift(10, 10, 12));
+        LocalDateTime gap = nextDay.plusHours(9);
+        LocalDateTime end = nextDay.plusDays(3).plusHours(11);
+
+        assertThat(resolver.resolveAffectedBalanceDates(DEPT,
+            List.of(new BalanceRange(gap, end), new BalanceRange(gap, gap))))
+            .containsExactly(LocalDate.of(2026, 10, 24), LocalDate.of(2026, 10, 25),
+                LocalDate.of(2026, 10, 26), LocalDate.of(2026, 10, 27));
+        verify(reader).listActiveByDept(DEPT);
         verifyNoMoreInteractions(reader);
     }
 

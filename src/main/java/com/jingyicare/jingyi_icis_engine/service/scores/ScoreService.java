@@ -23,17 +23,15 @@ import com.jingyicare.jingyi_icis_engine.entity.patients.*;
 import com.jingyicare.jingyi_icis_engine.entity.scores.*;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.repository.scores.*;
+import com.jingyicare.jingyi_icis_engine.repository.snapshots.SnapshotJdbc;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
-import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
-import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
-import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
-import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotChangePlan;
-import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotChangePlan.Change;
+import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
 @Service
@@ -195,21 +193,21 @@ public class ScoreService {
                                 StatusCode.PATIENT_SCORE_ALREADY_EXISTS)).build();
                     }
 
+                    String deptId = currentDepartment(lockPlan);
                     // 更新 patient_scores patient_monitoring_records patient_snapshots
                     ScoreGroupPB record = scoreGroup.toBuilder()
                         .setGroupScoreText(lockPlan.patientScoreStr()).build();
                     PatientScore added = patientScoreRepo.save(ScoreMapper.toPatientScoreEntity(
                         record, lockPlan.accountId(), lockPlan.accountName(), now));
                     if (!StrUtils.isBlank(lockPlan.paramCode())) {
-                        saveMonitoringRecord(record, lockPlan.deptId(), lockPlan.paramCode(),
+                        saveMonitoringRecord(record, deptId, lockPlan.paramCode(),
                             lockPlan.targetTime(), lockPlan.accountId(), now);
                     }
                     snapshotService.markModified(
-                        SnapshotModule.Kind.SCORE_GROUP, lockPlan.snapshotPlan(),
-                        lockPlan.snapshotPlan().changes(), now);
+                        SnapshotModule.Kind.SCORE_GROUP, lockPlan.snapshotChanges(), now);
 
                     // Todo(guzhenyu): patient snapshot 全量后，删除
-                    invalidateReports(lockPlan.pid(), lockPlan.deptId(), null,
+                    invalidateReports(lockPlan.pid(), deptId, null,
                         lockPlan.targetTime(), now);
 
                     return AddPatientScoreResp.newBuilder()
@@ -270,6 +268,7 @@ public class ScoreService {
                     }
 
                     LocalDateTime previousTime = current.getEffectiveTime();
+                    String deptId = currentDepartment(lockPlan);
                     LocalDateTime now = TimeUtils.getNowUtc();
                     ScoreGroupPB record = scoreGroup.toBuilder()
                         .setGroupScoreText(lockPlan.patientScoreStr()).build();
@@ -286,18 +285,18 @@ public class ScoreService {
                                 lockPlan.paramCode(), previousTime,
                                 lockPlan.accountId(), now);
                         }
-                        monitoringChanged |= saveMonitoringRecord(record, lockPlan.deptId(),
+                        monitoringChanged |= saveMonitoringRecord(record, deptId,
                             lockPlan.paramCode(), lockPlan.targetTime(), lockPlan.accountId(), now);
                     }
 
                     if (scoreChanged) {
                         snapshotService.markModified(SnapshotModule.Kind.SCORE_GROUP,
-                            lockPlan.snapshotPlan(), lockPlan.snapshotPlan().changes(), now);
+                            lockPlan.snapshotChanges(), now);
                     }
 
                     // Todo(guzhenyu): patient snapshot 全量后，删除
                     if (scoreChanged || monitoringChanged) {
-                        invalidateReports(lockPlan.pid(), lockPlan.deptId(), previousTime,
+                        invalidateReports(lockPlan.pid(), deptId, previousTime,
                             lockPlan.targetTime(), now);
                     }
 
@@ -336,6 +335,7 @@ public class ScoreService {
                     PatientScore existing = patientScoreRepo
                         .findByPidAndScoreGroupCodeAndEffectiveTimeAndIsDeletedFalse(
                             lockPlan.pid(), lockPlan.code(), lockPlan.targetTime()).orElse(null);
+                    String deptId = currentDepartment(lockPlan);
                     LocalDateTime now = TimeUtils.getNowUtc();
                     ScoreGroupPB record = scoreGroup.toBuilder()
                         .setGroupScoreText(lockPlan.patientScoreStr()).build();
@@ -347,18 +347,18 @@ public class ScoreService {
 
                     boolean monitoringChanged = false;
                     if (!StrUtils.isBlank(lockPlan.paramCode())) {
-                        monitoringChanged = saveMonitoringRecord(record, lockPlan.deptId(),
+                        monitoringChanged = saveMonitoringRecord(record, deptId,
                             lockPlan.paramCode(), lockPlan.targetTime(), lockPlan.accountId(), now);
                     }
 
                     if (scoreChanged) {
                         snapshotService.markModified(SnapshotModule.Kind.SCORE_GROUP,
-                            lockPlan.snapshotPlan(), lockPlan.snapshotPlan().changes(), now);
+                            lockPlan.snapshotChanges(), now);
                     }
 
                     // Todo(guzhenyu): patient snapshot 全量后，删除
                     if (scoreChanged || monitoringChanged) {
-                        invalidateReports(lockPlan.pid(), lockPlan.deptId(), null,
+                        invalidateReports(lockPlan.pid(), deptId, null,
                             lockPlan.targetTime(), now);
                     }
 
@@ -401,9 +401,6 @@ public class ScoreService {
         }
 
         try {
-            // 重试时记录可能已被并发删除，仍用原评分锁保证幂等返回成功。
-            List<String> fallbackKeys = List.of(LockKeys.patientScore(
-                pid, initial.getScoreGroupCode(), formatTime(initial.getEffectiveTime())));
             return lockExecutor.executePlanned(
                 () -> {
                     PatientScore record = PatientScoreJdbc.findActiveRecord(
@@ -411,19 +408,13 @@ public class ScoreService {
                     Long plannedPid = record == null ? pid : record.getPid();
                     String code = record == null ? initial.getScoreGroupCode()
                         : record.getScoreGroupCode();
-                    List<Change> changes = record == null ? List.of()
-                        : List.of(new Change(plannedPid, record.getEffectiveTime()));
-                    SnapshotChangePlan snapshotPlan = snapshotService.planChanges(changes);
                     // 保留 byMonitoring 约定：从观察界面删除时才联删观察记录。
                     String paramCode = req.getByMonitoring()
                         ? scoreCodeParamCodeMap.get(code) : null;
-                    return ScoreLockPlan.create(record, plannedPid,
-                        snapshotPlan.departments().getOrDefault(plannedPid, pr.getDeptId()),
-                        code, null, "", paramCode, snapshotPlan,
-                        account.autoAcctId(), account.acctName());
+                    return ScoreLockPlan.create(record, plannedPid, pr.getDeptId(),
+                        code, null, "", paramCode, account.autoAcctId(), account.acctName());
                 },
-                lockPlan -> lockPlan.resourceKeys().isEmpty()
-                    ? fallbackKeys : lockPlan.resourceKeys(),
+                ScoreLockPlan::resourceKeys,
                 lockPlan -> isScoreLockPlanCurrent(lockPlan, req.getId()),
                 lockPlan -> {
                     PatientScore current = patientScoreRepo
@@ -448,10 +439,10 @@ public class ScoreService {
                     }
 
                     snapshotService.markModified(SnapshotModule.Kind.SCORE_GROUP,
-                        lockPlan.snapshotPlan(), lockPlan.snapshotPlan().changes(), now);
+                        lockPlan.snapshotChanges(), now);
 
                     // Todo(guzhenyu): patient snapshot 全量后，删除
-                    invalidateReports(current.getPid(), lockPlan.deptId(), null,
+                    invalidateReports(current.getPid(), currentDepartment(lockPlan), null,
                         current.getEffectiveTime(), now);
 
                     return ReturnCodeUtils.genericResponse(
@@ -542,23 +533,21 @@ public class ScoreService {
             // 每轮读取旧记录并生成旧、新锁；不重复患者、时间边界及评分校验。
             PatientScore plannedRecord = entityId > 0
                 ? PatientScoreJdbc.findActiveRecord(jdbcTemplate, entityId) : null;
-            List<Change> changes = new ArrayList<>();
-            if (plannedRecord != null) {
-                changes.add(new Change(plannedRecord.getPid(), plannedRecord.getEffectiveTime()));
-            }
-            changes.add(new Change(pid, effectiveTime));
-            SnapshotChangePlan snapshotPlan = snapshotService.planChanges(changes);
-            return ScoreLockPlan.create(
-                plannedRecord, pid, snapshotPlan.departments().getOrDefault(pid, deptId),
-                scoreGroupCode, effectiveTime, patientScoreStr.toString(), paramCode,
-                snapshotPlan, account.autoAcctId(), account.acctName());
+            return ScoreLockPlan.create(plannedRecord, pid, deptId, scoreGroupCode,
+                effectiveTime, patientScoreStr.toString(), paramCode, account.autoAcctId(),
+                account.acctName());
         });
     }
 
     private boolean isScoreLockPlanCurrent(ScoreLockPlan plan, long recordId) {
-        return (recordId <= 0 || plan.matches(
-            PatientScoreJdbc.findActiveRecord(jdbcTemplate, recordId)))
-            && snapshotService.isPlanCurrent(plan.snapshotPlan());
+        return recordId <= 0 || plan.matches(
+            PatientScoreJdbc.findActiveRecord(jdbcTemplate, recordId));
+    }
+
+    private String currentDepartment(ScoreLockPlan plan) {
+        // 患者可能在等锁时转科，读取当前科室，保留缺失时使用原科室的行为。
+        return SnapshotJdbc.findPatientDepartments(jdbcTemplate, List.of(plan.pid()))
+            .getOrDefault(plan.pid(), plan.fallbackDeptId());
     }
 
     private boolean deleteMonitoringRecord(
