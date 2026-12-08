@@ -4,6 +4,7 @@ import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -42,6 +43,7 @@ import com.jingyicare.jingyi_icis_engine.repository.nursingrecords.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.lis.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
@@ -179,7 +181,8 @@ public class NursingRecordService {
         Change change = new Change(patientId, effectiveTime);
         return lockExecutor.executePlanned(
             () -> snapshotService.planChanges(List.of(change)),
-            plan -> NursingRecordLockPlan.resourceKeys(plan, List.of()),
+            plan -> withNursingReportKeys(
+                NursingRecordLockPlan.resourceKeys(plan, List.of()), List.of(change)),
             snapshotService::isPlanCurrent,
             plan -> {
                 NursingRecord existing = recordRepo
@@ -240,6 +243,7 @@ public class NursingRecordService {
         }
         return withNursingRecordLocks(List.of(recordPb.getId()),
             record -> targetTime == null ? formatTime(record.getEffectiveTime()) : targetTime,
+            true,
             (records, snapshotPlan) -> {
             if (records.isEmpty()) {
                 return nursingRecordResponse(StatusCode.NURSING_RECORD_NOT_EXISTS);
@@ -327,27 +331,28 @@ public class NursingRecordService {
         CurrentAccount account = userQuery.getCurrentAccount();
         if (account == null) return nursingRecordResponse(StatusCode.ACCOUNT_NOT_FOUND);
 
-        return withNursingRecordLocks(List.of(req.getId()), null, (records, snapshotPlan) -> {
-            if (records.isEmpty()) return nursingRecordResponse(StatusCode.OK);
-            NursingRecord record = records.get(0);
-            PatientRecord patient = patientReader.findById(record.getPatientId()).orElse(null);
-            if (patient == null) return nursingRecordResponse(StatusCode.PATIENT_NOT_FOUND);
+        return withNursingRecordLocks(List.of(req.getId()), null, true,
+            (records, snapshotPlan) -> {
+                if (records.isEmpty()) return nursingRecordResponse(StatusCode.OK);
+                NursingRecord record = records.get(0);
+                PatientRecord patient = patientReader.findById(record.getPatientId()).orElse(null);
+                if (patient == null) return nursingRecordResponse(StatusCode.PATIENT_NOT_FOUND);
 
-            LocalDateTime nowUtc = TimeUtils.getNowUtc();
-            record.setIsDeleted(true);
-            record.setDeletedBy(account.autoAcctId());
-            record.setDeletedAt(formatTime(nowUtc));
-            record.setModifiedBy(account.autoAcctId());
-            record.setModifiedByAccountName(account.acctName());
-            record.setModifiedAt(formatTime(nowUtc));
-            recordRepo.save(record);
-            snapshotService.markModified(SnapshotModule.Kind.NURSING_RECORD, snapshotPlan,
-                List.of(new Change(
-                    record.getPatientId(), record.getEffectiveTime())), nowUtc);
-            pnrUtils.updateLatestDataTime(record.getPatientId(), patient.getDeptId(),
-                record.getEffectiveTime(), record.getEffectiveTime(), nowUtc);
-            return nursingRecordResponse(StatusCode.OK);
-        });
+                LocalDateTime nowUtc = TimeUtils.getNowUtc();
+                record.setIsDeleted(true);
+                record.setDeletedBy(account.autoAcctId());
+                record.setDeletedAt(formatTime(nowUtc));
+                record.setModifiedBy(account.autoAcctId());
+                record.setModifiedByAccountName(account.acctName());
+                record.setModifiedAt(formatTime(nowUtc));
+                recordRepo.save(record);
+                snapshotService.markModified(SnapshotModule.Kind.NURSING_RECORD, snapshotPlan,
+                    List.of(new Change(
+                        record.getPatientId(), record.getEffectiveTime())), nowUtc);
+                pnrUtils.updateLatestDataTime(record.getPatientId(), patient.getDeptId(),
+                    record.getEffectiveTime(), record.getEffectiveTime(), nowUtc);
+                return nursingRecordResponse(StatusCode.OK);
+            });
     }
 
     public GenericResp reviewNursingRecords(String reviewNursingRecordsReqJson) {
@@ -368,7 +373,7 @@ public class NursingRecordService {
         List<Long> recordIds = req.getIdList().stream().distinct().toList();
         if (recordIds.isEmpty()) return nursingRecordResponse(StatusCode.OK);
 
-        return withNursingRecordLocks(recordIds, null, (records, snapshotPlan) -> {
+        return withNursingRecordLocks(recordIds, null, false, (records, snapshotPlan) -> {
             if (records.size() != recordIds.size()) {
                 return nursingRecordResponse(StatusCode.NURSING_RECORD_NOT_EXISTS);
             }
@@ -405,6 +410,7 @@ public class NursingRecordService {
 
     private <T> T withNursingRecordLocks(
         List<Long> ids, Function<NursingRecord, LocalDateTime> targetTimeResolver,
+        boolean invalidatesNursingReport,
         BiFunction<List<NursingRecord>, SnapshotChangePlan, T> action
     ) {
         Supplier<List<NursingRecord>> loader =
@@ -419,7 +425,9 @@ public class NursingRecordService {
                     NursingRecordLockPlan.affectedChanges(plannedRecords, targetTimeResolver));
                 return NursingRecordLockPlan.create(plannedRecords, snapshotPlan, fallbackKeys);
             },
-            NursingRecordLockPlan::resourceKeys,
+            plan -> invalidatesNursingReport
+                ? withNursingReportKeys(plan.resourceKeys(), plan.recordChanges().values())
+                : plan.resourceKeys(),
             plan -> {
                 List<NursingRecord> current = loader.get();
                 if (!plan.matchesRecords(current)
@@ -428,6 +436,15 @@ public class NursingRecordService {
                 return true;
             },
             plan -> action.apply(plan.records(), plan.snapshotPlan()));
+    }
+
+    private List<String> withNursingReportKeys(
+        List<String> resourceKeys, Collection<Change> changes
+    ) {
+        List<String> keys = new ArrayList<>(resourceKeys);
+        changes.stream().map(Change::pid).distinct()
+            .map(LockKeys::patientNursingReport).forEach(keys::add);
+        return keys;
     }
 
     public GetNursingRecordShortcutsResp getNursingRecordShortcuts(String getNursingRecordShortcutsReqJson) {
@@ -494,47 +511,14 @@ public class NursingRecordService {
         }
         if (cur != null) nrsMedExecList.add(cur.build());
 
-        // 获取出入量记录
-        Pair<LocalDateTime, LocalDateTime> queryUtcTimeRange = monitoringConfig.normalizePmrQueryTimeRange(
-            MonEnums.GROUP_TYPE_BALANCE, deptId, startTime, endTime
-        );
-        List<String> tubeParamCodes = patientTubeImpl.getMonitoringParamCodes(
-            pid, queryUtcTimeRange.getFirst(), queryUtcTimeRange.getSecond()
-        );
-        List<MonitoringGroupBetaPB> groupBetaList = patientMonMetaService
-            .listPatientMonitoringGroups(
-                pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, account.autoAcctId());
-        PatientMonitoringService.GetMonitoringRecordsResult recordsResult = patientMonitoringService
-            .getMonitoringRecords(pid, deptId, MonEnums.GROUP_TYPE_BALANCE,
-                startTime, endTime, true, groupBetaList, account.autoAcctId()
-            );
-        if (recordsResult.statusCode != StatusCode.OK) {
-            log.error("Failed to get monitoring records: {}", recordsResult.statusCode);
+        Pair<StatusCode, List<BalanceGroupSummaryPB>> balancePair = withShortcutBalanceRecords(
+            pid, deptId, startTime, endTime, account.autoAcctId(),
+            balanceCalculator::summarizeBalanceGroups);
+        if (balancePair.getFirst() != StatusCode.OK) {
             return GetNursingRecordShortcutsResp.newBuilder()
-                .setRt(protoService.getReturnCode(recordsResult.statusCode))
+                .setRt(protoService.getReturnCode(balancePair.getFirst()))
                 .build();
         }
-        BalanceCalculator.GetGroupRecordsListArgs args = new BalanceCalculator.GetGroupRecordsListArgs(
-            pid, deptId,
-            recordsResult.recordsQueryStartUtc,
-            recordsResult.recordsQueryEndUtc,
-            recordsResult.balanceStatTimeUtcHistory,
-            deptMonMetaReader.getMonitoringParams(deptId),
-            recordsResult.groupBetaList,
-            recordsResult.recordList,
-            account.autoAcctId()
-        );
-        balanceCalculator.storeGroupRecordsStats(args);  // 存储小时汇总数据，统计对应的天数据
-        List<PatientMonitoringRecord> recordList = recordsResult.recordList.stream()
-            .filter(record -> !record.getEffectiveTime().isBefore(startTime) &&
-                record.getEffectiveTime().isBefore(endTime)
-            )
-            .sorted(Comparator.comparing(PatientMonitoringRecord::getEffectiveTime))
-            .toList();
-        args.recordList = recordList;
-        args.startTime = startTime;
-        args.endTime = endTime;
-        List<BalanceGroupSummaryPB> balanceGroupList = balanceCalculator.summarizeBalanceGroups(args);
 
         // 获取检验结果
         Pair<StatusCode, List<OverviewLisItemPB>> lisPair = lisService.getPatientLisItems(
@@ -550,7 +534,7 @@ public class NursingRecordService {
         return GetNursingRecordShortcutsResp.newBuilder()
             .setRt(protoService.getReturnCode(StatusCode.OK))
             .addAllMedExec(nrsMedExecList)
-            .addAllBalance(balanceGroupList)
+            .addAllBalance(balancePair.getSecond())
             .addAllLisItem(lisItemList)
             .build();
     }
@@ -618,8 +602,9 @@ public class NursingRecordService {
         shiftStartUtc = midnightUtc.plusHours(shiftStartHour);
         final LocalDateTime shiftEndUtc = shiftStartUtc.plusDays(1);
 
-        Pair<StatusCode, List<NrShortcutBalancesPB>> balancePair = buildShortcutBalances(
-            pid, deptId, shiftStartUtc, shiftEndUtc, account.autoAcctId());
+        Pair<StatusCode, List<NrShortcutBalancesPB>> balancePair = withShortcutBalanceRecords(
+            pid, deptId, shiftStartUtc, shiftEndUtc, account.autoAcctId(),
+            this::buildShortcutBalances);
         if (balancePair.getFirst() != StatusCode.OK) {
             return GetNursingRecordShortcuts2Resp.newBuilder()
                 .setRt(protoService.getReturnCode(balancePair.getFirst()))
@@ -633,51 +618,51 @@ public class NursingRecordService {
             .build();
     }
 
-    private Pair<StatusCode, List<NrShortcutBalancesPB>> buildShortcutBalances(
-        Long pid, String deptId, LocalDateTime shiftStartUtc, LocalDateTime shiftEndUtc, String accountId
+    private <T> Pair<StatusCode, T> withShortcutBalanceRecords(
+        long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc, String accountId,
+        Function<BalanceCalculator.GetGroupRecordsListArgs, T> summarize
     ) {
-        Pair<LocalDateTime, LocalDateTime> queryUtcTimeRange = monitoringConfig.normalizePmrQueryTimeRange(
-            MonEnums.GROUP_TYPE_BALANCE, deptId, shiftStartUtc, shiftEndUtc
-        );
+        Pair<LocalDateTime, LocalDateTime> queryRange = monitoringConfig.normalizePmrQueryTimeRange(
+            MonEnums.GROUP_TYPE_BALANCE, deptId, startUtc, endUtc);
         List<String> tubeParamCodes = patientTubeImpl.getMonitoringParamCodes(
-            pid, queryUtcTimeRange.getFirst(), queryUtcTimeRange.getSecond()
-        );
-        List<MonitoringGroupBetaPB> groupBetaList = patientMonMetaService
-            .listPatientMonitoringGroups(
-                pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, accountId);
-        PatientMonitoringService.GetMonitoringRecordsResult recordsResult = patientMonitoringService
-            .getMonitoringRecords(pid, deptId, MonEnums.GROUP_TYPE_BALANCE,
-                shiftStartUtc, shiftEndUtc, true, groupBetaList, accountId
-            );
-        if (recordsResult.statusCode != StatusCode.OK) {
-            log.error("Failed to get monitoring records: {}", recordsResult.statusCode);
-            return new Pair<>(recordsResult.statusCode, new ArrayList<>());
-        }
+            pid, queryRange.getFirst(), queryRange.getSecond());
+        List<MonitoringGroupBetaPB> groups = patientMonMetaService.listPatientMonitoringGroups(
+            pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, accountId);
+        return lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(pid),
+            LockKeys.patientMonitoringRecord(pid), LockKeys.patientNursingReport(pid)), () -> {
+                PatientMonitoringService.GetMonitoringRecordsResult records =
+                    patientMonitoringService.getMonitoringRecordsWithMedicationLock(
+                        pid, deptId, MonEnums.GROUP_TYPE_BALANCE, startUtc, endUtc, true,
+                        groups, accountId);
+                if (records.statusCode != StatusCode.OK) {
+                    log.error("Failed to get monitoring records: {}", records.statusCode);
+                    return new Pair<>(records.statusCode, null);
+                }
 
-        Map<String, MonitoringParamPB> paramMap = deptMonMetaReader.getMonitoringParams(deptId);
-        BalanceCalculator.GetGroupRecordsListArgs args = new BalanceCalculator.GetGroupRecordsListArgs(
-            pid, deptId,
-            recordsResult.recordsQueryStartUtc,
-            recordsResult.recordsQueryEndUtc,
-            recordsResult.balanceStatTimeUtcHistory,
-            paramMap,
-            recordsResult.groupBetaList,
-            recordsResult.recordList,
-            accountId
-        );
-        balanceCalculator.storeGroupRecordsStats(args);
-        List<PatientMonitoringRecord> recordList = recordsResult.recordList.stream()
-            .filter(record -> !record.getEffectiveTime().isBefore(shiftStartUtc) &&
-                record.getEffectiveTime().isBefore(shiftEndUtc)
-            )
-            .sorted(Comparator.comparing(PatientMonitoringRecord::getEffectiveTime))
-            .toList();
-        args.recordList = recordList;
-        args.startTime = shiftStartUtc;
-        args.endTime = shiftEndUtc;
+                BalanceCalculator.GetGroupRecordsListArgs args =
+                    new BalanceCalculator.GetGroupRecordsListArgs(
+                        pid, deptId, records.recordsQueryStartUtc, records.recordsQueryEndUtc,
+                        records.balanceStatTimeUtcHistory,
+                        deptMonMetaReader.getMonitoringParams(deptId),
+                        records.groupBetaList, records.recordList, accountId);
+                balanceCalculator.storeGroupRecordsStats(args);
+                args.recordList = records.recordList.stream()
+                    .filter(record -> !record.getEffectiveTime().isBefore(startUtc)
+                        && record.getEffectiveTime().isBefore(endUtc))
+                    .sorted(Comparator.comparing(PatientMonitoringRecord::getEffectiveTime))
+                    .toList();
+                args.startTime = startUtc;
+                args.endTime = endUtc;
+                return new Pair<>(StatusCode.OK, summarize.apply(args));
+            });
+    }
 
+    private List<NrShortcutBalancesPB> buildShortcutBalances(
+        BalanceCalculator.GetGroupRecordsListArgs args
+    ) {
+        Map<String, MonitoringParamPB> paramMap = args.paramMap;
         List<MonitoringGroupRecordsPB> groupRecordsList = balanceCalculator.getGroupRecordsList(args);
-        Map<Integer, Integer> balanceRolesByGroupId = recordsResult.groupBetaList.stream()
+        Map<Integer, Integer> balanceRolesByGroupId = args.groupBetaList.stream()
             .filter(MonitoringGroupBetaPB::hasBalanceRole)
             .collect(Collectors.toMap(
                 MonitoringGroupBetaPB::getId, MonitoringGroupBetaPB::getBalanceRole));
@@ -696,8 +681,8 @@ public class NursingRecordService {
 
         List<PatientMonitoringRecord> hourlyRecords = monitoringRecordRepo
             .findByPidAndParamCodesAndEffectiveTimeRange(
-                pid, List.of(MonEnums.NET_HOURLY_IN_CODE, MonEnums.NET_HOURLY_OUT_CODE),
-                shiftStartUtc, shiftEndUtc
+                args.pid, List.of(MonEnums.NET_HOURLY_IN_CODE, MonEnums.NET_HOURLY_OUT_CODE),
+                args.startTime, args.endTime
             ).stream()
             .sorted(Comparator.comparing(PatientMonitoringRecord::getEffectiveTime))
             .toList();
@@ -710,10 +695,9 @@ public class NursingRecordService {
                 MonEnums.NET_HOURLY_NET_CODE));
         fillShortcutBalanceAccumulatedDetails(balanceMap, paramMap);
 
-        List<NrShortcutBalancesPB> balanceList = balanceMap.values().stream()
+        return balanceMap.values().stream()
             .map(NrShortcutBalancesPB.Builder::build)
             .toList();
-        return new Pair<>(StatusCode.OK, balanceList);
     }
 
     private NrShortcutBalancesPB.Builder getBalanceBuilder(

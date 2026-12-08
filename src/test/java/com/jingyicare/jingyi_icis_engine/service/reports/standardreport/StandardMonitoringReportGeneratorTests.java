@@ -64,9 +64,15 @@ class StandardMonitoringReportGeneratorTests {
             .thenReturn(new Pair<>(StatusCode.OK, 90));
         TransactionStatus transaction = new SimpleTransactionStatus();
         when(transactionManager.getTransaction(any())).thenReturn(transaction);
-        String lockKey = LockKeys.medicationOrderGroup(recordLayout.pid());
-        when(jdbcTemplate.queryForObject(anyString(), eq(String.class), eq(lockKey)))
-            .thenReturn(lockKey);
+        String medicationKey = LockKeys.medicationOrderGroup(recordLayout.pid());
+        String monitoringKey = LockKeys.patientMonitoringRecord(recordLayout.pid());
+        String reportKey = LockKeys.patientNursingReport(recordLayout.pid());
+        when(jdbcTemplate.queryForObject(anyString(), eq(String.class), eq(medicationKey)))
+            .thenReturn(medicationKey);
+        when(jdbcTemplate.queryForObject(anyString(), eq(String.class), eq(monitoringKey)))
+            .thenReturn(monitoringKey);
+        when(jdbcTemplate.queryForObject(anyString(), eq(String.class), eq(reportKey)))
+            .thenReturn(reportKey);
 
         MonitoringReportResult result = createGenerator().generate(request);
 
@@ -76,7 +82,9 @@ class StandardMonitoringReportGeneratorTests {
         order.verify(metadata).getPatientMonitoringGroups("{}");
         order.verify(records).prepareMonitoringRecordsQuery("{}");
         order.verify(transactionManager).getTransaction(any());
-        order.verify(jdbcTemplate).queryForObject(anyString(), eq(String.class), eq(lockKey));
+        order.verify(jdbcTemplate).queryForObject(anyString(), eq(String.class), eq(medicationKey));
+        order.verify(jdbcTemplate).queryForObject(anyString(), eq(String.class), eq(monitoringKey));
+        order.verify(jdbcTemplate).queryForObject(anyString(), eq(String.class), eq(reportKey));
         order.verify(records).collectMonitoringRecordsWithMedicationLock(recordLayout);
         order.verify(renderer).generateMonitoringReport(
             "report.pdf", start, true, patient, headerLayout, recordResponse);

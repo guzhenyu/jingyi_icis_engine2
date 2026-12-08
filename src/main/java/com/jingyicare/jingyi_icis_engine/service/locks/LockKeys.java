@@ -159,13 +159,6 @@ public final class LockKeys {
         return "bga_params:" + deptId;
     }
 
-    public static String patientMonitoringRecord(
-        long pid, String code, LocalDateTime effectiveTimeUtc
-    ) {
-        StrUtils.requireNonBlank(code, "monitoringParamCode");
-        return patientTimedResource("patient_monitoring_record", pid, code, effectiveTimeUtc);
-    }
-
     // 同一患者的单项写入和批量观察记录变更共用此锁。
     public static String patientMonitoringRecord(long pid) {
         if (pid <= 0) {

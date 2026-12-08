@@ -1,6 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.service.monitorings;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -8,6 +9,8 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.AuthorityUtils;
@@ -486,6 +489,104 @@ public class BgaServiceTests extends TestsBase {
             .containsExactly("12.3");
     }
 
+    @Test
+    public void testUpdateBgaRequiresOwnerAndKeepsDetailsAndReportsAtomic() {
+        setCurrentUser();
+        String deptId = initDepartment("bga-atomic-update");
+        String zoneId = protoService.getConfig().getZoneId();
+        LocalDateTime oldTime = TimeUtils.getUtcFromLocalDateTime(
+            LocalDateTime.of(2025, 6, 10, 8, 0), zoneId);
+        LocalDateTime newTime = oldTime.plusDays(4);
+        LocalDateTime initial = oldTime.minusDays(5);
+        PatientRecord patient = initPatient(deptId, "bga-owner", initial);
+        PatientRecord otherPatient = initPatient(deptId, "bga-other-owner", initial);
+        String paramCode = createBgaParam(deptId);
+        jdbc.update("""
+            INSERT INTO balance_stats_shifts
+                (dept_id, start_hour, mon_start_hour, effective_time, modified_at, is_deleted)
+            VALUES (?, 8, 8, ?, ?, false)
+            """, deptId, initial, initial);
+        PatientBgaRecordPB record = PatientBgaRecordPB.newBuilder()
+            .setPid(patient.getId()).setBgaCategoryId(1)
+            .setEffectiveTimeIso8601(TimeUtils.toIso8601String(oldTime, "UTC"))
+            .addBgaResult(BgaResultPB.newBuilder().setParamCode(paramCode)
+                .setValue(GenericValuePB.newBuilder().setFloatVal(10.1f)))
+            .build();
+        AddPatientBgaRecordResp added = bgaService.addPatientBgaRecord(ProtoUtils.protoToJson(
+            AddPatientBgaRecordReq.newBuilder().setRecord(record).build()));
+        assertThat(added.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        long recordId = added.getId();
+
+        LocalDateTime oldDay = TimeUtils.getLocalMidnightUtc(oldTime, zoneId);
+        LocalDateTime newDay = TimeUtils.getLocalMidnightUtc(newTime, zoneId);
+        List<LocalDateTime> affectedDays =
+            List.of(oldDay.minusDays(1), oldDay, newDay.minusDays(1), newDay);
+        for (LocalDateTime day : List.of(oldDay.minusDays(1), oldDay, oldDay.plusDays(1),
+            newDay.minusDays(1), newDay)) {
+            jdbc.update("""
+                INSERT INTO patient_nursing_reports
+                    (pid, effective_time_midnight, last_processed_at, latest_data_time)
+                VALUES (?, ?, ?, ?)
+                """, patient.getId(), day, initial, initial);
+        }
+        PatientBgaRecordPB update = record.toBuilder().setId(recordId)
+            .setEffectiveTimeIso8601(TimeUtils.toIso8601String(newTime, "UTC"))
+            .setBgaResult(0, record.getBgaResult(0).toBuilder()
+                .setValue(GenericValuePB.newBuilder().setFloatVal(12.3f))).build();
+        String otherPatientJson = ProtoUtils.protoToJson(AddPatientBgaRecordReq.newBuilder()
+            .setRecord(update.toBuilder().setPid(otherPatient.getId())).build());
+        assertThat(bgaService.updatePatientBgaRecord(otherPatientJson).getRt().getCode())
+            .isEqualTo(StatusCode.PATIENT_BGA_RECORD_NOT_FOUND_VALUE);
+
+        String request = ProtoUtils.protoToJson(
+            AddPatientBgaRecordReq.newBuilder().setRecord(update).build());
+        // 用生产部分唯一索引验证同参数替换，并用 CHECK 约束模拟新明细写入失败。
+        jdbc.execute("""
+            CREATE UNIQUE INDEX bga_update_test_active_details
+            ON patient_bga_record_details (record_id, monitoring_param_code)
+            WHERE is_deleted = false AND record_id = %d
+            """.formatted(recordId));
+        try {
+            jdbc.execute("""
+                ALTER TABLE patient_bga_record_details ADD CONSTRAINT bga_update_test_reject_value
+                CHECK (record_id <> %d OR param_value_str <> '12.3')
+                """.formatted(recordId));
+            try {
+                assertThatThrownBy(() -> bgaService.updatePatientBgaRecord(request))
+                    .isInstanceOf(DataAccessException.class);
+                assertThat(patientBgaRecordRepository.findById(recordId).orElseThrow()
+                    .getEffectiveTime()).isEqualTo(oldTime);
+                assertThat(patientBgaRecordDetailRepository
+                    .findByRecordIdAndIsDeletedFalse(recordId))
+                    .extracting(PatientBgaRecordDetail::getParamValueStr).containsExactly("10.1");
+                assertThat(changedReportDays(patient.getId(), initial)).isEmpty();
+            } finally {
+                jdbc.execute("""
+                    ALTER TABLE patient_bga_record_details
+                    DROP CONSTRAINT bga_update_test_reject_value
+                    """);
+            }
+
+            assertThat(bgaService.updatePatientBgaRecord(request).getRt().getCode())
+                .isEqualTo(StatusCode.OK_VALUE);
+            assertThat(patientBgaRecordRepository.findById(recordId).orElseThrow()
+                .getEffectiveTime()).isEqualTo(newTime);
+            assertThat(patientBgaRecordDetailRepository.findByRecordIdAndIsDeletedFalse(recordId))
+                .extracting(PatientBgaRecordDetail::getParamValueStr).containsExactly("12.3");
+            assertThat(changedReportDays(patient.getId(), initial)).containsExactlyElementsOf(
+                affectedDays);
+        } finally {
+            jdbc.execute("DROP INDEX bga_update_test_active_details");
+        }
+    }
+
+    private List<LocalDateTime> changedReportDays(long pid, LocalDateTime previousUpdate) {
+        return jdbc.queryForList("""
+            SELECT effective_time_midnight FROM patient_nursing_reports
+            WHERE pid = ? AND latest_data_time > ? ORDER BY effective_time_midnight
+            """, LocalDateTime.class, pid, previousUpdate);
+    }
+
     private void setCurrentUser() {
         List<GrantedAuthority> authorities = AuthorityUtils.createAuthorityList("ROLE_1");
         UsernamePasswordAuthenticationToken authentication =
@@ -640,4 +741,5 @@ public class BgaServiceTests extends TestsBase {
     private final PatientRecordRepository patientRecordRepository;
     private final MonitoringParamRepository monitoringParamRepository;
     private final RbacDepartmentRepository deptRepository;
+    @Autowired private JdbcTemplate jdbc;
 }

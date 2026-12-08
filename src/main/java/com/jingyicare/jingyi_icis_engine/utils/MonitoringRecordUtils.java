@@ -53,7 +53,7 @@ public class MonitoringRecordUtils {
     // - 若存在旧记录但内容不同 → 删除旧，新增新
     // - 若存在旧记录但新记录中缺失该时间点 → 删除旧记录
     // 函数说明：records如果不为空，records中的pid, paramCode, modifiedAt, modifiedBy与参数是一致的
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(propagation = Propagation.MANDATORY)
     public boolean saveBalanceSumRecords(
         LocalDateTime startTime, LocalDateTime endTime, String modifiedBy,
         Long pid, String deptId, String paramCode, ValueMetaPB valueMeta,
@@ -118,6 +118,7 @@ public class MonitoringRecordUtils {
         });
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
     public PatientMonitoringRecord saveRecordJdbc(PatientMonitoringRecord record) {
         if (!isValidNewRecord(record)) return null;
 
@@ -280,7 +281,7 @@ public class MonitoringRecordUtils {
         });
     }
 
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(propagation = Propagation.MANDATORY)
     public void saveDailyStats(
         LocalDateTime startTime, LocalDateTime endTime, String modifiedBy,
         Long pid, String deptId, String paramCode, ValueMetaPB valueMeta,

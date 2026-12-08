@@ -2,12 +2,15 @@ package com.jingyicare.jingyi_icis_engine.service.monitorings;
 
 import java.time.*;
 import java.util.*;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.google.protobuf.util.JsonFormat;
 import lombok.*;
@@ -26,6 +29,8 @@ import com.jingyicare.jingyi_icis_engine.repository.lis.*;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
@@ -51,7 +56,10 @@ public class BgaService {
         @Autowired PatientBgaRecordRepository recordRepo,
         @Autowired PatientBgaRecordDetailRepository recordDetailRepo,
         @Autowired RawBgaRecordRepository rawBgaRecordRepo,
-        @Autowired RawBgaRecordDetailRepository rawBgaRecordDetailRepo
+        @Autowired RawBgaRecordDetailRepository rawBgaRecordDetailRepo,
+        @Autowired LockExecutor lockExecutor,
+        @Autowired JdbcTemplate jdbcTemplate,
+        @Autowired PlatformTransactionManager transactionManager
     ) {
         this.ZONE_ID = protoService.getConfig().getZoneId();
         this.statusCodeMsgs = protoService.getConfig().getText().getStatusCodeMsgList();
@@ -75,6 +83,9 @@ public class BgaService {
         this.recordDetailRepository = recordDetailRepo;
         this.rawBgaRecordRepository = rawBgaRecordRepo;
         this.rawBgaRecordDetailRepository = rawBgaRecordDetailRepo;
+        this.lockExecutor = lockExecutor;
+        this.jdbcTemplate = jdbcTemplate;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
     public GetBgaParamsResp getBgaParams(String getBgaParamsReqJson) {
@@ -296,7 +307,6 @@ public class BgaService {
             .build();
     }
 
-    @Transactional
     public GetPatientBgaRecordsResp getPatientBgaRecords(String getPatientBgaRecordsReqJson) {
         final GetPatientBgaRecordsReq req;
         try {
@@ -319,7 +329,6 @@ public class BgaService {
                 .setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.INVALID_TIME_RANGE))
                 .build();
         }
-        final boolean forceSync = req.getForceSync();
 
         // 获取用户信息
         CurrentAccount account = userQuery.getCurrentAccount();
@@ -328,7 +337,24 @@ public class BgaService {
                 .setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.ACCOUNT_NOT_FOUND))
                 .build();
         }
-        final LocalDateTime nowUtc = TimeUtils.getNowUtc();
+        if (pid <= 0) {
+            return GetPatientBgaRecordsResp.newBuilder()
+                .setRt(protoService.getReturnCode(StatusCode.PATIENT_NOT_FOUND)).build();
+        }
+        if (req.getForceSync()) {
+            return lockExecutor.execute(List.of(LockKeys.patientNursingReport(pid)),
+                () -> getPatientBgaRecords(req, queryStartUtc, queryEndUtc, account));
+        }
+        return transactionTemplate.execute(
+            status -> getPatientBgaRecords(req, queryStartUtc, queryEndUtc, account));
+    }
+
+    private GetPatientBgaRecordsResp getPatientBgaRecords(
+        GetPatientBgaRecordsReq req, LocalDateTime queryStartUtc,
+        LocalDateTime queryEndUtc, CurrentAccount account
+    ) {
+        long pid = req.getPid();
+        LocalDateTime nowUtc = TimeUtils.getNowUtc();
 
         // 验证患者ID
         final PatientRecord patientRecord = patientReader.findById(pid).orElse(null);
@@ -340,7 +366,7 @@ public class BgaService {
         }
         String deptId = patientRecord.getDeptId();
 
-        if (forceSync) {
+        if (req.getForceSync()) {
             syncPatientBgaRecords(
                 patientRecord, queryStartUtc, queryEndUtc,
                 account.autoAcctId(), account.acctName(), nowUtc
@@ -416,7 +442,6 @@ public class BgaService {
             .build();
     }
 
-    @Transactional
     public AddPatientBgaRecordResp addPatientBgaRecord(String addPatientBgaRecordReqJson) {
         final AddPatientBgaRecordReq req;
         try {
@@ -438,8 +463,20 @@ public class BgaService {
                 .build();
         }
 
+        long pid = req.getRecord().getPid();
+        if (pid <= 0) {
+            return AddPatientBgaRecordResp.newBuilder()
+                .setRt(protoService.getReturnCode(StatusCode.PATIENT_NOT_FOUND)).build();
+        }
+        return lockExecutor.execute(List.of(LockKeys.patientNursingReport(pid)),
+            () -> addPatientBgaRecord(req, account));
+    }
+
+    private AddPatientBgaRecordResp addPatientBgaRecord(
+        AddPatientBgaRecordReq req, CurrentAccount account
+    ) {
         // 验证患者ID
-        Long pid = req.getRecord().getPid();
+        long pid = req.getRecord().getPid();
         final PatientRecord patientRecord = patientReader.findById(pid).orElse(null);
         if (patientRecord == null) {
             log.error("Patient not found.");
@@ -557,53 +594,96 @@ public class BgaService {
                 .build();
         }
 
-        // 验证患者ID
-        Long pid = req.getRecord().getPid();
-        final PatientRecord patientRecord = patientReader.findById(pid).orElse(null);
-        if (patientRecord == null) {
-            log.error("Patient not found.");
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PATIENT_NOT_FOUND))
-                .build();
+        PatientBgaRecordPB input = req.getRecord();
+        if (input.getPid() <= 0) return bgaRecordResponse(StatusCode.PATIENT_NOT_FOUND);
+        LocalDateTime effectiveTime =
+            TimeUtils.fromIso8601String(input.getEffectiveTimeIso8601(), "UTC");
+        Supplier<Long> findPatientId = () ->
+            PatientBgaRecordJdbc.findActivePatientId(jdbcTemplate, input.getId());
+        GenericResp response = lockExecutor.executePlannedIfPresent(findPatientId,
+            pid -> List.of(LockKeys.patientNursingReport(pid)),
+            pid -> Objects.equals(pid, findPatientId.get()),
+            pid -> updatePatientBgaRecord(input, pid, effectiveTime, account), null);
+        if (response != null) return response;
+        if (patientReader.findById(input.getPid()).isEmpty()) {
+            return bgaRecordResponse(StatusCode.PATIENT_NOT_FOUND);
         }
-        String deptId = patientRecord.getDeptId();
-
-        // 更新BGA记录
-        LocalDateTime nowUtc = TimeUtils.getNowUtc();
-        LocalDateTime effectiveTime = TimeUtils.fromIso8601String(req.getRecord().getEffectiveTimeIso8601(), "UTC");
-        if (effectiveTime == null) {
-            return GenericResp.newBuilder()
-                .setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.INVALID_TIME_FORMAT))
-                .build();
-        }
-        Pair<ReturnCode, Long> updateResult = updateExistingRecord(
-            req.getRecord(), effectiveTime, account.autoAcctId(), account.acctName(), nowUtc
-        );
-        if (updateResult.getFirst().getCode() != 0) {
-            return GenericResp.newBuilder()
-                .setRt(updateResult.getFirst())
-                .build();
-        }
-        Long recordId = updateResult.getSecond();
-
-        // 删除旧的BGA记录明细
-        deleteOldDetails(recordId, account.autoAcctId(), nowUtc);
-
-        // 新建BGA记录明细
-        saveNewDetails(
-            recordId, deptId, req.getRecord().getBgaResultList(), account.autoAcctId(), nowUtc);
-
-        // 更新护理单的处理时间（为 打印从首页到尾页都一致的护理单 提效，省二院）
-        pnrUtils.updateLatestDataTime(pid, deptId, effectiveTime, effectiveTime, nowUtc);
-
-        log.info("Updated BGA record: {}", req.getRecord().getId());
-
-        return GenericResp.newBuilder()
-            .setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.OK))
-            .build();
+        return bgaRecordResponse(effectiveTime == null ? StatusCode.INVALID_TIME_FORMAT
+            : StatusCode.PATIENT_BGA_RECORD_NOT_FOUND);
     }
 
-    @Transactional
+    private GenericResp updatePatientBgaRecord(
+        PatientBgaRecordPB input, long pid, LocalDateTime effectiveTime, CurrentAccount account
+    ) {
+        if (input.getPid() != pid) {
+            return bgaRecordResponse(StatusCode.PATIENT_BGA_RECORD_NOT_FOUND);
+        }
+        PatientRecord patient = patientReader.findById(pid).orElse(null);
+        if (patient == null) return bgaRecordResponse(StatusCode.PATIENT_NOT_FOUND);
+        if (effectiveTime == null) return bgaRecordResponse(StatusCode.INVALID_TIME_FORMAT);
+
+        long recordId = input.getId();
+        PatientBgaRecord existing = recordRepository.findByIdAndIsDeletedFalse(recordId)
+            .orElse(null);
+        if (existing == null || !Objects.equals(existing.getPid(), pid)) {
+            return bgaRecordResponse(StatusCode.PATIENT_BGA_RECORD_NOT_FOUND);
+        }
+        PatientBgaRecord duplicate = recordRepository
+            .findByPidAndBgaCategoryIdAndEffectiveTimeAndIsDeletedFalse(
+                pid, input.getBgaCategoryId(), effectiveTime).orElse(null);
+        if (duplicate != null && !Objects.equals(duplicate.getId(), recordId)) {
+            return bgaRecordResponse(StatusCode.PATIENT_BGA_RECORD_ALREADY_EXISTS);
+        }
+        if (patient.getAdmissionTime() != null
+            && effectiveTime.isBefore(patient.getAdmissionTime())) {
+            return bgaRecordResponse(StatusCode.TIME_IS_BEFORE_ADMISSION_TIME);
+        }
+        if (patient.getDischargeTime() != null
+            && effectiveTime.isAfter(patient.getDischargeTime())) {
+            return bgaRecordResponse(StatusCode.TIME_IS_AFTER_DISCHARGE_TIME);
+        }
+
+        String deptId = patient.getDeptId();
+        String accountId = account.autoAcctId();
+        LocalDateTime nowUtc = TimeUtils.getNowUtc();
+        LocalDateTime oldEffectiveTime = existing.getEffectiveTime();
+        existing.setBgaCategoryId(input.getBgaCategoryId());
+        existing.setBgaCategoryName(input.getBgaCategoryName());
+        existing.setEffectiveTime(effectiveTime);
+        existing.setRawRecordId(null);
+        existing.setLisItemCode(null);
+        existing.setModifiedBy(accountId);
+        existing.setModifiedByAccountName(account.acctName());
+        existing.setModifiedAt(nowUtc);
+        existing.setReviewedBy(input.getReviewedBy());
+        existing.setReviewedAt(TimeUtils.fromIso8601String(input.getReviewedAtIso8601(), "UTC"));
+        recordRepository.save(existing);
+
+        List<PatientBgaRecordDetail> oldDetails =
+            recordDetailRepository.findByRecordIdAndIsDeletedFalse(recordId);
+        for (PatientBgaRecordDetail detail : oldDetails) {
+            detail.setIsDeleted(true);
+            detail.setDeletedBy(accountId);
+            detail.setDeletedAt(nowUtc);
+        }
+        // 先释放旧明细的活动唯一键，再写新值，仍在同一个事务内。
+        if (!oldDetails.isEmpty()) recordDetailRepository.flush();
+        saveNewDetails(recordId, deptId, input.getBgaResultList(), accountId, nowUtc);
+
+        // AH2 的血气查询包含班次末端，整点血气也可能出现在上一张护理单。
+        List<LocalDateTime> times = List.of(oldEffectiveTime, effectiveTime).stream()
+            .distinct().toList();
+        for (LocalDateTime time : times) {
+            pnrUtils.updateLatestDataTime(pid, deptId, time.minusNanos(1), time, nowUtc);
+        }
+        log.info("Updated BGA record: {}", recordId);
+        return bgaRecordResponse(StatusCode.OK);
+    }
+
+    private GenericResp bgaRecordResponse(StatusCode code) {
+        return ReturnCodeUtils.genericResponse(protoService.getReturnCode(code));
+    }
+
     public GenericResp deletePatientBgaRecord(String deletePatientBgaRecordReqJson) {
         final DeletePatientBgaRecordReq req;
         try {
@@ -625,15 +705,25 @@ public class BgaService {
                 .build();
         }
 
-        // 检查BGA记录是否已存在
+        long recordId = req.getId();
+        GenericResp missing = GenericResp.newBuilder()
+            .setRt(protoService.getReturnCode(StatusCode.OK)).build();
+        return lockExecutor.executePlannedIfPresent(
+            () -> PatientBgaRecordJdbc.findActivePatientId(jdbcTemplate, recordId),
+            pid -> List.of(LockKeys.patientNursingReport(pid)),
+            pid -> pid.equals(PatientBgaRecordJdbc.findActivePatientId(jdbcTemplate, recordId)),
+            pid -> deletePatientBgaRecord(recordId, account), missing);
+    }
+
+    private GenericResp deletePatientBgaRecord(long recordId, CurrentAccount account) {
+        // 检查血气记录是否已存在。
         PatientBgaRecord existingRecord = recordRepository.findByIdAndIsDeletedFalse(
-            req.getId()).orElse(null);
+            recordId).orElse(null);
         if (existingRecord == null) {
             return GenericResp.newBuilder()
                 .setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.OK))
                 .build();
         }
-        Long recordId = existingRecord.getId();
         final Long pid = existingRecord.getPid();
         final LocalDateTime effectiveTime = existingRecord.getEffectiveTime();
         final PatientRecord patientRecord = patientReader.findById(pid).orElse(null);
@@ -661,7 +751,7 @@ public class BgaService {
             detail.setDeletedAt(nowUtc);
         }
         recordDetailRepository.saveAll(oldDetails);
-        log.info("Deleted BGA record: {}", req.getId());
+        log.info("Deleted BGA record: {}", recordId);
 
         // 更新护理单的处理时间（为 打印从首页到尾页都一致的护理单 提效，省二院）
         pnrUtils.updateLatestDataTime(pid, deptId, effectiveTime, effectiveTime, nowUtc);
@@ -722,86 +812,10 @@ public class BgaService {
             .build();
     }
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public Pair<ReturnCode, Long> updateExistingRecord(
-        PatientBgaRecordPB record, LocalDateTime effectiveTime,
-        String accountId, String accountName, LocalDateTime nowUtc
+    private void saveNewDetails(
+        long recordId, String deptId, List<BgaResultPB> bgaResultList,
+        String accountId, LocalDateTime nowUtc
     ) {
-        PatientBgaRecord existingRecord = recordRepository.findByIdAndIsDeletedFalse(record.getId()).orElse(null);
-        if (existingRecord == null) {
-            return new Pair<>(
-                ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.PATIENT_BGA_RECORD_NOT_FOUND),
-                null
-            );
-        }
-
-        // 如果有另一条记录，和已有记录的时间相同，不允许修改
-        PatientBgaRecord recordToUpdate = recordRepository.findByPidAndBgaCategoryIdAndEffectiveTimeAndIsDeletedFalse(
-            record.getPid(), record.getBgaCategoryId(), effectiveTime
-        ).orElse(null);
-        if (recordToUpdate != null && !recordToUpdate.getId().equals(record.getId())) {
-            return new Pair<>(
-                ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.PATIENT_BGA_RECORD_ALREADY_EXISTS),
-                null
-            );
-        }
-
-        // 获取患者记录
-        final PatientRecord patientRecord = patientReader.findById(record.getPid()).orElse(null);
-        if (patientRecord == null) {
-            log.error("Patient not found.");
-            return new Pair<>(
-                ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.PATIENT_NOT_FOUND),
-                null
-            );
-        }
-        if (patientRecord.getAdmissionTime() != null && effectiveTime.isBefore(patientRecord.getAdmissionTime())) {
-            log.error("Effective time is before admission time: {}, {}", effectiveTime, patientRecord.getAdmissionTime());
-            return  new Pair<>(
-                ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.TIME_IS_BEFORE_ADMISSION_TIME),
-                null
-            );
-        }
-        if (patientRecord.getDischargeTime() != null && effectiveTime.isAfter(patientRecord.getDischargeTime())) {
-            log.error("Effective time is after discharge time: {}, {}", effectiveTime, patientRecord.getDischargeTime());
-            return new Pair<>(
-                ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.TIME_IS_AFTER_DISCHARGE_TIME),
-                null
-            );
-        }
-
-        existingRecord.setBgaCategoryId(record.getBgaCategoryId());
-        existingRecord.setBgaCategoryName(record.getBgaCategoryName());
-        existingRecord.setEffectiveTime(effectiveTime);
-        existingRecord.setRawRecordId(null);
-        existingRecord.setLisItemCode(null);
-        existingRecord.setModifiedBy(accountId);
-        existingRecord.setModifiedByAccountName(accountName);
-        existingRecord.setModifiedAt(nowUtc);
-        existingRecord.setReviewedBy(record.getReviewedBy());
-        LocalDateTime reviewedAt = TimeUtils.fromIso8601String(record.getReviewedAtIso8601(), "UTC");
-        existingRecord.setReviewedAt(reviewedAt);
-        existingRecord = recordRepository.save(existingRecord);
-
-        return new Pair<>(
-            ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.OK),
-            existingRecord.getId()
-        );
-    }
-
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void deleteOldDetails(Long recordId, String accountId, LocalDateTime nowUtc) {
-        List<PatientBgaRecordDetail> oldDetails = recordDetailRepository.findByRecordIdAndIsDeletedFalse(recordId);
-        for (PatientBgaRecordDetail detail : oldDetails) {
-            detail.setIsDeleted(true);
-            detail.setDeletedBy(accountId);
-            detail.setDeletedAt(nowUtc);
-        }
-        recordDetailRepository.saveAll(oldDetails);
-    }
-
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void saveNewDetails(Long recordId, String deptId, List<BgaResultPB> bgaResultList, String accountId, LocalDateTime nowUtc) {
         Set<String> paramCodes = bgaResultList.stream()
             .map(BgaResultPB::getParamCode).collect(Collectors.toSet());
         Map<String, MonitoringParamPB> monitoringParams =
@@ -1552,6 +1566,9 @@ public class BgaService {
     private final PatientReader patientReader;
     private final DeptMonMetaReader deptMonMetaReader;
     private final PatientNursingReportInvalidationService pnrUtils;
+    private final LockExecutor lockExecutor;
+    private final JdbcTemplate jdbcTemplate;
+    private final TransactionTemplate transactionTemplate;
     private final RbacDepartmentRepository departmentRepository;
 
     private final BgaParamRepository bgaParamRepository;

@@ -4,6 +4,7 @@ import java.time.LocalDateTime;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.jingyicare.jingyi_icis_engine.entity.reports.PatientNursingReport;
@@ -19,7 +20,8 @@ public class Ah2NursingReportCacheService {
         this.pnrRepo = pnrRepo;
     }
 
-    @Transactional
+    // 调用方在刷新当天数据的事务中持有患者护理单锁。
+    @Transactional(propagation = Propagation.MANDATORY)
     public void updateLastProcessedAt(
         Long pid, LocalDateTime effectiveTimeMidnight, Ah2PageDataPB dataPb, LocalDateTime lastProcessedAt
     ) {

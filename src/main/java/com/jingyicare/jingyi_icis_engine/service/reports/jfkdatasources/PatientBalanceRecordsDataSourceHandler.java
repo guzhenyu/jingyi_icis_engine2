@@ -85,8 +85,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
     public Pair<ReturnCode, JfkDataSourcePB> handle(JfkDataSourcePB input) {
         PreparedBalance prepared = prepare(input, false);
         return prepared.pid() == null ? prepared.execute().get()
-            : lockExecutor.execute(
-                List.of(LockKeys.medicationOrderGroup(prepared.pid())), prepared.execute());
+            : lockExecutor.execute(balanceWriteLockKeys(prepared.pid()), prepared.execute());
     }
 
     @Override
@@ -97,7 +96,12 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
     @Override
     public List<String> transactionLockKeys(JfkDataSourcePB input) {
         Long pid = monitoringGroupPatientId(input);
-        return pid == null ? List.of() : List.of(LockKeys.medicationOrderGroup(pid));
+        return pid == null ? List.of() : balanceWriteLockKeys(pid);
+    }
+
+    private static List<String> balanceWriteLockKeys(long pid) {
+        return List.of(LockKeys.medicationOrderGroup(pid), LockKeys.patientMonitoringRecord(pid),
+            LockKeys.patientNursingReport(pid));
     }
 
     @Override

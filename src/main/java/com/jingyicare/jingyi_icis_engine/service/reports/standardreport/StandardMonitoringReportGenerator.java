@@ -1,5 +1,6 @@
 package com.jingyicare.jingyi_icis_engine.service.reports.standardreport;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,6 +13,7 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.reports.MonitoringReportGenerator;
@@ -57,8 +59,13 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
         }
 
         PatientMonitoringService.PreparedMonitoringRecordsQuery query = prepared.getSecond();
-        return lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(query.pid())),
-            () -> buildReport(request, groupsResp, query));
+        long patientId = query.pid();
+        List<String> lockKeys = new ArrayList<>(List.of(
+            LockKeys.medicationOrderGroup(patientId), LockKeys.patientMonitoringRecord(patientId)));
+        if (query.groupType() == MonEnums.GROUP_TYPE_BALANCE) {
+            lockKeys.add(LockKeys.patientNursingReport(patientId));
+        }
+        return lockExecutor.execute(lockKeys, () -> buildReport(request, groupsResp, query));
     }
 
     private MonitoringReportResult buildReport(

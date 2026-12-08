@@ -33,7 +33,8 @@ public class PatientNursingReportInvalidationService {
         this.pnrRepo = pnrRepo;
     }
 
-    @Transactional
+    // 调用入口须先取得患者护理单锁，所有日期的失效更新加入该事务。
+    @Transactional(propagation = Propagation.MANDATORY)
     public void updateLatestDataTime(
         Long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc, LocalDateTime calcUtc
     ) {

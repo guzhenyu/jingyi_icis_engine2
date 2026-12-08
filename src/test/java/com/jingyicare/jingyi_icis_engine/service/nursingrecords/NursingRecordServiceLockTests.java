@@ -283,6 +283,7 @@ class NursingRecordServiceLockTests extends TestsBase {
         assertThat(recordCount()).isEqualTo(2);
         assertThat(lockCount(LockKeys.nursingRecord(PID, TIME))).isEqualTo(1);
         assertThat(lockCount(LockKeys.nursingRecord(PID, targetTime))).isEqualTo(1);
+        assertThat(lockCount(LockKeys.patientNursingReport(PID))).isEqualTo(1);
         verify(invalidation).updateLatestDataTime(
             eq(PID), eq(DEPT_ID), eq(TIME), eq(TIME), any());
         if (hoursToMove != 0) {
@@ -803,6 +804,8 @@ class NursingRecordServiceLockTests extends TestsBase {
                 "nursing_record:" + pid + ":%");
             jdbcTemplate.update("DELETE FROM app_transaction_locks WHERE resource_key LIKE ?",
                 "patient_snapshot:" + pid + ":%");
+            jdbcTemplate.update("DELETE FROM app_transaction_locks WHERE resource_key = ?",
+                LockKeys.patientNursingReport(pid));
         }
     }
 

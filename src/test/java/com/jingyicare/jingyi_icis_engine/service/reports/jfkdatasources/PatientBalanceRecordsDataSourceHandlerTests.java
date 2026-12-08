@@ -148,7 +148,9 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
         order.verify(ctx.patientMonMetaService).listPatientMonitoringGroups(
             10001L, "patient-dept", 1, List.of(), "42");
         order.verify(ctx.lockExecutor).execute(
-            eq(List.of(LockKeys.medicationOrderGroup(10001L))), any());
+            eq(List.of(LockKeys.medicationOrderGroup(10001L),
+                LockKeys.patientMonitoringRecord(10001L),
+                LockKeys.patientNursingReport(10001L))), any());
         order.verify(ctx.patientMonitoringService).getMonitoringRecordsWithMedicationLock(
             10001L, "patient-dept", 1, balanceStart, balanceEnd, false, List.of(), "42");
         order.verify(ctx.balanceCalculator).storeGroupRecordsStats(any());
@@ -174,7 +176,9 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
 
         assertThat(handler.monitoringGroupPatientId(request)).isEqualTo(10001L);
         assertThat(handler.transactionLockKeys(request))
-            .containsExactly(LockKeys.medicationOrderGroup(10001L));
+            .containsExactly(LockKeys.medicationOrderGroup(10001L),
+                LockKeys.patientMonitoringRecord(10001L),
+                LockKeys.patientNursingReport(10001L));
         Pair<ReturnCode, JfkDataSourcePB> result =
             handler.handleWithPatientMonitoringGroupLock(request);
 

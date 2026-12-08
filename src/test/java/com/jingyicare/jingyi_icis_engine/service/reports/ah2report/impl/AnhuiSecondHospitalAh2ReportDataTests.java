@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.DeptMonitoringGroup;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
+import com.jingyicare.jingyi_icis_engine.entity.reports.PatientNursingReport;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.Ah2PageDataPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.Ah2RowBlockPB;
@@ -21,14 +22,15 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.DeptMonitoringGroupRepository;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringGroupRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
+import com.jingyicare.jingyi_icis_engine.repository.reports.PatientNursingReportRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
-import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2NursingReportCacheService;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2PageData;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2PdfContext;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
+import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 @Transactional
@@ -74,7 +76,9 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
                 .setTsIso8601(TimeUtils.toIso8601String(startUtc, "UTC"))
                 .setIsSummaryRow(true).addSummary("缓存汇总"))
             .build();
-        cacheService.updateLastProcessedAt(patientId, day, cachedData, startUtc.plusHours(1));
+        reportRepo.save(PatientNursingReport.builder().pid(patientId)
+            .effectiveTimeMidnight(day).dataPb(ProtoUtils.encodeAh2PageData(cachedData))
+            .lastProcessedAt(startUtc.plusHours(1)).build());
         assertThat(patientGroupRepo.findByPidAndIsDeletedFalse(patientId)).isEmpty();
 
         Ah2PdfContext ctx = new Ah2PdfContext();
@@ -87,15 +91,17 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
             assertThat(page.rowBlocks).anyMatch(row -> row.summary.contains("缓存汇总")));
         assertThat(patientGroupRepo.findByPidAndIsDeletedFalse(patientId)).isEmpty();
         assertThat(jdbcTemplate.queryForObject(
-            "SELECT COUNT(*) FROM app_transaction_locks WHERE resource_key = ?",
-            Integer.class, LockKeys.medicationOrderGroup(patientId))).isZero();
+            "SELECT COUNT(*) FROM app_transaction_locks WHERE resource_key IN (?, ?, ?)",
+            Integer.class, LockKeys.medicationOrderGroup(patientId),
+            LockKeys.patientMonitoringRecord(patientId),
+            LockKeys.patientNursingReport(patientId))).isZero();
     }
 
     @Autowired private AnhuiSecondHospitalAh2ReportData reportData;
-    @Autowired private Ah2NursingReportCacheService cacheService;
     @Autowired private ConfigProtoService protoService;
     @Autowired private DeptMonitoringGroupRepository deptGroupRepo;
     @Autowired private PatientMonitoringGroupRepository patientGroupRepo;
     @Autowired private PatientRecordRepository patientRepo;
+    @Autowired private PatientNursingReportRepository reportRepo;
     @Autowired private JdbcTemplate jdbcTemplate;
 }

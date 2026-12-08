@@ -133,12 +133,11 @@ class LockKeysTests {
 
     @Test
     void shouldScopePatientMonitoringConfigurationToOneKey() {
-        LocalDateTime time = LocalDateTime.of(2026, 11, 19, 12, 0);
         assertThat(LockKeys.patientMonitoringGroups(42L))
             .isEqualTo("patient_monitoring_groups:42")
             .isNotEqualTo(LockKeys.patientMonitoringGroups(43L))
             .isNotEqualTo(LockKeys.deptMonitoringGroup("42"))
-            .isNotEqualTo(LockKeys.patientMonitoringRecord(42L, "gcs", time));
+            .isNotEqualTo(LockKeys.patientMonitoringRecord(42L));
     }
 
     @Test
@@ -203,9 +202,20 @@ class LockKeysTests {
             .isEqualTo("patient_score:42:gcs:" + databaseTime)
             .isNotEqualTo(LockKeys.patientScore(43L, "gcs", time))
             .isNotEqualTo(LockKeys.patientScore(42L, "rass", time))
-            .isNotEqualTo(LockKeys.patientMonitoringRecord(42L, "gcs", time));
-        assertThat(LockKeys.patientMonitoringRecord(42L, "gcs", time))
-            .isEqualTo("patient_monitoring_record:42:gcs:" + databaseTime);
+            .isNotEqualTo(LockKeys.patientMonitoringRecord(42L));
+        assertThat(LockKeys.patientMonitoringRecord(42L))
+            .isEqualTo("patient_monitoring_record:42")
+            .isNotEqualTo(LockKeys.patientMonitoringRecord(43L))
+            .isNotEqualTo(LockKeys.medicationOrderGroup(42L));
+    }
+
+    @Test
+    void shouldScopeNursingReportLockByPatient() {
+        assertThat(LockKeys.patientNursingReport(42L))
+            .isEqualTo("patient_nursing_reports:42")
+            .isNotEqualTo(LockKeys.patientNursingReport(43L))
+            .isNotEqualTo(LockKeys.patientMonitoringRecord(42L))
+            .isNotEqualTo(LockKeys.medicationOrderGroup(42L));
     }
 
     @Test
@@ -225,12 +235,6 @@ class LockKeysTests {
             .isThrownBy(() -> LockKeys.patientScore(42L, " ", time));
         assertThatIllegalArgumentException()
             .isThrownBy(() -> LockKeys.patientScore(42L, "gcs", null));
-        assertThatIllegalArgumentException()
-            .isThrownBy(() -> LockKeys.patientMonitoringRecord(-1L, "gcs", time));
-        assertThatIllegalArgumentException()
-            .isThrownBy(() -> LockKeys.patientMonitoringRecord(42L, null, time));
-        assertThatIllegalArgumentException()
-            .isThrownBy(() -> LockKeys.patientMonitoringRecord(42L, "gcs", null));
     }
 
     @ParameterizedTest
@@ -238,6 +242,8 @@ class LockKeysTests {
     void shouldRejectNonPositivePatientIds(long pid) {
         assertThatIllegalArgumentException().isThrownBy(() ->
             LockKeys.patientMonitoringGroups(pid));
+        assertThatIllegalArgumentException().isThrownBy(() ->
+            LockKeys.patientMonitoringRecord(pid));
         assertThatIllegalArgumentException().isThrownBy(() ->
             LockKeys.patientNursingReport(pid));
         assertThatIllegalArgumentException().isThrownBy(() ->

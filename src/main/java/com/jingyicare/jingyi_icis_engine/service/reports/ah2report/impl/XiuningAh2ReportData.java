@@ -658,8 +658,11 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         List<MonitoringGroupBetaPB> groupBetaList = patientMonMetaService
             .listPatientMonitoringGroups(
                 pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, accountId);
-        // 取得分组布局后，再持患者用药锁开启当天出入量读写的事务。
-        lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(pid)), () -> {
+        // 分组布局准备后，统一取得当天出入量和护理单失效所需的锁。
+        List<String> lockKeys = List.of(
+            LockKeys.medicationOrderGroup(pid), LockKeys.patientMonitoringRecord(pid),
+            LockKeys.patientNursingReport(pid));
+        lockExecutor.execute(lockKeys, () -> {
             appendBalanceSummaryRows(
                 ctx, pid, deptId, shiftStartUtc, dataEndUtc, shiftEndUtc, accountId, groupBetaList,
                 rows);

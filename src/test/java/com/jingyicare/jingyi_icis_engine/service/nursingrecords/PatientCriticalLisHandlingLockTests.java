@@ -36,6 +36,7 @@ import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
+import com.jingyicare.jingyi_icis_engine.utils.Consts;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
@@ -105,7 +106,7 @@ class PatientCriticalLisHandlingLockTests extends TestsBase {
     }
 
     @Test
-    void saveAndDeleteShareThePatientLockAndOnlySyncWaitsForTheReportLock() throws Exception {
+    void savingAndDeletingLinkedNursingRecordWaitForTheReportLock() throws Exception {
         GetPatientCriticalLisHandlingsResp queried = asAdmin(this::query);
         assertThat(queried.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertThat(queried.getRecordCount()).isEqualTo(1);
@@ -138,16 +139,43 @@ class PatientCriticalLisHandlingLockTests extends TestsBase {
         assertThat(reportTime).isAfter(initialReportTime);
 
         GenericResp deleted = runBehindLock(
-            LockKeys.patientCriticalLis(PID), 1, () -> delete(handlingId), () -> {
+            LockKeys.patientNursingReport(PID), 1, () -> delete(handlingId), () -> {
                 assertThat(linkedHandlingId(resultId)).isEqualTo(handlingId);
                 assertThat(activeNursingRecordCount(handlingId)).isEqualTo(1);
             }).getFirst();
         assertThat(deleted.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertThat(linkedHandlingId(resultId)).isZero();
         assertThat(activeNursingRecordCount(handlingId)).isZero();
-        assertThat(latestReportTime()).isEqualTo(reportTime);
+        LocalDateTime deletedAt = latestReportTime();
+        assertThat(deletedAt).isAfter(reportTime);
         GenericResp repeated = asAdmin(() -> delete(handlingId));
         assertThat(repeated.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(latestReportTime()).isEqualTo(deletedAt);
+    }
+
+    @Test
+    void deletingHandlingInvalidatesTheLinkedNursingRecordAtTheCutoff() throws Exception {
+        SyncedFixture fixture = seedSyncedNursing();
+        LocalDateTime midnight = TimeUtils.getLocalMidnightUtc(TIME, protoService.getZoneId());
+        LocalDateTime cutoff = midnight.plusHours(Consts.DEFAULT_SHIFT_START_HOUR);
+        LocalDateTime previousMidnight = midnight.minusDays(1);
+        LocalDateTime otherMidnight = midnight.plusDays(2);
+        jdbc.update("UPDATE nursing_records SET effective_time = ? WHERE id = ?",
+            cutoff, fixture.nursingId());
+        jdbc.update("UPDATE patient_critical_lis_handlings SET effective_time = ? WHERE id = ?",
+            cutoff.plusDays(2), fixture.handlingId());
+        jdbc.update("""
+            INSERT INTO patient_nursing_reports (pid, effective_time_midnight)
+            VALUES (?, ?), (?, ?)
+            """, PID, previousMidnight, PID, otherMidnight);
+
+        assertThat(asAdmin(() -> delete(fixture.handlingId())).getRt().getCode())
+            .isEqualTo(StatusCode.OK_VALUE);
+        assertThat(jdbc.queryForList("""
+            SELECT effective_time_midnight FROM patient_nursing_reports
+            WHERE pid = ? AND latest_data_time IS NOT NULL
+            ORDER BY effective_time_midnight
+            """, LocalDateTime.class, PID)).containsExactly(previousMidnight, midnight);
     }
 
     @ParameterizedTest

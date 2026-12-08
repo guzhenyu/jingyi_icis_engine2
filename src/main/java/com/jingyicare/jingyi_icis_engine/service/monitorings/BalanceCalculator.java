@@ -562,6 +562,7 @@ public class BalanceCalculator {
     }
 
     // 由调用方持患者观察记录锁，保存小时和日汇总。
+    @Transactional(propagation = Propagation.MANDATORY)
     public void storeGroupRecordsStats(GetGroupRecordsListArgs args) {
         if (storeGroupRecordsStats(args, false, List.of())) {
             pnrUtils.updateLatestDataTime(

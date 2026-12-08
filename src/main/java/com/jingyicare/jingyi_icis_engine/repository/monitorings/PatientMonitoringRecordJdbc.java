@@ -10,10 +10,18 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.springframework.jdbc.core.JdbcTemplate;
+
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 
 public final class PatientMonitoringRecordJdbc {
     private PatientMonitoringRecordJdbc() {}
+
+    public static Long findActivePatientIdById(JdbcTemplate jdbcTemplate, long recordId) {
+        return jdbcTemplate.query("""
+            SELECT pid FROM patient_monitoring_records WHERE id = ? AND is_deleted = false
+            """, rs -> rs.next() ? rs.getLong(1) : null, recordId);
+    }
 
     public static List<PatientMonitoringRecord> findActiveInRange(
         Connection conn, long pid, String paramCode, LocalDateTime start, LocalDateTime end

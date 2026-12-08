@@ -259,9 +259,7 @@ class ScoreMetadataServiceTests extends TestsBase {
         assertThat(monitoring.findByPidAndIsDeletedFalse(PID)).isEmpty();
         assertThat(count("patient_snapshots")).isZero();
         verifyNoInteractions(calculator);
-        assertThat(jdbc.queryForObject("""
-            SELECT COUNT(*) FROM app_transaction_locks WHERE resource_key LIKE ?
-            """, Integer.class, "%:" + PID + ":%")).isZero();
+        assertThat(patientLockKeys()).isEmpty();
         LocalDateTime ignoredBoundary = status < 2 ? TIME.plusDays(2) : TIME.minusDays(4);
         assertThat(write("ADD", request(ignoredBoundary))).isEqualTo(StatusCode.OK_VALUE);
     }
@@ -291,9 +289,7 @@ class ScoreMetadataServiceTests extends TestsBase {
         jdbc.update("DELETE FROM patient_records WHERE id = ?", PID);
         assertThat(write(mode, record)).isEqualTo(StatusCode.PATIENT_NOT_FOUND_VALUE);
         verifyNoInteractions(calculator);
-        assertThat(jdbc.queryForObject("""
-            SELECT COUNT(*) FROM app_transaction_locks WHERE resource_key LIKE ?
-            """, Integer.class, "%:" + PID + ":%")).isZero();
+        assertThat(patientLockKeys()).isEmpty();
     }
 
     @Test
@@ -323,13 +319,12 @@ class ScoreMetadataServiceTests extends TestsBase {
             PID, PARAM, TIME)).isEmpty();
         assertThat(active(moved).getId()).isEqualTo(id);
         assertThat(linked(moved).getParamValueStr()).isEqualTo("15分");
-        assertThat(jdbc.queryForList("""
-            SELECT resource_key FROM app_transaction_locks WHERE resource_key LIKE ?
-            """, String.class, "%:" + PID + ":%"))
+        assertThat(patientLockKeys())
             .contains(LockKeys.patientScore(PID, CODE, TIME),
                 LockKeys.patientScore(PID, CODE, moved),
-                LockKeys.patientMonitoringRecord(PID, PARAM, TIME),
-                LockKeys.patientMonitoringRecord(PID, PARAM, moved));
+                LockKeys.patientMonitoringRecord(PID), LockKeys.patientNursingReport(PID))
+            .filteredOn(key -> key.startsWith("patient_monitoring_record:"))
+            .containsExactly(LockKeys.patientMonitoringRecord(PID));
         assertMarked(TIME);
         assertMarked(moved);
         assertThat(snapshots.get(PID, oldDates, false).getSecond())
@@ -398,7 +393,7 @@ class ScoreMetadataServiceTests extends TestsBase {
         ExecutorService pool = Executors.newFixedThreadPool(3);
         try {
             Future<?> holder = pool.submit(() -> executor.execute(
-                List.of(LockKeys.patientScore(PID, CODE, TIME)), () -> {
+                List.of(LockKeys.patientNursingReport(PID)), () -> {
                     locked.countDown();
                     await(release);
                     return null;
@@ -463,11 +458,9 @@ class ScoreMetadataServiceTests extends TestsBase {
         assertThat(linked.getEffectiveTime()).isEqualTo(moved);
         assertThat(linked.getDeletedBy()).isEqualTo(deleted.getDeletedBy());
         assertThat(linked.getDeletedAt()).isEqualTo(deleted.getDeletedAt());
-        assertThat(jdbc.queryForList("""
-            SELECT resource_key FROM app_transaction_locks WHERE resource_key LIKE ?
-            """, String.class, "%:" + PID + ":%"))
+        assertThat(patientLockKeys())
             .contains(LockKeys.patientScore(PID, CODE, moved.truncatedTo(ChronoUnit.MINUTES)),
-                LockKeys.patientMonitoringRecord(PID, PARAM, moved));
+                LockKeys.patientMonitoringRecord(PID));
         assertMarked(moved);
     }
 
@@ -830,7 +823,7 @@ class ScoreMetadataServiceTests extends TestsBase {
         try {
             Future<?> holder = pool.submit(() -> executor.execute(List.of(
                 LockKeys.patientScore(PID, CODE, TIME),
-                LockKeys.patientMonitoringRecord(PID, PARAM, TIME)), () -> {
+                LockKeys.patientMonitoringRecord(PID)), () -> {
                     locked.countDown();
                     await(release);
                     jdbc.update("UPDATE patient_scores SET note = ? WHERE id = ?", "并发修改", id);
@@ -1017,31 +1010,28 @@ class ScoreMetadataServiceTests extends TestsBase {
         assertThat(active(TIME).getId()).isEqualTo(original.getId());
         assertThat(monitoring.findById(previous.getId()).orElseThrow().getIsDeleted()).isTrue();
         assertThat(linked(TIME).getParamValueStr()).isEqualTo("15分");
-        assertThat(jdbc.queryForList("""
-            SELECT resource_key FROM app_transaction_locks WHERE resource_key LIKE ?
-            """, String.class, "%:" + PID + ":%"))
+        assertThat(patientLockKeys())
             .contains(LockKeys.patientScore(PID, CODE, TIME),
-                LockKeys.patientMonitoringRecord(PID, PARAM, oldTime),
-                LockKeys.patientMonitoringRecord(PID, PARAM, TIME))
+                LockKeys.patientMonitoringRecord(PID), LockKeys.patientNursingReport(PID))
             .doesNotContain(LockKeys.patientScore(PID, CODE, oldTime));
     }
 
     @Test
-    void deleteKeepsLegacyTimeForLinkedMonitoringAndDoesNotPlanMinuteMigration() {
+    void deleteKeepsLegacyTimeAndLeavesTheMinuteMonitoringRecordUntouched() {
         LocalDateTime oldTime = TIME.plusSeconds(35);
         PatientScore original = seed(oldTime, CODE);
         PatientMonitoringRecord previous = monitoring.save(PatientMonitoringRecord.builder()
             .pid(PID).deptId(DEPT).monitoringParamCode(PARAM).effectiveTime(oldTime)
             .paramValue("历史观察值").source("").modifiedAt(TIME).isDeleted(false).build());
+        PatientMonitoringRecord atMinute = monitoring.save(
+            previous.toBuilder().id(null).effectiveTime(TIME).build());
         assertThat(delete(original.getId(), true)).isEqualTo(StatusCode.OK_VALUE);
         assertThat(scores.findById(original.getId()).orElseThrow().getIsDeleted()).isTrue();
         assertThat(monitoring.findById(previous.getId()).orElseThrow().getIsDeleted()).isTrue();
-        assertThat(jdbc.queryForList("""
-            SELECT resource_key FROM app_transaction_locks WHERE resource_key LIKE ?
-            """, String.class, "%:" + PID + ":%"))
+        assertThat(monitoring.findById(atMinute.getId()).orElseThrow().getIsDeleted()).isFalse();
+        assertThat(patientLockKeys())
             .contains(LockKeys.patientScore(PID, CODE, TIME),
-                LockKeys.patientMonitoringRecord(PID, PARAM, oldTime))
-            .doesNotContain(LockKeys.patientMonitoringRecord(PID, PARAM, TIME));
+                LockKeys.patientMonitoringRecord(PID));
     }
 
     private int write(String mode, ScoreGroupPB record) {
@@ -1138,6 +1128,14 @@ class ScoreMetadataServiceTests extends TestsBase {
 
     private String iso(LocalDateTime time) { return time.atOffset(ZoneOffset.UTC).toString(); }
 
+    private List<String> patientLockKeys() {
+        return jdbc.queryForList("""
+            SELECT resource_key FROM app_transaction_locks
+            WHERE resource_key LIKE ? OR resource_key IN (?, ?)
+            """, String.class, "%:" + PID + ":%", LockKeys.patientMonitoringRecord(PID),
+            LockKeys.patientNursingReport(PID));
+    }
+
     private void clean() {
         jdbc.update("DELETE FROM balance_stats_shifts WHERE dept_id IN (?, ?)",
             DEPT, DEPT + "-moved");
@@ -1150,8 +1148,10 @@ class ScoreMetadataServiceTests extends TestsBase {
         }
         jdbc.execute("DROP INDEX IF EXISTS score_tests_score_unique");
         jdbc.execute("DROP INDEX IF EXISTS score_tests_monitor_unique");
-        jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key LIKE ?",
-            "%:" + PID + ":%");
+        jdbc.update("DELETE FROM app_transaction_locks "
+            + "WHERE resource_key LIKE ? OR resource_key IN (?, ?)",
+            "%:" + PID + ":%", LockKeys.patientMonitoringRecord(PID),
+            LockKeys.patientNursingReport(PID));
     }
 
     private static final long PID = 9_620_041L;

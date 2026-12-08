@@ -356,12 +356,18 @@ public class PatientCriticalLisHandlingService {
                 .build();
         }
         int handlingId = req.getId();
-        Supplier<Long> findPatientId = () ->
-            PatientCriticalLisHandlingJdbc.findActivePatientId(jdbcTemplate, handlingId);
-        return lockExecutor.executePlannedIfPresent(findPatientId,
-            pid -> List.of(LockKeys.patientCriticalLis(pid)),
-            pid -> Objects.equals(pid, findPatientId.get()),
-            pid -> deletePatientCriticalLisHandling(handlingId, account),
+        Supplier<PatientCriticalLisHandlingJdbc.DeleteTarget> findTarget = () ->
+            PatientCriticalLisHandlingJdbc.findDeleteTarget(jdbcTemplate, handlingId);
+        return lockExecutor.executePlannedIfPresent(findTarget,
+            target -> {
+                long pid = target.patientId();
+                String criticalLisKey = LockKeys.patientCriticalLis(pid);
+                return target.hasNursingRecord()
+                    ? List.of(criticalLisKey, LockKeys.patientNursingReport(pid))
+                    : List.of(criticalLisKey);
+            },
+            target -> target.equals(findTarget.get()),
+            target -> deletePatientCriticalLisHandling(handlingId, account),
             ReturnCodeUtils.genericResponse(
                 ReturnCodeUtils.getReturnCode(statusCodeMsgList, StatusCode.OK)));
     }
@@ -406,6 +412,10 @@ public class PatientCriticalLisHandlingService {
             nursingRecord.setDeletedBy(account.autoAcctId());
             nursingRecord.setDeletedAt(now);
             recordRepo.save(nursingRecord);
+            // AH2 护理记录包含班日结束时点，边界处同时失效相邻统计日。
+            LocalDateTime time = nursingRecord.getEffectiveTime();
+            pnrUtils.updateLatestDataTime(handling.getPid(), handling.getDeptId(),
+                time.minusNanos(1), time, now);
         }
 
         return GenericResp.newBuilder()

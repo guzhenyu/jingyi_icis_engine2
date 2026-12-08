@@ -24,6 +24,7 @@ record ScoreLockPlan(
         String accountId, String accountName
     ) {
         List<String> keys = new ArrayList<>(snapshotPlan.resourceKeys());
+        keys.add(LockKeys.patientNursingReport(pid));
         if (record != null) {
             addKeys(record.getPid(), record.getScoreGroupCode(),
                 record.getEffectiveTime(), paramCode, keys /* OUT */);
@@ -42,7 +43,7 @@ record ScoreLockPlan(
         Long pid, String code, LocalDateTime time, String paramCode, List<String> keys /* OUT */
     ) {
         keys.add(LockKeys.patientScore(pid, code, time.truncatedTo(ChronoUnit.MINUTES)));
-        if (paramCode != null) keys.add(LockKeys.patientMonitoringRecord(pid, paramCode, time));
+        if (paramCode != null) keys.add(LockKeys.patientMonitoringRecord(pid));
     }
 
     boolean matches(PatientScore current) {

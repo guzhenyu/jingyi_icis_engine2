@@ -23,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.jingyicare.jingyi_icis_engine.entity.medications.*;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.*;
+import com.jingyicare.jingyi_icis_engine.entity.reports.PatientNursingReport;
 import com.jingyicare.jingyi_icis_engine.entity.users.RbacDepartment;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
@@ -32,6 +33,7 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
+import com.jingyicare.jingyi_icis_engine.repository.reports.PatientNursingReportRepository;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.WebApiService;
@@ -109,24 +111,53 @@ public class PatientMonitoringServiceTests extends TestsBase {
         patient = patientRepo.save(patient);
         final Long pid = patient.getId();
 
+        LocalDateTime cutoffLocal = LocalDateTime.of(
+            2024, 11, 22, Consts.DEFAULT_SHIFT_START_HOUR, 0, 30);
+        LocalDateTime cutoffUtc = TimeUtils.getUtcFromLocalDateTime(cutoffLocal, ZONE_ID);
         AddPatientMonitoringTimePointsReq addReq = AddPatientMonitoringTimePointsReq.newBuilder()
             .setPid(pid).setDeptId(deptId)
             .addTimePointIso8601(TimeUtils.toIso8601String(LocalDateTime.of(2024, 11, 22, 0, 10), ZONE_ID))
             .addTimePointIso8601(TimeUtils.toIso8601String(LocalDateTime.of(2024, 11, 22, 0, 20), ZONE_ID))
             .addTimePointIso8601(TimeUtils.toIso8601String(LocalDateTime.of(2024, 11, 22, 0, 30), ZONE_ID))
             .addTimePointIso8601(TimeUtils.toIso8601String(LocalDateTime.of(2024, 11, 22, 0, 40), ZONE_ID))
-            .addTimePointIso8601(TimeUtils.toIso8601String(LocalDateTime.of(2024, 11, 22, 0, 50), ZONE_ID))
+            .addTimePointIso8601(TimeUtils.toIso8601StringWithSeconds(cutoffUtc, ZONE_ID))
             .build();
         String reqStr = ProtoUtils.protoToJson(addReq);
         AddPatientMonitoringTimePointsResp addResp = patientMonitoringService.addPatientMonitoringTimePoints(reqStr);
         assertThat(addResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
         assertThat(addResp.getIdList()).hasSize(5);
 
+        PatientMonitoringRecord record = patientMonitoringRecordRepo.save(
+            PatientMonitoringRecord.builder().pid(pid).deptId(deptId).effectiveTime(cutoffUtc)
+                .monitoringParamCode("test_time_point").paramValue("record").source("manual")
+                .modifiedAt(cutoffUtc).build());
+        LocalDateTime midnight = TimeUtils.getLocalMidnightUtc(cutoffUtc, ZONE_ID);
+        LocalDateTime previousMidnight = TimeUtils.getLocalMidnightUtc(
+            TimeUtils.getUtcFromLocalDateTime(cutoffLocal.minusDays(1), ZONE_ID), ZONE_ID);
+        LocalDateTime nextMidnight = TimeUtils.getLocalMidnightUtc(
+            TimeUtils.getUtcFromLocalDateTime(cutoffLocal.plusDays(1), ZONE_ID), ZONE_ID);
+        LocalDateTime cachedAt = cutoffUtc.plusDays(2);
+        List<PatientNursingReport> cached = nursingReportRepo.saveAll(
+            List.of(previousMidnight, midnight, nextMidnight).stream()
+                .map(day -> PatientNursingReport.builder().pid(pid).effectiveTimeMidnight(day)
+                    .lastProcessedAt(cachedAt).latestDataTime(cachedAt).build())
+                .toList());
+
         DeletePatientMonitoringTimePointsReq deleteReq = DeletePatientMonitoringTimePointsReq.newBuilder()
             .setId(addResp.getId(4)).build();
         reqStr = ProtoUtils.protoToJson(deleteReq);
         GenericResp deleteResp = patientMonitoringService.deletePatientMonitoringTimePoints(reqStr);
         assertThat(deleteResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
+        assertThat(patientMonitoringTimePointRepo.findById(deleteReq.getId()).orElseThrow()
+            .getIsDeleted()).isTrue();
+        assertThat(patientMonitoringRecordRepo.findById(record.getId()).orElseThrow()
+            .getIsDeleted()).isTrue();
+        for (PatientNursingReport report : cached.subList(0, 2)) {
+            assertThat(nursingReportRepo.findById(report.getId()).orElseThrow()
+                .getLatestDataTime()).isAfter(cachedAt);
+        }
+        assertThat(nursingReportRepo.findById(cached.getLast().getId()).orElseThrow()
+            .getLatestDataTime()).isEqualTo(cachedAt);
 
         GetPatientMonitoringGroupsReq req = GetPatientMonitoringGroupsReq.newBuilder()
             .setPid(pid).setDeptId(deptId).setGroupType(MonEnums.GROUP_TYPE_MONITORING)
@@ -698,6 +729,7 @@ public class PatientMonitoringServiceTests extends TestsBase {
     private final RbacDepartmentRepository rbacDepartmentRepo;
 
     @Autowired private LockExecutor lockExecutor;
+    @Autowired private PatientNursingReportRepository nursingReportRepo;
 
     private PatientTestUtils patientTestUtils;
     private MedicationTestUtils medTestUtils;

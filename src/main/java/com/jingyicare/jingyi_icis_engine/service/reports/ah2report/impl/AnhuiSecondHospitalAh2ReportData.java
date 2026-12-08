@@ -607,7 +607,9 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
             .listPatientMonitoringGroups(
                 pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, accountId);
 
-        return lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(pid)),
+        return lockExecutor.execute(
+            List.of(LockKeys.medicationOrderGroup(pid), LockKeys.patientMonitoringRecord(pid),
+                LockKeys.patientNursingReport(pid)),
             () -> generateDailyData(
                 ctx, pid, deptId, midnightUtc, shiftStartUtc, shiftEndUtc, accountId, nowUtc,
                 dischargeTimeUtc, groupBetaList));

@@ -7,6 +7,7 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -64,7 +65,8 @@ public class PatientMonitoringService {
         @Autowired PatientTargetDailyBalanceRepository targetDailyBalanceRepo,
         @Autowired PatientMonitoringTimePointRepository timePointRepository,
         @Autowired PatientMonitoringRecordStatsDailyRepository dailyStatsRepository,
-        LockExecutor lockExecutor
+        LockExecutor lockExecutor,
+        JdbcTemplate jdbcTemplate
     ) {
         this.ZONE_ID = protoService.getConfig().getZoneId();
         this.protoService = protoService;
@@ -87,6 +89,7 @@ public class PatientMonitoringService {
         this.timePointRepository = timePointRepository;
         this.dailyStatsRepository = dailyStatsRepository;
         this.lockExecutor = lockExecutor;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     public static class GetMonitoringRecordsResult {
@@ -119,7 +122,14 @@ public class PatientMonitoringService {
                 .setRt(protoService.getReturnCode(prepared.getFirst()))
                 .build();
         }
-        return collectMonitoringRecords(prepared.getSecond(), false);
+        PreparedMonitoringRecordsQuery query = prepared.getSecond();
+        long pid = query.pid();
+        List<String> keys = new ArrayList<>(List.of(
+            LockKeys.medicationOrderGroup(pid), LockKeys.patientMonitoringRecord(pid)));
+        if (query.groupType() == MonEnums.GROUP_TYPE_BALANCE) {
+            keys.add(LockKeys.patientNursingReport(pid));
+        }
+        return lockExecutor.execute(keys, () -> collectMonitoringRecordsWithMedicationLock(query));
     }
 
     // 事务外准备布局，记录处理可以在调用方的业务事务中执行。
@@ -182,20 +192,14 @@ public class PatientMonitoringService {
     public GetPatientMonitoringRecordsResp collectMonitoringRecordsWithMedicationLock(
         PreparedMonitoringRecordsQuery query
     ) {
-        return collectMonitoringRecords(query, true);
-    }
-
-    private GetPatientMonitoringRecordsResp collectMonitoringRecords(
-        PreparedMonitoringRecordsQuery query, boolean medicationLockHeld
-    ) {
         long pid = query.pid();
         String deptId = query.deptId();
         LocalDateTime startTime = query.startTime();
         LocalDateTime endTime = query.endTime();
         String accountId = query.accountId();
-        GetMonitoringRecordsResult recordsResult = getMonitoringRecords(
+        GetMonitoringRecordsResult recordsResult = getMonitoringRecordsWithMedicationLock(
             pid, deptId, query.groupType(), startTime, endTime, query.syncDeviceData(),
-            query.groups(), accountId, medicationLockHeld);
+            query.groups(), accountId);
         if (recordsResult.statusCode != StatusCode.OK) {
             log.error("Failed to get monitoring records: {}", recordsResult.statusCode);
             return GetPatientMonitoringRecordsResp.newBuilder()
@@ -239,28 +243,20 @@ public class PatientMonitoringService {
             .build();
     }
 
-    // 供事务外的护理快捷项使用，用药入量写入使用独立的患者锁事务。
-    public GetMonitoringRecordsResult getMonitoringRecords(
-        Long pid, String deptId, int groupType, LocalDateTime startTime, LocalDateTime endTime,
-        boolean syncDeviceData, List<MonitoringGroupBetaPB> groupBetaList, String accountId
-    ) {
-        return getMonitoringRecords(pid, deptId, groupType, startTime, endTime,
-            syncDeviceData, groupBetaList, accountId, false);
-    }
-
-    // 报表和用药派生调用方已在外层事务取得患者用药锁。
+    // 调用方已在外层事务取得患者用药锁和观察记录锁。
     public GetMonitoringRecordsResult getMonitoringRecordsWithMedicationLock(
         Long pid, String deptId, int groupType, LocalDateTime startTime, LocalDateTime endTime,
         boolean syncDeviceData, List<MonitoringGroupBetaPB> groupBetaList, String accountId
     ) {
         return getMonitoringRecords(pid, deptId, groupType, startTime, endTime,
-            syncDeviceData, groupBetaList, accountId, true);
+            syncDeviceData, groupBetaList, accountId,
+            medMonitoringService::getPatientMedMonitoringRecords);
     }
 
     private GetMonitoringRecordsResult getMonitoringRecords(
         Long pid, String deptId, int groupType, LocalDateTime startTime, LocalDateTime endTime,
         boolean syncDeviceData, List<MonitoringGroupBetaPB> groupBetaList, String accountId,
-        boolean medicationLockHeld
+        MedicationIntakeWriter intakeWriter
     ) {
         GetMonitoringRecordsResult result = new GetMonitoringRecordsResult();
 
@@ -299,15 +295,7 @@ public class PatientMonitoringService {
         result.customTimePoints = customTimePoints;
 
         // 在患者用药锁下计算并补写入量，再读取观察项记录。
-        Supplier<List<PatientMonitoringRecord>> refreshMedicationIntake = () -> medMonitoringService
-            .getPatientMedMonitoringRecords(
-                pid, deptId, recordsQueryStartUtc, recordsQueryEndUtc, accountId);
-        if (medicationLockHeld) {
-            refreshMedicationIntake.get();
-        } else {
-            lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(pid)),
-                refreshMedicationIntake);
-        }
+        intakeWriter.write(pid, deptId, recordsQueryStartUtc, recordsQueryEndUtc, accountId);
         result.recordList = recordRepository
             .findByPidAndEffectiveTimeRange(pid, recordsQueryStartUtc, recordsQueryEndUtc);
 
@@ -362,7 +350,6 @@ public class PatientMonitoringService {
         balanceCalculator.rebuildGroupRecordsStats(args, days);
     }
 
-    @Transactional
     public AddPatientMonitoringRecordResp addPatientMonitoringRecord(String addPatientMonitoringRecordReqJson) {
         final AddPatientMonitoringRecordReq req;
         try {
@@ -425,8 +412,37 @@ public class PatientMonitoringService {
                     .setRt(protoService.getReturnCode(StatusCode.INVALID_TIME_FORMAT))
                     .build();
         }
-        final Long pid = req.getPid();
-        final PatientRecord patientRecord = patientReader.findById(pid).orElse(null);
+        long pid = req.getPid();
+        if (pid <= 0) {
+            return AddPatientMonitoringRecordResp.newBuilder()
+                .setRt(protoService.getReturnCode(StatusCode.PATIENT_NOT_FOUND)).build();
+        }
+        PatientMonitoringRecord record = PatientMonitoringRecord.builder()
+            .pid(pid)
+            .deptId(deptId)
+            .monitoringParamCode(paramCode)
+            .effectiveTime(effectiveTime)
+            .paramValue(ProtoUtils.encodeMonitoringValue(
+                MonitoringValuePB.newBuilder().setValue(value).addAllValues(values).build()))
+            .paramValueStr(paramValueStr)
+            .unit(valueMeta.getUnit())
+            .deviceId(null)
+            .source("")
+            .note("")
+            .status("")
+            .modifiedBy(account.autoAcctId())
+            .build();
+        return lockExecutor.execute(
+            List.of(LockKeys.patientMonitoringRecord(pid), LockKeys.patientNursingReport(pid)),
+            () -> addPatientMonitoringRecord(record));
+    }
+
+    private AddPatientMonitoringRecordResp addPatientMonitoringRecord(
+        PatientMonitoringRecord record
+    ) {
+        Long pid = record.getPid();
+        LocalDateTime effectiveTime = record.getEffectiveTime();
+        PatientRecord patientRecord = patientReader.findById(pid).orElse(null);
         if (patientRecord == null) {
             log.error("Patient not found.");
             return AddPatientMonitoringRecordResp.newBuilder()
@@ -443,7 +459,7 @@ public class PatientMonitoringService {
 
         PatientMonitoringRecord existingRecord = recordRepository
             .findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
-                pid, req.getParamCode(), effectiveTime
+                pid, record.getMonitoringParamCode(), effectiveTime
             ).orElse(null);
         if (existingRecord != null) {
             log.error("Record already exists for PID: {}, effective_time: {}", pid, effectiveTime);
@@ -452,28 +468,9 @@ public class PatientMonitoringService {
                     .build();
         }
 
-        // Create new record
         LocalDateTime nowUtc = TimeUtils.getNowUtc();
-        PatientMonitoringRecord newRecord = PatientMonitoringRecord.builder()
-            .pid(pid)
-            .deptId(deptId)
-            .monitoringParamCode(paramCode)
-            .effectiveTime(effectiveTime)
-            .paramValue(ProtoUtils.encodeMonitoringValue(MonitoringValuePB.newBuilder()
-                .setValue(value)
-                .addAllValues(values)
-                .build()
-            ))
-            .paramValueStr(paramValueStr)
-            .unit(valueMeta.getUnit()) // Set unit from ValueMetaPB
-            .deviceId(null) // Optionally set device_id
-            .source("") // Optionally derive source
-            .note("") // Optionally set note
-            .status("") // Optionally set status
-            .modifiedBy(account.autoAcctId())
-            .modifiedAt(nowUtc)
-            .build();
-        newRecord = monitoringRecordUtils.saveRecordJdbc(newRecord);
+        record.setModifiedAt(nowUtc);
+        PatientMonitoringRecord newRecord = monitoringRecordUtils.saveRecordJdbc(record);
         if (newRecord == null) {
             log.error("Failed to save new monitoring record for PID: {}", pid);
             return AddPatientMonitoringRecordResp.newBuilder()
@@ -481,17 +478,17 @@ public class PatientMonitoringService {
                     .build();
         }
         // 更新护理单的处理时间（为 打印从首页到尾页都一致的护理单 提效，省二院）
-        pnrUtils.updateLatestDataTime(pid, deptId, effectiveTime, effectiveTime, nowUtc);
+        pnrUtils.updateLatestDataTime(
+            pid, record.getDeptId(), effectiveTime, effectiveTime, nowUtc);
 
         log.info("Successfully added new record for PID: {}, effective_time: {}, by user: {}",
-            req.getPid(), effectiveTime, account.autoAcctId());
+            pid, effectiveTime, record.getModifiedBy());
         return AddPatientMonitoringRecordResp.newBuilder()
                 .setRt(protoService.getReturnCode(StatusCode.OK))
                 .setId(newRecord.getId())
                 .build();
     }
 
-    @Transactional
     public GenericResp updatePatientMonitoringRecord(String updatePatientMonitoringRecordReqJson) {
         final UpdatePatientMonitoringRecordReq req;
         try {
@@ -511,7 +508,15 @@ public class PatientMonitoringService {
                     .build();
         }
 
-        // Fetch the existing record
+        return executeWithMonitoringRecordLocks(req.getId(),
+            () -> updatePatientMonitoringRecord(req, account),
+            StatusCode.PATIENT_MONITORING_RECORD_NOT_EXIST);
+    }
+
+    private GenericResp updatePatientMonitoringRecord(
+        UpdatePatientMonitoringRecordReq req, CurrentAccount account
+    ) {
+        // 取得患者锁后读取最新的观察记录。
         PatientMonitoringRecord existingRecord = recordRepository
             .findByIdAndIsDeletedFalse(req.getId()).orElse(null);
         if (existingRecord == null) {
@@ -587,7 +592,6 @@ public class PatientMonitoringService {
                 .build();
     }
 
-    @Transactional
     public GenericResp deletePatientMonitoringRecord(String deletePatientMonitoringRecordReqJson) {
         // Parse JSON to Proto
         final DeletePatientMonitoringRecordReq req;
@@ -609,12 +613,17 @@ public class PatientMonitoringService {
                     .build();
         }
 
-        // 软删除
-        PatientMonitoringRecord deletedRecord =
-            monitoringRecordUtils.deleteRecord(req.getId(), account.autoAcctId());
+        long recordId = req.getId();
+        return executeWithMonitoringRecordLocks(recordId,
+            () -> deletePatientMonitoringRecord(recordId, account.autoAcctId()), StatusCode.OK);
+    }
+
+    private GenericResp deletePatientMonitoringRecord(long recordId, String accountId) {
+        PatientMonitoringRecord deletedRecord = monitoringRecordUtils.deleteRecord(recordId,
+            accountId);
         if (deletedRecord != null) {
             log.info("Deleted PatientMonitoringRecord ID: {}. User: {}",
-                req.getId(), account.autoAcctId());
+                recordId, accountId);
             // 更新护理单的处理时间（为 打印从首页到尾页都一致的护理单 提效，省二院）
             Long pid = deletedRecord.getPid();
             String deptId = deletedRecord.getDeptId();
@@ -628,7 +637,6 @@ public class PatientMonitoringService {
                 .build();
     }
 
-    @Transactional
     public AddPatientMonitoringTimePointsResp addPatientMonitoringTimePoints(String addPatientMonitoringTimePointsReqJson) {
         // Parse request
         AddPatientMonitoringTimePointsReq req;
@@ -650,9 +658,20 @@ public class PatientMonitoringService {
                 .build();
         }
 
-        // 获取患者信息
-        final Long pid = req.getPid();
-        final PatientRecord patientRecord = patientReader.findById(pid).orElse(null);
+        long pid = req.getPid();
+        if (pid <= 0) {
+            return AddPatientMonitoringTimePointsResp.newBuilder()
+                .setRt(protoService.getReturnCode(StatusCode.PATIENT_NOT_FOUND)).build();
+        }
+        return lockExecutor.execute(List.of(LockKeys.patientMonitoringRecord(pid)),
+            () -> addPatientMonitoringTimePoints(req, account.autoAcctId()));
+    }
+
+    private AddPatientMonitoringTimePointsResp addPatientMonitoringTimePoints(
+        AddPatientMonitoringTimePointsReq req, String accountId
+    ) {
+        long pid = req.getPid();
+        PatientRecord patientRecord = patientReader.findById(pid).orElse(null);
         if (patientRecord == null) {
             log.error("Patient not found.");
             return AddPatientMonitoringTimePointsResp.newBuilder()
@@ -662,7 +681,7 @@ public class PatientMonitoringService {
 
         if (req.getTimePointIso8601Count() <= 0) {
             log.error("No valid time points provided for PID: {} by User: {}",
-                pid, account.autoAcctId());
+                pid, accountId);
             return AddPatientMonitoringTimePointsResp.newBuilder()
                 .setRt(protoService.getReturnCode(StatusCode.MONITORING_TIME_POINTS_EMPTY))
                 .build();
@@ -713,14 +732,14 @@ public class PatientMonitoringService {
                 .pid(pid)
                 .deptId(req.getDeptId())
                 .timePoint(timePoint)
-                .modifiedBy(account.autoAcctId())
+                .modifiedBy(accountId)
                 .modifiedAt(TimeUtils.getNowUtc())
                 .isDeleted(false)
                 .build();
             newTimePoint = timePointRepository.save(newTimePoint);
             existingTimePointMap.put(timePoint, newTimePoint.getId());
             log.info("Added TimePoint: {} for PID: {} by User: {}, newID {}",
-                timePoint, pid, account.autoAcctId(), newTimePoint.getId());
+                timePoint, pid, accountId, newTimePoint.getId());
         }
 
         List<Long> insertedIds = timePointList.stream()
@@ -735,7 +754,6 @@ public class PatientMonitoringService {
             .build();
     }
 
-    @Transactional
     public GenericResp deletePatientMonitoringTimePoints(String deletePatientMonitoringTimePointsReqJson) {
         // Parse request
         DeletePatientMonitoringTimePointsReq req;
@@ -757,11 +775,23 @@ public class PatientMonitoringService {
                 .build();
         }
 
-        // Fetch time point record
-        Optional<PatientMonitoringTimePoint> optionalTimePoint = timePointRepository.findById(req.getId());
+        long timePointId = req.getId();
+        Supplier<Long> findPatientId = () ->
+            PatientMonitoringTimePointJdbc.findActivePatientIdById(jdbcTemplate, timePointId);
+        return lockExecutor.executePlannedIfPresent(findPatientId,
+            pid -> List.of(LockKeys.patientMonitoringRecord(pid),
+                LockKeys.patientNursingReport(pid)),
+            pid -> Objects.equals(pid, findPatientId.get()),
+            pid -> deletePatientMonitoringTimePoints(timePointId, account.autoAcctId()),
+            ReturnCodeUtils.genericResponse(protoService.getReturnCode(StatusCode.OK)));
+    }
+
+    private GenericResp deletePatientMonitoringTimePoints(long timePointId, String accountId) {
+        Optional<PatientMonitoringTimePoint> optionalTimePoint =
+            timePointRepository.findById(timePointId);
         if (optionalTimePoint.isEmpty() || optionalTimePoint.get().getIsDeleted()) {
             log.info("TimePoint ID {} not found or already deleted. User: {}",
-                req.getId(), account.autoAcctId());
+                timePointId, accountId);
             return GenericResp.newBuilder()
                 .setRt(protoService.getReturnCode(StatusCode.OK)) // Deletion is idempotent
                 .build();
@@ -771,7 +801,7 @@ public class PatientMonitoringService {
         LocalDateTime nowUtc = TimeUtils.getNowUtc();
         PatientMonitoringTimePoint timePoint = optionalTimePoint.get();
         timePoint.setIsDeleted(true);
-        timePoint.setDeletedBy(account.autoAcctId());
+        timePoint.setDeletedBy(accountId);
         timePoint.setDeletedAt(nowUtc);
 
         timePointRepository.save(timePoint);
@@ -779,18 +809,38 @@ public class PatientMonitoringService {
         // 删除时间点相关的数据，保存到历史表
         List<PatientMonitoringRecord> recordsToDelete = recordRepository
             .findByPidAndEffectiveTimeAndIsDeletedFalse(timePoint.getPid(), timePoint.getTimePoint());
+        Set<String> affectedDeptIds = new HashSet<>();
         for (PatientMonitoringRecord record : recordsToDelete) {
-            monitoringRecordUtils.markRecordAsDeleted(record, account.autoAcctId(), nowUtc);
+            affectedDeptIds.add(record.getDeptId());
+            monitoringRecordUtils.markRecordAsDeleted(record, accountId, nowUtc);
             log.info("Deleted PatientMonitoringRecord ID: {} by User: {}",
-                record.getId(), account.autoAcctId());
+                record.getId(), accountId);
         }
         recordRepository.saveAll(recordsToDelete);
 
-        log.info("Deleted PatientMonitoringTimePoint ID: {} by User: {}",
-            req.getId(), account.autoAcctId());
+        // AH2 普通观察项查询延伸至统计日结束后的首分钟。
+        LocalDateTime time = timePoint.getTimePoint();
+        for (String deptId : affectedDeptIds) {
+            pnrUtils.updateLatestDataTime(timePoint.getPid(), deptId, time.minusMinutes(1), time,
+                nowUtc);
+        }
+
+        log.info("Deleted PatientMonitoringTimePoint ID: {} by User: {}", timePointId, accountId);
         return GenericResp.newBuilder()
             .setRt(protoService.getReturnCode(StatusCode.OK))
             .build();
+    }
+
+    private GenericResp executeWithMonitoringRecordLocks(
+        long recordId, Supplier<GenericResp> action, StatusCode missingStatus
+    ) {
+        Supplier<Long> findPatientId = () ->
+            PatientMonitoringRecordJdbc.findActivePatientIdById(jdbcTemplate, recordId);
+        return lockExecutor.executePlannedIfPresent(findPatientId,
+            pid -> List.of(LockKeys.patientMonitoringRecord(pid), LockKeys.patientNursingReport(pid)),
+            pid -> Objects.equals(pid, findPatientId.get()),
+            pid -> action.get(), ReturnCodeUtils.genericResponse(
+                protoService.getReturnCode(missingStatus)));
     }
 
     // apacheII 评分模块中调用
@@ -972,6 +1022,13 @@ public class PatientMonitoringService {
         return ValueMetaUtils.extractAndFormatParamValue(genericValue, valueMeta) + valueMeta.getUnit();
     }
 
+    @FunctionalInterface
+    private interface MedicationIntakeWriter {
+        void write(
+            Long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc, String accountId
+        );
+    }
+
     public record PreparedMonitoringRecordsQuery(
         long pid,
         String deptId,
@@ -1009,4 +1066,5 @@ public class PatientMonitoringService {
     private final PatientMonitoringTimePointRepository timePointRepository;
     private final PatientMonitoringRecordStatsDailyRepository dailyStatsRepository;
     private final LockExecutor lockExecutor;
+    private final JdbcTemplate jdbcTemplate;
 }

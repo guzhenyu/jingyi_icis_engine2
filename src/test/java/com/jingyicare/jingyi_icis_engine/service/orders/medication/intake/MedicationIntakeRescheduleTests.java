@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyCollection;
+import static org.mockito.Mockito.anyList;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.eq;
@@ -21,6 +22,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -75,7 +77,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
 
     @Autowired private ConfigProtoService protoService;
     @Autowired private MedicationExecutionCommands commands;
-    @Autowired private PatientMonitoringService monitoringService;
+    @SpyBean private PatientMonitoringService monitoringService;
     @Autowired private DeptMonMetaService deptMonMetaService;
     @Autowired private PatientRecordRepository patientRepo;
     @Autowired private AdministrationRouteRepository routeRepo;
@@ -552,6 +554,92 @@ class MedicationIntakeRescheduleTests extends TestsBase {
         assertThat(statRepo.findByExeRecordId(newRecordId))
             .extracting(MedicationExecutionRecordStat::getConsumedMl).containsExactly(80.0);
         assertThat(reportLatestDataTime(midnight)).isAfter(DAY);
+    }
+
+    @Test
+    void deletingTheSameMonitoringTimePointWaitsForMedicationRebuild() throws Exception {
+        long patientId = patient.getId();
+        LocalDateTime hour = at(14, 0);
+        String gastricCode = "reschedule_gastric";
+        int gastricIntakeType = protoService.getConfig().getMedication().getIntakeTypes()
+            .getIntakeTypeList().stream()
+            .filter(type -> type.getMonitoringParamCode().equals("gastric_intake"))
+            .findFirst().orElseThrow().getId();
+        routeRepo.save(MedicationTestUtils.newAdministrationRoute(
+            DEPT_ID, gastricCode, gastricCode, false, ADMINISTRATION_ROUTE_GROUP_OTHERS,
+            gastricIntakeType, true));
+
+        MedicationExecutionRecord gastric = recordRepo.findById(newExecution(false, 3000))
+            .orElseThrow();
+        gastric.setAdministrationRouteCode(gastricCode);
+        gastric.setAdministrationRouteName(gastricCode);
+        recordRepo.save(gastric);
+        saveAction(gastric.getId(), 0, ACTION_TYPE_COMPLETE, at(14, 20), 40, 0);
+
+        long intravenousId = newExecution(false, 3000);
+        MedicationExecutionRecordViewPB previous = saveAction(
+            intravenousId, 0, ACTION_TYPE_COMPLETE, at(14, 21), 100, 0);
+        assertThat(monitoringRepo.findByPidAndEffectiveTimeAndIsDeletedFalse(patientId, hour))
+            .extracting(PatientMonitoringRecord::getMonitoringParamCode)
+            .contains("gastric_intake", "intravenous_intake");
+        AddPatientMonitoringTimePointsResp created = monitoringService
+            .addPatientMonitoringTimePoints(ProtoUtils.protoToJson(
+                AddPatientMonitoringTimePointsReq.newBuilder().setPid(patientId).setDeptId(DEPT_ID)
+                    .addTimePointIso8601(TimeUtils.toIso8601String(hour, "UTC")).build()));
+        assertThat(created.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        String deleteRequest = ProtoUtils.protoToJson(
+            DeletePatientMonitoringTimePointsReq.newBuilder().setId(created.getId(0)).build());
+
+        CountDownLatch rebuilding = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        AtomicInteger attempts = new AtomicInteger();
+        PatientMonitoringService monitoringTarget =
+            AopTestUtils.getUltimateTargetObject(monitoringService);
+        doAnswer(call -> {
+            // 暂停在持有患者观察记录锁、尚未重算入量的位置。
+            attempts.incrementAndGet();
+            rebuilding.countDown();
+            assertThat(resume.await(15, TimeUnit.SECONDS)).isTrue();
+            return call.callRealMethod();
+        }).when(monitoringTarget).refreshBalanceGroupRecordStats(
+            eq(patientId), eq(DEPT_ID), any(), any(), any(), anyList(), anyList(), any());
+
+        ExecutorService threads =
+            new DelegatingSecurityContextExecutorService(Executors.newFixedThreadPool(2),
+                SecurityContextHolder.getContext());
+        try {
+            Future<MedicationExecutionRecordViewPB> save = threads.submit(() -> saveAction(
+                intravenousId, lastActionId(previous), ACTION_TYPE_COMPLETE, at(14, 22), 120, 0));
+            assertThat(rebuilding.await(10, TimeUnit.SECONDS)).isTrue();
+            Future<Integer> deletion = threads.submit(() ->
+                monitoringService.deletePatientMonitoringTimePoints(deleteRequest).getRt().getCode());
+
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+            boolean waiting = false;
+            while (!waiting && System.nanoTime() < deadline) {
+                waiting = Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM pg_stat_activity
+                        WHERE datname = current_database() AND wait_event_type = 'Lock'
+                          AND query LIKE '%app_transaction_locks%'
+                    )
+                    """, Boolean.class));
+                if (!waiting) Thread.sleep(20);
+            }
+            assertThat(waiting).isTrue();
+            assertThat(deletion.isDone()).isFalse();
+
+            resume.countDown();
+            save.get(15, TimeUnit.SECONDS);
+            assertThat(deletion.get(15, TimeUnit.SECONDS)).isEqualTo(StatusCode.OK_VALUE);
+            assertThat(attempts).hasValue(1);
+            assertThat(monitoringRepo.findByPidAndEffectiveTimeAndIsDeletedFalse(patientId, hour))
+                .isEmpty();
+        } finally {
+            resume.countDown();
+            threads.shutdownNow();
+            assertThat(threads.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+        }
     }
 
     private DerivedRows readDerivedRows(long patientId, long oldRecordId, long newRecordId) {

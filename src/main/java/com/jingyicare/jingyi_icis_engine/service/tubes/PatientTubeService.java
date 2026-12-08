@@ -6,11 +6,12 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import com.google.protobuf.util.JsonFormat;
 import lombok.*;
@@ -24,6 +25,9 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.*;
 import com.jingyicare.jingyi_icis_engine.entity.tubes.*;
 import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
+import com.jingyicare.jingyi_icis_engine.repository.tubes.PatientTubeRecordJdbc;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.PatientNursingReportInvalidationService;
@@ -43,7 +47,9 @@ public class PatientTubeService {
         @Autowired UserQuery userQuery,
         @Autowired TubeSetting setting,
         @Autowired PatientTubeImpl patientTubeImpl,
-        @Autowired PatientNursingReportInvalidationService pnrUtils
+        @Autowired PatientNursingReportInvalidationService pnrUtils,
+        @Autowired LockExecutor lockExecutor,
+        @Autowired JdbcTemplate jdbcTemplate
     ) {
         this.ZONE_ID = protoService.getConfig().getZoneId();
 
@@ -59,6 +65,8 @@ public class PatientTubeService {
         this.setting = setting;
         this.patientTubeImpl = patientTubeImpl;
         this.pnrUtils = pnrUtils;
+        this.lockExecutor = lockExecutor;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     public GetPatientTubeRecordsResp getPatientTubeRecords(String getPatientTubeRecordsReqJson) {
@@ -147,7 +155,6 @@ public class PatientTubeService {
             .build();
     }
 
-    @Transactional
     public NewPatientTubeResp newPatientTube(String newPatientTubeReqJson) {
         NewPatientTubeReq req;
         try {
@@ -168,8 +175,19 @@ public class PatientTubeService {
                 .build();
         }
 
-        // 提取关键参数
-        final Long pid = req.getPid();
+        long pid = req.getPid();
+        if (pid <= 0) {
+            return NewPatientTubeResp.newBuilder()
+                .setRt(protoService.getReturnCode(StatusCode.PATIENT_NOT_FOUND)).build();
+        }
+        return lockExecutor.execute(List.of(LockKeys.patientNursingReport(pid)),
+            () -> newPatientTube(req, account, newPatientTubeReqJson));
+    }
+
+    private NewPatientTubeResp newPatientTube(
+        NewPatientTubeReq req, CurrentAccount account, String newPatientTubeReqJson
+    ) {
+        final long pid = req.getPid();
         final PatientRecord patientRecord = patientReader.findById(pid).orElse(null);
         if (patientRecord == null) {
             log.error("Patient not found.");
@@ -527,14 +545,13 @@ public class PatientTubeService {
                 .build();
         }
 
-        // 确认管道记录信息
-        PatientTubeRecord record = patientTubeImpl.findPatientTubeRecord(req.getPatientTubeRecordId());
-        if (record == null) {
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PATIENT_TUBE_NOT_FOUND))
-                .build();
-        }
+        return withPatientTubeStatusLock(req.getPatientTubeRecordId(),
+            pid -> newPatientTubeStatus(req, account, pid));
+    }
 
+    private GenericResp newPatientTubeStatus(
+        NewPatientTubeStatusReq req, CurrentAccount account, long pid
+    ) {
         // 检查是否已存在相同状态记录
         if (patientTubeImpl.checkExistingStatus(req)) {
             return GenericResp.newBuilder()
@@ -543,7 +560,6 @@ public class PatientTubeService {
         }
 
         // 获取病人信息
-        final Long pid = record.getPid();
         PatientRecord patientRecord = patientReader.findById(pid).orElse(null);
         if (patientRecord == null) {
             log.error("Patient not found.");
@@ -552,8 +568,8 @@ public class PatientTubeService {
                 .build();
         }
         final String deptId = patientRecord.getDeptId();
-        LocalDateTime recordedAt = TimeUtils.fromIso8601String(req.getTimeStatus().getRecordedAtIso8601(), "UTC");
-        LocalDateTime nowUtc = TimeUtils.getNowUtc();
+        LocalDateTime recordedAt = TimeUtils.fromIso8601String(
+            req.getTimeStatus().getRecordedAtIso8601(), "UTC");
         if (recordedAt == null || !protoService.checkFutureTime(deptId, recordedAt)) {
             log.warn("Failed to add a tube status, recordedAt invalid {}", req.getTimeStatus().getRecordedAtIso8601());
             return GenericResp.newBuilder()
@@ -564,8 +580,7 @@ public class PatientTubeService {
         // 检查状态和新增记录
         patientTubeImpl.newPatientTubeStatus(req, account.autoAcctId(), account.acctName());
 
-        // 更新护理单的处理时间（为 打印从首页到尾页都一致的护理单 提效，省二院）
-        pnrUtils.updateLatestDataTime(pid, deptId, recordedAt, recordedAt, nowUtc);
+        pnrUtils.updateLatestDataTime(pid, deptId, recordedAt, recordedAt, TimeUtils.getNowUtc());
 
         return GenericResp.newBuilder()
             .setRt(protoService.getReturnCode(StatusCode.OK))
@@ -592,16 +607,14 @@ public class PatientTubeService {
                 .build();
         }
 
-        // 确认管道状态记录信息
-        PatientTubeRecord record = patientTubeImpl.findPatientTubeRecord(req.getPatientTubeRecordId());
-        if (record == null) {
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PATIENT_TUBE_NOT_FOUND))
-                .build();
-        }
+        return withPatientTubeStatusLock(req.getPatientTubeRecordId(),
+            pid -> deletePatientTubeStatus(req, account, pid));
+    }
 
+    private GenericResp deletePatientTubeStatus(
+        DeletePatientTubeStatusReq req, CurrentAccount account, long pid
+    ) {
         // 获取病人信息
-        final Long pid = record.getPid();
         PatientRecord patientRecord = patientReader.findById(pid).orElse(null);
         if (patientRecord == null) {
             log.error("Patient not found.");
@@ -610,20 +623,32 @@ public class PatientTubeService {
                 .build();
         }
         final String deptId = patientRecord.getDeptId();
-        LocalDateTime nowUtc = TimeUtils.getNowUtc();
 
-        // 执行删除操作
+        // 同一次请求删除同一记录时间的所有状态，只需更新一次护理单。
         List<PatientTubeStatusRecord> statusRecords = patientTubeImpl.deletePatientTubeStatus(
             req, account.autoAcctId());
-
-        // 更新护理单的处理时间（为 打印从首页到尾页都一致的护理单 提效，省二院）
-        for (PatientTubeStatusRecord statusRecord : statusRecords) {
-            pnrUtils.updateLatestDataTime(pid, deptId, statusRecord.getRecordedAt(), statusRecord.getRecordedAt(), nowUtc);
+        if (!statusRecords.isEmpty()) {
+            LocalDateTime recordedAt = statusRecords.getFirst().getRecordedAt();
+            pnrUtils.updateLatestDataTime(
+                pid, deptId, recordedAt, recordedAt, TimeUtils.getNowUtc());
         }
 
         return GenericResp.newBuilder()
             .setRt(protoService.getReturnCode(StatusCode.OK))
             .build();
+    }
+
+    private GenericResp withPatientTubeStatusLock(
+        long tubeRecordId, Function<Long, GenericResp> action
+    ) {
+        GenericResp missing = GenericResp.newBuilder()
+            .setRt(protoService.getReturnCode(StatusCode.PATIENT_TUBE_NOT_FOUND)).build();
+        return lockExecutor.executePlannedIfPresent(
+            () -> PatientTubeRecordJdbc.findActivePatientId(jdbcTemplate, tubeRecordId),
+            pid -> List.of(LockKeys.patientNursingReport(pid)),
+            pid -> pid.equals(
+                PatientTubeRecordJdbc.findActivePatientId(jdbcTemplate, tubeRecordId)),
+            action, missing);
     }
 
     private int getStatus(PatientTubeRecord record) {
@@ -660,5 +685,7 @@ public class PatientTubeService {
     private final UserQuery userQuery;  // 用户服务
     private final TubeSetting setting;       // 管道设置
     private final PatientTubeImpl patientTubeImpl;  // 病人管道实现类
-    private final PatientNursingReportInvalidationService pnrUtils;  // 病人护理报告工具类
+    private final PatientNursingReportInvalidationService pnrUtils;
+    private final LockExecutor lockExecutor;
+    private final JdbcTemplate jdbcTemplate;
 }
