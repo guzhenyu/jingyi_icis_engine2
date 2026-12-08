@@ -758,7 +758,6 @@ medication {
     order_group_not_started_txt: "未开始"
     order_group_in_progress_txt: "未完成"
     order_group_completed_txt: "已完成"
-    dosage_decimal_places: 2
 }
 tube {
     drainage_tube_type: "引流管"

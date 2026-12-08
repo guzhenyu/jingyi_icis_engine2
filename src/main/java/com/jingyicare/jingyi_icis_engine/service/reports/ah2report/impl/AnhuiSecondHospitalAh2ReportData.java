@@ -53,6 +53,7 @@ import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
+import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.shifts.*;
 import com.jingyicare.jingyi_icis_engine.service.tubes.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
@@ -74,6 +75,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         @Autowired PatientMonitoringService patientMonitoringService,
         @Autowired BalanceCalculator balanceCalculator,
         @Autowired MedicationIntakeReportReader intakeReports,
+        SettingsStore settingsStore,
         @Autowired PatientTubeImpl patientTubeImpl,
         @Autowired PatientNursingReportInvalidationService pnrUtils,
         @Autowired Ah2NursingReportCacheService ah2ReportCacheService,
@@ -94,7 +96,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     ) {
         this.ZONE_ID = protoService.getConfig().getZoneId();
         this.statusCodeMsgs = protoService.getConfig().getText().getStatusCodeMsgList();
-        this.DOSAGE_DECIMAL_PLACES = protoService.getConfig().getMedication().getDosageDecimalPlaces();
+        this.settingsStore = settingsStore;
         this.medExeAdminCodes = new HashSet<>(protoService.getConfig().getMedication().getMedExeAdminCodeList());
         this.dietAdminCodes = new HashSet<>(protoService.getConfig().getMedication().getDietAdminCodeList());
         this.GENERATION_LOCK_STALE_MS =
@@ -260,6 +262,9 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         final LocalDateTime nowUtc = TimeUtils.getNowUtc();
         if (queryEndUtc.isAfter(nowUtc)) queryEndUtc = nowUtc;
 
+        ctx.medOrderGroupSettings = settingsStore.getMedOrderGroupSettingsPB(deptId);
+        int doseDecimalPlaces = Math.max(0, ctx.medOrderGroupSettings.getDoseDecimalPlaces());
+
         // 获取病人护理单明细
         Map<LocalDateTime, Ah2PageData> dailyDataMap = new HashMap<>();
         for (PatientNursingReport pnr : pnrRepo.findByPid(pid)) {
@@ -269,7 +274,9 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
             ) continue;  // 数据不完整，跳过
 
             Ah2PageDataPB ah2PageDataPb = ProtoUtils.decodeAh2PageData(pnr.getDataPb());
-            if (ah2PageDataPb == null) continue;
+            if (ah2PageDataPb == null || !matchesDosePrecision(ah2PageDataPb, doseDecimalPlaces)) {
+                continue;
+            }
             Ah2PageData dailyData = new Ah2PageData();
             dailyData.fromProto(ah2PageDataPb);
             dailyDataMap.put(pnr.getEffectiveTimeMidnight(), dailyData);
@@ -573,6 +580,18 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
 
     }
 
+    static boolean matchesDosePrecision(Ah2PageDataPB pageData, int doseDecimalPlaces) {
+        if (pageData.hasDoseDecimalPlaces()
+            && pageData.getDoseDecimalPlaces() == doseDecimalPlaces) {
+            return true;
+        }
+        // 旧缓存已经保存格式化后的文字。没有用药或鼻饲入量的日期仍可直接复用。
+        return pageData.getRowBlocksList().stream()
+            .flatMap(row -> row.getWrappedLinesByParamList().stream())
+            .noneMatch(column -> AH2P_MEDICATION_ML.equals(column.getCode())
+                || AH2P_NASOGASTRIC_ML.equals(column.getCode()));
+    }
+
     private Pair<StatusCode, Ah2PageData> fetchDailyData(
         Ah2PdfContext ctx,
         long pid, String deptId, LocalDateTime midnightUtc,
@@ -648,7 +667,9 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         }
 
         Ah2PageData ah2PageData = convertToAh2PageData(ctx, patientDataMap, cutOffUtc);
-        Ah2PageDataPB ah2PageDataPb = ah2PageData.toProto();
+        Ah2PageDataPB ah2PageDataPb = ah2PageData.toProto().toBuilder()
+            .setDoseDecimalPlaces(Math.max(0, ctx.medOrderGroupSettings.getDoseDecimalPlaces()))
+            .build();
         ah2ReportCacheService.updateLastProcessedAt(pid, midnightUtc, ah2PageDataPb, nowUtc);
         log.info(
             "\n\n(debug) AH2 fetchDailyData end pid={}, midnightUtc={}, patientDataCount={}, cutOffUtc={}",
@@ -682,7 +703,8 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         getBalanceMonitoringData(ctx, pid, shiftStartUtc, shiftEndUtc, patientDataMap, mpRecords);
 
         // 获取医嘱数据
-        getMedExeData(pid, deptId, shiftStartUtc, shiftEndUtc, nowUtc, patientDataMap);
+        getMedExeData(pid, deptId, shiftStartUtc, shiftEndUtc, nowUtc,
+            ctx.medOrderGroupSettings, patientDataMap);
 
         // 获取护理记录
         getNursingRecords(ctx, pid, shiftStartUtc, shiftEndUtc, patientDataMap);
@@ -999,10 +1021,11 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
 
     private void getMedExeData(
         Long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
-        LocalDateTime calcTimeUtc, Map<LocalDateTime, PatientData> patientDataMap
+        LocalDateTime calcTimeUtc, MedOrderGroupSettingsPB settings,
+        /* OUT */ Map<LocalDateTime, PatientData> patientDataMap
     ) {
         for (MedExeRecordSummaryPB exeSum : intakeReports.generateMedExeRecordSummaryList(
-            pid, deptId, startUtc, endUtc, calcTimeUtc, false/*useOverlapWindow*/
+            pid, deptId, startUtc, endUtc, calcTimeUtc, false/*useOverlapWindow*/, settings
         )) {
             LocalDateTime effectiveTime = TimeUtils.fromIso8601String(
                 exeSum.getStartTimeIso8601(), "UTC");
@@ -1587,6 +1610,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         }
 
         // 执行用药
+        int doseDecimalPlaces = ctx.medOrderGroupSettings.getDoseDecimalPlaces();
         int affectedCount = 0;
         try {
             List<String> medDescLines = new ArrayList<>();
@@ -1600,7 +1624,8 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
                     ctx.tblTxtStyle.getCharSpacing(), new ArrayList<>(List.of(descStr))
                 );
                 if (wrappedLines == null || wrappedLines.isEmpty()) continue;
-                String medVolStr = StrUtils.formatDouble(exeSum.getIntakeMl(), DOSAGE_DECIMAL_PLACES);
+                String medVolStr = StrUtils.formatDoubleOmittingIntegerFraction(
+                    exeSum.getIntakeMl(), doseDecimalPlaces);
                 medVolLines.add(medVolStr);
                 for (int i = 1; i < wrappedLines.size(); i++) {
                     medVolLines.add("");  // 用药量列空行补齐
@@ -1630,7 +1655,8 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
                     ctx.tblTxtStyle.getCharSpacing(), new ArrayList<>(List.of(descStr))
                 );
                 if (wrappedLines == null || wrappedLines.isEmpty()) continue;
-                dietVolLines.add(StrUtils.formatDouble(exeSum.getIntakeMl(), DOSAGE_DECIMAL_PLACES));
+                dietVolLines.add(StrUtils.formatDoubleOmittingIntegerFraction(
+                    exeSum.getIntakeMl(), doseDecimalPlaces));
                 for (int i = 1; i < wrappedLines.size(); i++) {
                     dietVolLines.add("");  // 用药量列空行补齐
                 }
@@ -2138,7 +2164,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     // 系统配置
     private final String ZONE_ID;
     private final List<String> statusCodeMsgs;
-    private final Integer DOSAGE_DECIMAL_PLACES;
+    private final SettingsStore settingsStore;
     private final ValueMetaPB DRAINAGE_TUBE_COLOR_META;
     private final Set<String> medExeAdminCodes;
     private final Set<String> dietAdminCodes;

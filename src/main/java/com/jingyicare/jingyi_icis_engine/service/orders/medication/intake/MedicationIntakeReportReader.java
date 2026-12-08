@@ -72,6 +72,14 @@ public class MedicationIntakeReportReader {
         Long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
         LocalDateTime calcTimeUtc, boolean useOverlapWindow
     ) {
+        return generateMedExeRecordSummaryList(
+            pid, deptId, startUtc, endUtc, calcTimeUtc, useOverlapWindow, null);
+    }
+
+    public List<MedExeRecordSummaryPB> generateMedExeRecordSummaryList(
+        Long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
+        LocalDateTime calcTimeUtc, boolean useOverlapWindow, MedOrderGroupSettingsPB settings
+    ) {
         Set<String> routeCodes = new HashSet<>();
 
         // 获取执行记录
@@ -122,7 +130,7 @@ public class MedicationIntakeReportReader {
         Map<Integer, String> routeGroupMap = administrationReader.listRouteGroupNames();
 
         MedOrderGroupSettingsPB medOrderGroupSettings =
-            settingsStore.getMedOrderGroupSettingsPB(deptId);
+            settings == null ? settingsStore.getMedOrderGroupSettingsPB(deptId) : settings;
 
         // 获取液体量使用数据
         List<MedExeRecordSummaryPB> summaries = new ArrayList<>();

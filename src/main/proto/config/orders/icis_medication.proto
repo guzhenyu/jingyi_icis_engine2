@@ -256,8 +256,8 @@ message MedOrderGroupSettingsPB {
     /*
      * 药物展示规则
      */
-    int32 doseDecimalPlaces = 17;
-    int32 adminRateDecimalPlaces = 18;
+    int32 dose_decimal_places = 17;  // 剂量及 AH2 用药入量的显示小数位数，默认 0。
+    int32 admin_rate_decimal_places = 18;  // 小于等于 0 时，药速默认显示 2 位小数。
 
     // todo(guzhenyu): 待实现
     message MedOrderExpansionPB {
@@ -308,9 +308,6 @@ message MedicationConfigPB {
     string order_group_not_started_txt = 8;
     string order_group_in_progress_txt = 9;
     string order_group_completed_txt = 10;
-
-    // 药品使用量/剩余量显示小数位数
-    int32 dosage_decimal_places = 11;
 
     // 安徽省二院特殊配制
     repeated string med_exe_admin_code = 12;

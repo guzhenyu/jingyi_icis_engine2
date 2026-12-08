@@ -662,7 +662,6 @@ medication {
     order_group_not_started_txt: "未开始"
     order_group_in_progress_txt: "未完成"
     order_group_completed_txt: "已完成"
-    dosage_decimal_places: 2
     diet_admin_code: "103"  # 省二院/口服
     diet_admin_code: "03"   # 省二院/口服
     diet_admin_code: "114"   # 省二院/鼻饲

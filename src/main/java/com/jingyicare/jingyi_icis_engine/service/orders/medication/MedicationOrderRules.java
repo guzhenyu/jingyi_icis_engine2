@@ -65,10 +65,9 @@ public class MedicationOrderRules {
                 }
             }
 
-            // '%s(%s%s)' % (药物名称, 剂量, 剂量单位)
-            // 剂量保留1位小数
-            String displayName = md.getName() + '(' +
-                StrUtils.formatDouble(md.getDose(), settingsPb.getDoseDecimalPlaces())
+            String displayName = md.getName() + '('
+                + StrUtils.formatDoubleOmittingIntegerFraction(
+                    md.getDose(), settingsPb.getDoseDecimalPlaces())
                 + md.getDoseUnit() + ')';
             nameWithPriority.add(Map.entry(displayName, index));
         }

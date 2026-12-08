@@ -89,11 +89,16 @@ public class MedOrderGroupSettingsService {
             case MedOrderGroupSettingsPB.SPECIAL_ORDER_TYPE_FIELD_NUMBER ->
                 settings.getSpecialOrderTypeList().stream()
                     .allMatch(MedOrderGroupSettingsService::validSpecialOrderType);
-            case MedOrderGroupSettingsPB.DOSEDECIMALPLACES_FIELD_NUMBER ->
-                settings.getDoseDecimalPlaces() >= 0
-                    && settings.getDoseDecimalPlaces() <= MAX_DOSE_DECIMAL_PLACES;
+            case MedOrderGroupSettingsPB.DOSE_DECIMAL_PLACES_FIELD_NUMBER ->
+                validDecimalPlaces(settings.getDoseDecimalPlaces());
+            case MedOrderGroupSettingsPB.ADMIN_RATE_DECIMAL_PLACES_FIELD_NUMBER ->
+                validDecimalPlaces(settings.getAdminRateDecimalPlaces());
             default -> true;
         };
+    }
+
+    private static boolean validDecimalPlaces(int places) {
+        return places >= 0 && places <= MAX_DISPLAY_DECIMAL_PLACES;
     }
 
     private static boolean validSpecialOrderType(MedOrderGroupSettingsPB.SpecialOrderTypePB type) {
@@ -111,14 +116,15 @@ public class MedOrderGroupSettingsService {
     }
 
     private static final int MAX_TERM_LENGTH = 255;
-    private static final int MAX_DOSE_DECIMAL_PLACES = 10;
+    private static final int MAX_DISPLAY_DECIMAL_PLACES = 10;
     private static final Set<String> EDITABLE_JSON_NAMES = Set.of(
         "allowOrderType", "denyStatus", "denyAdministrationRouteCode",
         "omitFirstDayOrderExecution", "checkOrderTimeForLongTermExecution",
         "forceGenerateExecutionOrderDay1", "checkOrderTimeForOneTimeExecution",
         "oneTimeExecutionStopStrategy", "notStartedExeRecAdvanceHours", "statusCanceledTxt",
         "prioritizedMedName", "specialOrderType", "enableMedicationSpeed", "doseDecimalPlaces",
-        "denyDischargedOrders", "onceCode", "medicationNamesExcludedFromBalanceIn");
+        "adminRateDecimalPlaces", "denyDischargedOrders", "onceCode",
+        "medicationNamesExcludedFromBalanceIn");
     private static final Map<String, FieldDescriptor> EDITABLE_FIELDS =
         MedOrderGroupSettingsPB.getDescriptor().getFields().stream()
             .filter(field -> EDITABLE_JSON_NAMES.contains(field.getJsonName()))

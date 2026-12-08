@@ -228,9 +228,53 @@ class MedicationOrderRulesTests extends TestsBase {
             "changedField":["notStartedExeRecAdvanceHours","enableMedicationSpeed"]
             """).getRt().getCode()).isEqualTo(StatusCode.INVALID_PARAM_VALUE_VALUE);
         assertThat(update("""
-            "settings": {"adminRateDecimalPlaces":1}, "changedField":["adminRateDecimalPlaces"]
+            "settings": {"functionId":1}, "changedField":["functionId"]
             """).getRt().getCode()).isEqualTo(StatusCode.INVALID_PARAM_VALUE_VALUE);
         assertThat(store.hasDeptSettings(DEPT, SETTINGS_ID)).isFalse();
+    }
+
+    @Test
+    void usesTwoRateDecimalPlacesInAppSettingsWhenPrecisionIsNotPositive() throws Exception {
+        String appSettingsRequest = "{\"deptId\":\"" + DEPT + "\"}";
+        MedOrderGroupSettingsPB original = read().getSettings();
+        for (int invalid : List.of(-1, 11)) {
+            assertThat(update("""
+                "settings": {"adminRateDecimalPlaces":%d},
+                "changedField":["adminRateDecimalPlaces"]
+                """.formatted(invalid)).getRt().getCode())
+                .isEqualTo(StatusCode.INVALID_PARAM_VALUE_VALUE);
+        }
+        assertThat(read().getSettings()).isEqualTo(original);
+        assertThat(store.hasDeptSettings(DEPT, SETTINGS_ID)).isFalse();
+
+        GetAppSettingsResp initial = ProtoUtils.parseJsonToProto(
+            postJson("/api/settings/getappsettings", appSettingsRequest),
+            GetAppSettingsResp.newBuilder());
+        assertThat(initial.getSettings().getAdminRateDecimalPlaces()).isEqualTo(2);
+
+        for (int places : List.of(4, 0)) {
+            assertThat(update("""
+                "settings": {"adminRateDecimalPlaces":%d},
+                "changedField":["adminRateDecimalPlaces"]
+                """.formatted(places)).getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+            assertThat(read().getSettings()).isEqualTo(original.toBuilder()
+                .setAdminRateDecimalPlaces(places).build());
+            GetAppSettingsResp response = ProtoUtils.parseJsonToProto(
+                postJson("/api/settings/getappsettings", appSettingsRequest),
+                GetAppSettingsResp.newBuilder());
+            assertThat(response.getSettings().getAdminRateDecimalPlaces())
+                .isEqualTo(places > 0 ? places : 2);
+        }
+
+        assertThat(update("""
+            "settings": {"adminRateDecimalPlaces":null}, "changedField":["adminRateDecimalPlaces"]
+            """).getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(read().getSettings()).isEqualTo(original.toBuilder()
+            .clearAdminRateDecimalPlaces().build());
+        GetAppSettingsResp response = ProtoUtils.parseJsonToProto(
+            postJson("/api/settings/getappsettings", appSettingsRequest),
+            GetAppSettingsResp.newBuilder());
+        assertThat(response.getSettings().getAdminRateDecimalPlaces()).isEqualTo(2);
     }
 
     @Test

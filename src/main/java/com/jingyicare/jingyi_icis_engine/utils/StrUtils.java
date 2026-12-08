@@ -123,6 +123,14 @@ public class StrUtils {
     }
 
     public static String formatDouble(double num, int decimalPlaces) {
+        return formatDouble(num, decimalPlaces, false);
+    }
+
+    public static String formatDoubleOmittingIntegerFraction(double num, int decimalPlaces) {
+        return formatDouble(num, decimalPlaces, true);
+    }
+
+    private static String formatDouble(double num, int decimalPlaces, boolean omitIntegerFraction) {
         if (decimalPlaces < 0) decimalPlaces = 0;
         double scale = Math.pow(10, decimalPlaces);
         long rounded = Math.round(num * scale);
@@ -130,6 +138,9 @@ public class StrUtils {
             return String.valueOf(rounded);
         }
         double result = rounded / scale;
+        if (omitIntegerFraction && result == Math.rint(result)) {
+            return Long.toString((long) result);
+        }
         String format = "%." + decimalPlaces + "f";
         return String.format(format, result);
     }

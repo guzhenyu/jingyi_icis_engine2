@@ -1,5 +1,6 @@
 package com.jingyicare.jingyi_icis_engine.service.reports.ah2report.impl;
 
+import static com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2ReportCodes.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.LocalDateTime;
@@ -15,6 +16,7 @@ import com.jingyicare.jingyi_icis_engine.entity.monitorings.DeptMonitoringGroup;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.entity.reports.PatientNursingReport;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.Ah2CodeValPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.Ah2PageDataPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.Ah2RowBlockPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.TableCommonPB;
@@ -95,6 +97,21 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
             Integer.class, LockKeys.medicationOrderGroup(patientId),
             LockKeys.patientMonitoringRecord(patientId),
             LockKeys.patientNursingReport(patientId))).isZero();
+    }
+
+    @Test
+    void rebuildsOnlyOldOrMismatchedCachesContainingMedicationVolumes() {
+        for (String code : List.of(AH2P_MEDICATION_ML, AH2P_NASOGASTRIC_ML)) {
+            Ah2PageDataPB old = Ah2PageDataPB.newBuilder().addRowBlocks(
+                Ah2RowBlockPB.newBuilder().addWrappedLinesByParam(
+                    Ah2CodeValPB.newBuilder().setCode(code).addValue("12"))).build();
+            assertThat(AnhuiSecondHospitalAh2ReportData.matchesDosePrecision(old, 0)).isFalse();
+            Ah2PageDataPB current = old.toBuilder().setDoseDecimalPlaces(1).build();
+            assertThat(AnhuiSecondHospitalAh2ReportData.matchesDosePrecision(current, 1)).isTrue();
+            assertThat(AnhuiSecondHospitalAh2ReportData.matchesDosePrecision(current, 0)).isFalse();
+        }
+        assertThat(AnhuiSecondHospitalAh2ReportData.matchesDosePrecision(
+            Ah2PageDataPB.getDefaultInstance(), 1)).isTrue();
     }
 
     @Autowired private AnhuiSecondHospitalAh2ReportData reportData;

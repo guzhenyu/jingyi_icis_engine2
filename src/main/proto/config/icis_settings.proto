@@ -64,10 +64,11 @@ message AppGeneralSettingsPB {
     bool enable_ca = 4;  // 是否启用CA实时签名
 }
 
-// next id: 16
+// next id: 17
 message AppSettingsPB {
     // 执行用药
     bool enable_medication_speed = 1;  // 是否启用'药速'
+    optional int32 admin_rate_decimal_places = 16;  // 前端只读的药速显示精度。
 
     // 观察项
     int32 head_custom_time_grace_minutes = 2;  // 给定观察项时间范围，新增自定义时间，相对于时间范围起始时间的宽限分钟数

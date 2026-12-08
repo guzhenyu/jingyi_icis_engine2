@@ -8,6 +8,7 @@ import org.apache.pdfbox.pdmodel.common.*;
 import org.apache.pdfbox.pdmodel.font.*;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReport.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.*;
@@ -34,6 +35,7 @@ public class Ah2PdfContext {
     public float tableHeaderBottom;
 
     public Ah2PageData pageData;
+    public MedOrderGroupSettingsPB medOrderGroupSettings;
     public boolean drawLineForEmptyRows;
 
     // 其他辅助信息

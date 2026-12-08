@@ -80,9 +80,9 @@ class SettingServiceLockTests extends TestsBase {
 
     @Test
     void updatesAllRequestedSettingsInOneTransaction() {
-        boolean originalSpeed = service.getAppSettingsForService(DEPT_ID)
-            .getEnableMedicationSpeed();
-        AppSettingsPB settings = AppSettingsPB.newBuilder().setEnableMedicationSpeed(!originalSpeed)
+        AppSettingsPB original = service.getAppSettingsForService(DEPT_ID);
+        AppSettingsPB settings = AppSettingsPB.newBuilder()
+            .setEnableMedicationSpeed(!original.getEnableMedicationSpeed())
             .setHeadCustomTimeGraceMinutes(7).setTailCustomTimeGraceMinutes(13)
             .setHourlyApproxSeconds(720).setParamApproxSeconds(1500)
             .addParamCodeToApprox("nibp_s")
@@ -101,7 +101,9 @@ class SettingServiceLockTests extends TestsBase {
             AppSettingTypeEnum.AST_GENERAL, AppSettingTypeEnum.AST_ENABLE_CA));
 
         AppSettingsPB actual = service.getAppSettingsForService(DEPT_ID);
-        assertThat(actual).isEqualTo(settings.toBuilder().setEnableMedicationSpeed(originalSpeed)
+        assertThat(actual).isEqualTo(settings.toBuilder()
+            .setEnableMedicationSpeed(original.getEnableMedicationSpeed())
+            .setAdminRateDecimalPlaces(original.getAdminRateDecimalPlaces())
             .build());
         assertThat(jdbcTemplate.queryForList("""
             SELECT function_id FROM dept_system_settings WHERE dept_id = ? ORDER BY function_id

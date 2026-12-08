@@ -62,18 +62,21 @@ class ConfigPbtxtTests {
         MedicationConfigPB medication = config.getMedication();
         assertThat(medication.getOrderGroupSettings().getAllowOrderTypeList())
             .containsExactly("西药");
-        assertThat(medication.getDosageDecimalPlaces()).isEqualTo(2);
+        assertThat(medication.getOrderGroupSettings().getDoseDecimalPlaces()).isZero();
+        assertThat(medication.getOrderGroupSettings().getAdminRateDecimalPlaces()).isEqualTo(2);
         assertThat(medication.getFreqSpec().getSpecCount()).isPositive();
     }
 
     @Test
-    void shouldKeepHospitalMedicationOrderTypesAndExplicitZero() {
+    void shouldKeepHospitalMedicationOrderTypesAndDosePrecision() {
         Config xiuning = loadConfig("config/pbtxt/hospitals/xnxrmyy_icis_config.pb.txt", null);
         assertThat(xiuning.getMedication().getOrderGroupSettings().getAllowOrderTypeList())
             .containsExactly("西药", "西成药");
 
         Config ah2 = loadConfig("config/pbtxt/hospitals/ah2_icis_config.pb.txt", null);
-        assertThat(ah2.getMedication().getDosageDecimalPlaces()).isZero();
+        assertThat(ah2.getMedication().getOrderGroupSettings().getDoseDecimalPlaces()).isEqualTo(1);
+        assertThat(ah2.getMedication().getOrderGroupSettings().getAdminRateDecimalPlaces())
+            .isEqualTo(2);
         assertThat(ah2.getMedication().getOrderGroupSettings().getAllowOrderTypeList())
             .containsExactly("0");
     }

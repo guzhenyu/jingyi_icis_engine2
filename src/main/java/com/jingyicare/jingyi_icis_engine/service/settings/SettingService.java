@@ -239,8 +239,11 @@ public class SettingService {
         ScoreSettingsPB scoreSettingsPb = getDeptScoreSettings(deptId);
         AppGeneralSettingsPB generalSettingsPb = loadGeneralSettings(deptId);
 
+        int adminRateDecimalPlaces = medSettingsPb.getAdminRateDecimalPlaces();
         return AppSettingsPB.newBuilder()
             .setEnableMedicationSpeed(medSettingsPb.getEnableMedicationSpeed())
+            .setAdminRateDecimalPlaces(adminRateDecimalPlaces > 0
+                ? adminRateDecimalPlaces : DEFAULT_ADMIN_RATE_DECIMAL_PLACES)
             .setHeadCustomTimeGraceMinutes(
                 monitoringSettingsPb.getHeadCustomTimePointGraceMinutes())
             .setTailCustomTimeGraceMinutes(
@@ -522,6 +525,7 @@ public class SettingService {
     }
 
     private static final int RETIRED_MEDICATION_SPEED_SETTING_TYPE = 1;
+    private static final int DEFAULT_ADMIN_RATE_DECIMAL_PLACES = 2;
 
     private final List<String> statusCodeMsgList;
 
