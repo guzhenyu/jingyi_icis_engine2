@@ -2,6 +2,8 @@ package com.jingyicare.jingyi_icis_engine.service.settings.stats;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -22,9 +24,12 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.GenericResp;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.repository.settings.BalanceStatsShiftJdbc;
 import com.jingyicare.jingyi_icis_engine.repository.settings.BalanceStatsShiftRepository;
+import com.jingyicare.jingyi_icis_engine.repository.snapshots.SnapshotJdbc;
+import com.jingyicare.jingyi_icis_engine.repository.snapshots.SnapshotJdbc.DateRange;
 import com.jingyicare.jingyi_icis_engine.service.ProtoConfig;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
-import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayChangePlan.ShiftConfig;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ReturnCodeUtils;
@@ -39,7 +44,8 @@ public class StatsDayConfigService {
         UserQuery userQuery,
         BalanceStatsShiftRepository repository,
         JdbcTemplate jdbcTemplate,
-        LockExecutor lockExecutor
+        LockExecutor lockExecutor,
+        SnapshotService snapshotService
     ) {
         this.zoneId = protoConfig.getConfig().getZoneId();
         this.statusMessages = protoConfig.getConfig().getText().getStatusCodeMsgList();
@@ -48,6 +54,7 @@ public class StatsDayConfigService {
         this.repository = repository;
         this.jdbcTemplate = jdbcTemplate;
         this.lockExecutor = lockExecutor;
+        this.snapshotService = snapshotService;
     }
 
     public GetDeptBalanceStatsShiftsResp list(String requestJson) {
@@ -96,7 +103,8 @@ public class StatsDayConfigService {
         }
 
         String deptId = input.getDeptId();
-        return lockExecutor.execute(List.of(LockKeys.statsDayConfig(deptId)), () -> {
+        ShiftConfig config = requestedConfig(input, effectiveTimeUtc, halfDayHours);
+        return executeChange(() -> deptId, null, config, plan -> {
             if (existsAt(deptId, effectiveTimeUtc)) {
                 return response.setRt(returnCode(StatusCode.BALANCE_STATS_SHIFT_EXISTS)).build();
             }
@@ -104,10 +112,11 @@ public class StatsDayConfigService {
                 .deptId(deptId)
                 .isDeleted(false)
                 .build();
-            applyConfig(input, effectiveTimeUtc, halfDayHours, account, shift);
+            applyConfig(config, account, shift);
             long id = repository.save(shift).getId();
+            snapshotService.invalidateStatsDates(deptId, plan.patientIds(), plan.dates());
             return response.setRt(returnCode(StatusCode.OK)).setId(id).build();
-        });
+        }, null);
     }
 
     public GenericResp update(String requestJson) {
@@ -139,7 +148,8 @@ public class StatsDayConfigService {
 
         long id = input.getId();
         String deptId = input.getDeptId();
-        return lockExecutor.execute(List.of(LockKeys.statsDayConfig(deptId)), () -> {
+        ShiftConfig config = requestedConfig(input, effectiveTimeUtc, halfDayHours);
+        return executeChange(() -> deptId, id, config, plan -> {
             BalanceStatsShift shift = repository.findByIdAndDeptIdAndIsDeletedFalse(id, deptId)
                 .orElse(null);
             if (shift == null) {
@@ -152,12 +162,13 @@ public class StatsDayConfigService {
                     returnCode(StatusCode.BALANCE_STATS_SHIFT_EXISTS));
             }
 
-            applyConfig(input, effectiveTimeUtc, halfDayHours, account, shift);
+            applyConfig(config, account, shift);
             repository.save(shift);
+            snapshotService.invalidateStatsDates(deptId, plan.patientIds(), plan.dates());
             log.info("Stats day config updated by {}: id={}, deptId={}, effectiveTimeUtc={}",
                 account.autoAcctId(), id, deptId, effectiveTimeUtc);
             return ReturnCodeUtils.genericResponse(returnCode(StatusCode.OK));
-        });
+        }, null);
     }
 
     public GenericResp delete(String requestJson) {
@@ -177,21 +188,41 @@ public class StatsDayConfigService {
 
         long id = req.getId();
         GenericResp ok = ReturnCodeUtils.genericResponse(returnCode(StatusCode.OK));
-        Supplier<String> planLock = () -> {
-            String deptId = BalanceStatsShiftJdbc.findActiveDeptId(jdbcTemplate, id);
-            return deptId == null ? null : LockKeys.statsDayConfig(deptId);
-        };
-        return lockExecutor.executePlannedIfPresent(planLock, List::of,
-            key -> key.equals(planLock.get()), key -> {
-                BalanceStatsShift shift = repository.findByIdAndIsDeletedFalse(id).orElse(null);
+        return executeChange(() -> BalanceStatsShiftJdbc.findActiveDeptId(jdbcTemplate, id),
+            id, null, plan -> {
+                String deptId = plan.deptId();
+                BalanceStatsShift shift = repository
+                    .findByIdAndDeptIdAndIsDeletedFalse(id, deptId).orElse(null);
                 if (shift == null) return ok;
 
                 shift.setIsDeleted(true);
                 shift.setDeletedAt(TimeUtils.getNowUtc());
                 shift.setDeletedBy(account.autoAcctId());
                 repository.save(shift);
+                snapshotService.invalidateStatsDates(deptId, plan.patientIds(), plan.dates());
                 return ok;
             }, ok);
+    }
+
+    private <T> T executeChange(
+        Supplier<String> findDeptId, Long id, ShiftConfig replacement,
+        Function<StatsDayChangePlan, T> write, T missing
+    ) {
+        return lockExecutor.executePlannedIfPresent(() -> {
+            String deptId = findDeptId.get();
+            if (deptId == null) return null;
+            List<BalanceStatsShift> current = reader.listActiveByDept(deptId);
+            List<DateRange> dates = StatsDayChangePlan.affectedDates(
+                current, id, replacement, zoneId);
+            List<Long> patientIds = dates.isEmpty() ? List.of()
+                : SnapshotJdbc.findDepartmentPatientIds(jdbcTemplate, deptId);
+            return new StatsDayChangePlan(deptId, current, dates, patientIds);
+        }, StatsDayChangePlan::lockKeys, plan ->
+            Objects.equals(plan.deptId(), findDeptId.get())
+                && plan.configs().equals(reader.listActiveByDept(plan.deptId()))
+                && (plan.dates().isEmpty() || plan.patientIds().equals(
+                    SnapshotJdbc.findDepartmentPatientIds(jdbcTemplate, plan.deptId()))),
+            write, missing);
     }
 
     private boolean existsAt(String deptId, LocalDateTime effectiveTimeUtc) {
@@ -199,15 +230,20 @@ public class StatsDayConfigService {
             .isPresent();
     }
 
-    private void applyConfig(
-        BalanceStatsShiftPB input, LocalDateTime effectiveTimeUtc, Integer halfDayHours,
-        CurrentAccount account, /* OUT */ BalanceStatsShift shift
+    private ShiftConfig requestedConfig(
+        BalanceStatsShiftPB input, LocalDateTime effectiveTimeUtc, Integer halfDayHours
     ) {
-        shift.setStartHour(input.getStartHour());
-        shift.setMonStartHour(
-            input.hasMonStartHour() ? input.getMonStartHour() : input.getStartHour());
-        shift.setHalfDayShiftHours(halfDayHours);
-        shift.setEffectiveTime(effectiveTimeUtc);
+        return new ShiftConfig(effectiveTimeUtc, input.getStartHour(),
+            input.hasMonStartHour() ? input.getMonStartHour() : input.getStartHour(), halfDayHours);
+    }
+
+    private void applyConfig(
+        ShiftConfig config, CurrentAccount account, /* OUT */ BalanceStatsShift shift
+    ) {
+        shift.setStartHour(config.startHour());
+        shift.setMonStartHour(config.monStartHour());
+        shift.setHalfDayShiftHours(config.halfDayHours());
+        shift.setEffectiveTime(config.effectiveTime());
         shift.setModifiedAt(TimeUtils.getNowUtc());
         shift.setModifiedBy(account.autoAcctId());
         shift.setModifiedByAccountName(account.acctName());
@@ -247,4 +283,5 @@ public class StatsDayConfigService {
     private final BalanceStatsShiftRepository repository;
     private final JdbcTemplate jdbcTemplate;
     private final LockExecutor lockExecutor;
+    private final SnapshotService snapshotService;
 }

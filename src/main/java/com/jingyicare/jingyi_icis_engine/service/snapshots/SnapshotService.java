@@ -31,6 +31,7 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.snapshots.PatientSnapshotRepository;
 import com.jingyicare.jingyi_icis_engine.repository.snapshots.SnapshotJdbc;
+import com.jingyicare.jingyi_icis_engine.repository.snapshots.SnapshotJdbc.DateRange;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
@@ -92,6 +93,14 @@ public class SnapshotService {
             log.error("Failed to refresh patient snapshots, pid={}", pid, e);
             return response(StatusCode.INTERNAL_EXCEPTION, List.of());
         }
+    }
+
+    /** 调用方已锁定受影响的患者，配置写入与快照失效共用事务。 */
+    public void invalidateStatsDates(String deptId, List<Long> patientIds, List<DateRange> dates) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("统计日配置失效须加入配置写入事务");
+        }
+        SnapshotJdbc.invalidateDepartmentDates(jdbcTemplate, deptId, patientIds, dates);
     }
 
     /** 调用方已持患者快照锁。锁内按实际变更时点解析统计日并更新 LMA。 */

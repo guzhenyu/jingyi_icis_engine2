@@ -2,6 +2,7 @@ package com.jingyicare.jingyi_icis_engine.service.snapshots;
 
 import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
@@ -25,14 +26,23 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import com.jingyicare.jingyi_icis_engine.entity.nursingrecords.NursingRecord;
 import com.jingyicare.jingyi_icis_engine.entity.snapshots.PatientSnapshot;
 import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddDeptBalanceStatsShiftReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddDeptBalanceStatsShiftResp;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.BalanceStatsShiftPB;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DeleteDeptBalanceStatsShiftReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.AdministrationRoutePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosageGroupPB;
@@ -43,6 +53,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationExe
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationExecutionDayEntryPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationRunningSpanPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.GenericResp;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.repository.nursingrecords.NursingRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.snapshots.PatientSnapshotRepository;
@@ -50,6 +61,7 @@ import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationCommand;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayConfigService;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver.BalanceRange;
@@ -535,6 +547,223 @@ class SnapshotServiceTests extends TestsBase {
         assertThat(rowVersion(DAY.plusDays(1))).isEqualTo(nextDayVersion);
     }
 
+    @ParameterizedTest
+    @EnumSource(StatisticsConfigChange.class)
+    void refreshesAfterStatisticsConfigReturnsToOriginalWindow(StatisticsConfigChange change) {
+        LocalDate day = LocalDate.of(2025, 9, 17);
+        String zoneId = protoService.getZoneId();
+        LocalDateTime since = TimeUtils.getUtcFromLocalDateTime(
+            LocalDate.of(2025, 8, 1).atStartOfDay(), zoneId);
+        LocalDateTime laterSince = TimeUtils.getUtcFromLocalDateTime(
+            LocalDate.of(2025, 9, 1).atStartOfDay(), zoneId);
+        LocalDateTime doseTime = TimeUtils.getUtcFromLocalDateTime(day.atTime(9, 0), zoneId);
+        LocalDateTime cachedAt = TimeUtils.getUtcFromLocalDateTime(day.plusDays(1).atTime(12, 0),
+            zoneId);
+        LocalDateTime doseSavedAt = cachedAt.plusMinutes(20);
+        LocalDateTime restoredAt = cachedAt.plusMinutes(30);
+        try {
+            long shiftId = insertBalanceStatsShift(8, since, since);
+            BalanceStatsShiftPB.Builder originalShift = BalanceStatsShiftPB.newBuilder()
+                .setId(shiftId).setDeptId(DEPT).setStartHour(8).setMonStartHour(8)
+                .setEffectiveTimeIso8601(iso(since));
+            if (change == StatisticsConfigChange.MOVE_EFFECTIVE_DATE) {
+                LocalDateTime octoberSince = TimeUtils.getUtcFromLocalDateTime(
+                    LocalDate.of(2025, 10, 1).atStartOfDay(), zoneId);
+                originalShift.setId(insertBalanceStatsShift(10, octoberSince, since))
+                    .setStartHour(10).setEffectiveTimeIso8601(iso(octoberSince));
+            }
+            BalanceStatsShiftPB original = originalShift.build();
+            PatientSnapshotPB initial = getAt(cachedAt, List.of(day), false).getFirst();
+            assertThat(initial.getMedicationExecutionsList()).isEmpty();
+
+            registerStatsConfigAccount();
+            authenticateStatsConfigChanges();
+
+            long executionId;
+            try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+                clock.when(TimeUtils::getNowUtc).thenReturn(cachedAt.plusMinutes(10));
+                BalanceStatsShiftPB.Builder later = original.toBuilder().setStartHour(10);
+                long temporaryId = 0;
+                if (change == StatisticsConfigChange.ADD_AND_DELETE) {
+                    later.clearId().setEffectiveTimeIso8601(iso(laterSince));
+                    AddDeptBalanceStatsShiftResp created =
+                        configService.add(shiftRequest(later.build()));
+                    assertThat(created.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+                    temporaryId = created.getId();
+                } else {
+                    if (change == StatisticsConfigChange.MOVE_EFFECTIVE_DATE) {
+                        later.setEffectiveTimeIso8601(iso(laterSince));
+                    }
+                    assertThat(configService.update(shiftRequest(later.build())).getRt().getCode())
+                        .isEqualTo(StatusCode.OK_VALUE);
+                }
+                assertThat(stored(day).getSnapshotAt()).isNull();
+
+                executionId = executor.execute(List.of(LockKeys.medicationOrderGroup(PID),
+                    LockKeys.patientSnapshot(PID)), () -> {
+                        long groupId = insertMedicationGroup(doseTime, null);
+                        long id = insertExecution(groupId, doseTime, doseTime, doseTime,
+                            false, false, null);
+                        insertExecutionAction(
+                            id, doseTime, ACTION_TYPE_COMPLETE, null, 25.0, false);
+                        service.markMedicationModified(
+                            PID, List.of(new BalanceRange(doseTime, doseTime)), doseSavedAt);
+                        return id;
+                    });
+                assertThat(stored(day.minusDays(1)).getLastModifiedAt()).isEqualTo(doseSavedAt);
+
+                clock.when(TimeUtils::getNowUtc).thenReturn(restoredAt);
+                GenericResp restored = change == StatisticsConfigChange.ADD_AND_DELETE
+                    ? configService.delete(ProtoUtils.protoToJson(
+                        DeleteDeptBalanceStatsShiftReq.newBuilder().setId(temporaryId).build()))
+                    : configService.update(shiftRequest(original));
+                assertThat(restored.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+                assertThat(stored(day).getSnapshotAt()).isNull();
+            }
+
+            PatientSnapshotPB refreshed =
+                getAt(cachedAt.plusMinutes(35), List.of(day), false).getFirst();
+            assertThat(refreshed.getBalanceStartIso8601())
+                .isEqualTo(initial.getBalanceStartIso8601());
+            assertThat(refreshed.getBalanceEndIso8601()).isEqualTo(initial.getBalanceEndIso8601());
+            assertThat(refreshed.getMedicationExecutionsList())
+                .extracting(MedicationExecutionDayEntryPB::getExecutionId)
+                .containsExactly(executionId);
+            assertThat(getAt(cachedAt.plusMinutes(40), List.of(day), false).getFirst())
+                .isEqualTo(refreshed);
+        } finally {
+            cleanMedicationExecutions();
+            cleanStatsConfigChanges();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void statisticsConfigEditInvalidatesOnlyItsEffectiveDates(boolean editLatest) {
+        LocalDate earlierDay = LocalDate.of(2025, 9, 17);
+        LocalDate recentStartDay = LocalDate.of(2025, 10, 1);
+        LocalDate recentDay = recentStartDay.plusDays(1);
+        List<LocalDate> days = List.of(earlierDay, recentStartDay, recentDay);
+        String zoneId = protoService.getZoneId();
+        LocalDateTime earlierSince = TimeUtils.getUtcFromLocalDateTime(
+            LocalDate.of(2025, 7, 1).atStartOfDay(), zoneId);
+        LocalDateTime recentSince = TimeUtils.getUtcFromLocalDateTime(
+            recentStartDay.atStartOfDay(), zoneId);
+        LocalDateTime cachedAt = TimeUtils.getUtcFromLocalDateTime(
+            recentDay.plusDays(2).atTime(11, 0), zoneId);
+        LocalDateTime updatedAt = cachedAt.plusHours(1);
+        LocalDateTime nextRead = updatedAt.plusMinutes(5);
+        int newHour = editLatest ? 10 : 7;
+        try {
+            long earlierId = insertBalanceStatsShift(8, earlierSince, earlierSince);
+            long recentId = insertBalanceStatsShift(9, recentSince, recentSince);
+            List<PatientSnapshotPB> cached = getAt(cachedAt, days, false);
+            List<String> rowVersions = days.stream().map(this::rowVersion).toList();
+
+            registerStatsConfigAccount();
+            authenticateStatsConfigChanges();
+            BalanceStatsShiftPB change = BalanceStatsShiftPB.newBuilder()
+                .setId(editLatest ? recentId : earlierId).setDeptId(DEPT)
+                .setStartHour(newHour).setMonStartHour(8)
+                .setEffectiveTimeIso8601(iso(editLatest ? recentSince : earlierSince)).build();
+            try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+                clock.when(TimeUtils::getNowUtc).thenReturn(updatedAt);
+                assertThat(configService.update(shiftRequest(change)).getRt().getCode())
+                    .isEqualTo(StatusCode.OK_VALUE);
+            }
+
+            for (LocalDate day : days) {
+                boolean usesLatest = !day.isBefore(recentStartDay);
+                assertThat(stored(day).getSnapshotAt())
+                    .isEqualTo(usesLatest == editLatest ? null : cachedAt);
+            }
+
+            List<PatientSnapshotPB> refreshed = getAt(nextRead, days, false);
+            for (int index = 0; index < days.size(); index++) {
+                LocalDate day = days.get(index);
+                boolean usesLatest = !day.isBefore(recentStartDay);
+                if (usesLatest == editLatest) {
+                    LocalDateTime start = TimeUtils.getUtcFromLocalDateTime(
+                        day.atTime(newHour, 0), zoneId);
+                    LocalDateTime end = TimeUtils.getUtcFromLocalDateTime(
+                        day.plusDays(1).atTime(newHour, 0), zoneId);
+                    assertThat(stored(day).getSnapshotAt()).isEqualTo(nextRead);
+                    assertThat(refreshed.get(index).getBalanceStartIso8601()).isEqualTo(iso(start));
+                    assertThat(refreshed.get(index).getBalanceEndIso8601()).isEqualTo(iso(end));
+                } else {
+                    assertThat(refreshed.get(index)).isEqualTo(cached.get(index));
+                    assertThat(rowVersion(day)).isEqualTo(rowVersions.get(index));
+                }
+            }
+        } finally {
+            cleanStatsConfigChanges();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void statisticsConfigEditWaitsForPatientSnapshotLock(boolean hasSnapshot) throws Exception {
+        LocalDateTime since = window(DAY).dayMidnightUtc();
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            BalanceStatsShiftPB change = prepareStatisticsConfigEdit(since, hasSnapshot);
+            Future<?> holder = pool.submit(() -> holdSnapshotLock(PID, locked, release));
+            assertTrue(locked.await(10, TimeUnit.SECONDS), "未取得患者快照锁");
+
+            Future<GenericResp> update = pool.submit(() -> {
+                authenticateStatsConfigChanges();
+                try {
+                    return configService.update(shiftRequest(change));
+                } finally {
+                    SecurityContextHolder.clearContext();
+                }
+            });
+            assertTrue(waitForBlockedGets(1), "配置修改应等待患者快照锁");
+            assertThat(jdbcTemplate.queryForObject(
+                "SELECT start_hour FROM balance_stats_shifts WHERE id = ?",
+                Integer.class, change.getId())).isEqualTo(8);
+
+            release.countDown();
+            holder.get(15, TimeUnit.SECONDS);
+            assertThat(update.get(15, TimeUnit.SECONDS).getRt().getCode())
+                .isEqualTo(StatusCode.OK_VALUE);
+            if (hasSnapshot) {
+                assertThat(stored(DAY).getSnapshotAt()).isNull();
+            } else {
+                assertThat(snapshots.findByPidAndStatisticsDateIn(PID, List.of(DAY))).isEmpty();
+            }
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(15, TimeUnit.SECONDS));
+            cleanStatsConfigChanges();
+        }
+    }
+
+    @Test
+    void rollsBackStatisticsConfigEditWhenSnapshotInvalidationFails() {
+        LocalDateTime since = window(DAY).dayMidnightUtc();
+        try {
+            BalanceStatsShiftPB change = prepareStatisticsConfigEdit(since, true);
+            authenticateStatsConfigChanges();
+            jdbcTemplate.execute("ALTER TABLE patient_snapshots ADD CONSTRAINT " + FAIL_CONSTRAINT
+                + " CHECK (pid <> " + PID + " OR snapshot_at IS NOT NULL)");
+
+            assertThatThrownBy(() -> configService.update(shiftRequest(change)))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+            Integer hour = jdbcTemplate.queryForObject(
+                "SELECT start_hour FROM balance_stats_shifts WHERE id = ?",
+                Integer.class, change.getId());
+            assertThat(hour).isEqualTo(8);
+            assertThat(stored(DAY).getSnapshotAt()).isEqualTo(NOW);
+        } finally {
+            cleanStatsConfigChanges();
+        }
+    }
+
     @Test
     void medicationModificationAfterSnapshotInSameSecondRefreshesClosedDay() {
         LocalDateTime readAt = NOW.plusDays(2);
@@ -704,6 +933,21 @@ class SnapshotServiceTests extends TestsBase {
         return resolver.resolve(TimeUtils.getDayMidnightUtc(day, ZoneId.of(zone)), DEPT);
     }
 
+    private long insertBalanceStatsShift(
+        int startHour, LocalDateTime since, LocalDateTime modifiedAt
+    ) {
+        return jdbcTemplate.queryForObject("""
+            INSERT INTO balance_stats_shifts
+                (dept_id, start_hour, mon_start_hour, effective_time, is_deleted, modified_at)
+            VALUES (?, ?, 8, ?, FALSE, ?) RETURNING id
+            """, Long.class, DEPT, startHour, since, modifiedAt);
+    }
+
+    private String shiftRequest(BalanceStatsShiftPB config) {
+        return ProtoUtils.protoToJson(
+            AddDeptBalanceStatsShiftReq.newBuilder().setShift(config).build());
+    }
+
     private NursingRecord saveRecord(LocalDateTime effectiveTime, String content, boolean deleted) {
         return records.save(NursingRecord.builder().patientId(PID).effectiveTime(effectiveTime)
             .content(content).isDeleted(deleted).build());
@@ -823,6 +1067,34 @@ class SnapshotServiceTests extends TestsBase {
         jdbcTemplate.update("DELETE FROM medication_order_groups WHERE patient_id = ?", PID);
     }
 
+    private BalanceStatsShiftPB prepareStatisticsConfigEdit(
+        LocalDateTime since, boolean createSnapshot
+    ) {
+        long shiftId = insertBalanceStatsShift(8, since, since);
+        if (createSnapshot) getAt(NOW, List.of(DAY), false);
+        registerStatsConfigAccount();
+        return BalanceStatsShiftPB.newBuilder().setId(shiftId).setDeptId(DEPT)
+            .setStartHour(10).setMonStartHour(8).setEffectiveTimeIso8601(iso(since)).build();
+    }
+
+    private void registerStatsConfigAccount() {
+        jdbcTemplate.update("INSERT INTO rbac_accounts(account_id, account_name) VALUES (?, ?)",
+            STATS_ACCOUNT, "测试员");
+    }
+
+    private void authenticateStatsConfigChanges() {
+        SecurityContextHolder.getContext().setAuthentication(
+            new UsernamePasswordAuthenticationToken(STATS_ACCOUNT, null, List.of()));
+    }
+
+    private void cleanStatsConfigChanges() {
+        SecurityContextHolder.clearContext();
+        jdbcTemplate.update("DELETE FROM balance_stats_shifts WHERE dept_id = ?", DEPT);
+        jdbcTemplate.update("DELETE FROM app_transaction_locks WHERE resource_key = ?",
+            LockKeys.statsDayConfig(DEPT));
+        jdbcTemplate.update("DELETE FROM rbac_accounts WHERE account_id = ?", STATS_ACCOUNT);
+    }
+
     private void cleanRecords() {
         jdbcTemplate.execute("ALTER TABLE patient_snapshots DROP CONSTRAINT IF EXISTS "
             + FAIL_CONSTRAINT);
@@ -837,8 +1109,15 @@ class SnapshotServiceTests extends TestsBase {
             LockKeys.patientSnapshot(pid), LockKeys.medicationOrderGroup(pid));
     }
 
+    private enum StatisticsConfigChange {
+        UPDATE_HOUR,
+        ADD_AND_DELETE,
+        MOVE_EFFECTIVE_DATE
+    }
+
     private static final long PID = 9_310_041L;
     private static final String DEPT = "snapshot-service-tests";
+    private static final String STATS_ACCOUNT = DEPT + "-account";
     private static final String FAIL_CONSTRAINT = "snapshot_service_tests_reject_date";
     private static final LocalDate DAY = LocalDate.of(2026, 11, 3);
     private static final LocalDateTime NOW = LocalDateTime.parse("2026-11-04T12:01:02.123456");
@@ -848,6 +1127,7 @@ class SnapshotServiceTests extends TestsBase {
     @Autowired private NursingRecordRepository records;
     @Autowired private ConfigProtoService protoService;
     @Autowired private StatsDayWindowResolver resolver;
+    @Autowired private StatsDayConfigService configService;
     @Autowired private LockExecutor executor;
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private AdministrationCommand administrationCommand;
