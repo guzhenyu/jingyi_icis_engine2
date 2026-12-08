@@ -118,7 +118,7 @@ public class NursingOrderService {
         }
         // 保留既有分钟窗口边界，排程规则在独立阶段调整。
         LocalDateTime queryEndUtc = requestEndUtc.minusMinutes(1);
-        return locks.forPatient(req.getPid(), () -> {
+        return locks.forPatientWithFrequencies(req.getPid(), () -> {
             PatientRecord patient = patientReader.findById(req.getPid()).orElse(null);
             if (patient == null) return result.setRt(code(StatusCode.PATIENT_NOT_FOUND)).build();
             StatusCode syncStatus = hisSync.sync(patient, account.autoAcctId());
@@ -178,7 +178,7 @@ public class NursingOrderService {
         if (account == null) return result.setRt(code(StatusCode.ACCOUNT_NOT_FOUND)).build();
         if (req.getPid() <= 0) return result.setRt(code(StatusCode.PATIENT_NOT_FOUND)).build();
 
-        return locks.forPatient(req.getPid(), () -> {
+        return locks.forPatientWithFrequencies(req.getPid(), () -> {
             PatientRecord patient = patientReader.findById(req.getPid()).orElse(null);
             if (patient == null) return result.setRt(code(StatusCode.PATIENT_NOT_FOUND)).build();
             StatusCode syncStatus = hisSync.sync(patient, account.autoAcctId());

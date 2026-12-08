@@ -56,11 +56,13 @@ import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentReposito
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.MedicationFrequencyCommand;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.nursing.NursingOrderTemplateMetaService;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
+import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
@@ -313,6 +315,56 @@ class NursingOrderTransactionTests extends TestsBase {
     }
 
     @Test
+    void frequencyDeletionWaitsForSigningAndRejectsTheNewReference() throws Exception {
+        long pid = createPatient(314L).getId();
+        String frequencyCode = "nursing_frequency_concurrent_signing";
+        MedicationFrequencySpec spec = MedicationFrequencySpec.newBuilder()
+            .setCode(frequencyCode).setName("签发锁测试频次").setSupportNursingOrder(1)
+            .setByInterval(MedicationFrequencySpec.ByInterval.getDefaultInstance())
+            .addTime(MedicationFrequencySpec.Time.newBuilder().setHour(8)).build();
+        Pair<StatusCode, Integer> created = frequencyCommand.addFrequency(spec, "admin");
+        assertThat(created.getFirst()).isEqualTo(StatusCode.OK);
+        NursingOrderPB order = orderFromTemplate(createTemplate("频次签发锁测试组")).toBuilder()
+            .setMedicationFreqCode(frequencyCode).build();
+
+        CountDownLatch acquired = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger lockHolder = new AtomicInteger();
+        ExecutorService workers = Executors.newFixedThreadPool(3);
+        try {
+            Future<?> holder = workers.submit(() -> lockExecutor.execute(
+                List.of(LockKeys.nursingOrder(pid)), () -> {
+                    lockHolder.set(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+                    acquired.countDown();
+                    awaitRelease(release);
+                    return null;
+                }));
+
+            assertThat(acquired.await(10, TimeUnit.SECONDS)).isTrue();
+            // 签发先取得频次锁，再等待患者锁。
+            Future<Integer> sign = workers.submit(() -> asAdmin(() -> sign(pid, order)));
+            int signingBackendPid = awaitWaitingRequest(lockHolder.get());
+            Future<StatusCode> delete = workers.submit(() ->
+                frequencyCommand.deleteFrequency(created.getSecond(), "admin"));
+            awaitWaitingRequest(signingBackendPid);
+            assertThat(delete).isNotDone();
+
+            release.countDown();
+            holder.get(10, TimeUnit.SECONDS);
+            assertThat(sign.get(10, TimeUnit.SECONDS)).isEqualTo(StatusCode.OK_VALUE);
+            assertThat(delete.get(10, TimeUnit.SECONDS))
+                .isEqualTo(StatusCode.NURSING_ORDER_FREQUENCY_IN_USE);
+            assertThat(orderRepo.findByPidAndIsDeletedFalse(pid))
+                .extracting(NursingOrder::getMedicationFreqCode).containsExactly(frequencyCode);
+            assertThat(frequencyRepo.findByIdAndIsDeletedFalse(created.getSecond())).isPresent();
+        } finally {
+            release.countDown();
+            workers.shutdownNow();
+            assertThat(workers.awaitTermination(12, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
     void rejectsAnInvalidCompletionTimeAndExecutionUnderADeletedOrder() {
         long pid = createPatient(307L).getId();
         LocalDateTime completed = START.plusMinutes(5);
@@ -495,21 +547,19 @@ class NursingOrderTransactionTests extends TestsBase {
         }
     }
 
-    private void awaitWaitingRequest(int backendPid) throws InterruptedException {
+    private int awaitWaitingRequest(int backendPid) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (System.nanoTime() < deadline) {
-            Boolean waiting = jdbc.queryForObject("""
-                SELECT EXISTS (
-                    SELECT 1 FROM pg_stat_activity
-                    WHERE datname = current_database() AND wait_event_type = 'Lock'
-                      AND query LIKE '%app_transaction_locks%'
-                      AND ? = ANY(pg_blocking_pids(pid))
-                )
-                """, Boolean.class, backendPid);
-            if (Boolean.TRUE.equals(waiting)) return;
+            List<Integer> waiting = jdbc.queryForList("""
+                SELECT pid FROM pg_stat_activity
+                WHERE datname = current_database() AND wait_event_type = 'Lock'
+                  AND query LIKE '%app_transaction_locks%'
+                  AND ? = ANY(pg_blocking_pids(pid))
+                """, Integer.class, backendPid);
+            if (!waiting.isEmpty()) return waiting.getFirst();
             Thread.sleep(30);
         }
-        throw new AssertionError("执行保存未等待同一患者的护嘱锁");
+        throw new AssertionError("请求未等待预期的业务锁，锁持有方 PID=" + backendPid);
     }
 
     private static void awaitRelease(CountDownLatch release) {
@@ -544,6 +594,7 @@ class NursingOrderTransactionTests extends TestsBase {
     @Autowired private NursingOrderTemplateRepository templateRepo;
     @Autowired private MedicalOrderRepository medOrderRepo;
     @Autowired private MedicationFrequencyRepository frequencyRepo;
+    @Autowired private MedicationFrequencyCommand frequencyCommand;
     @Autowired private PatientRecordRepository patientRepo;
     @Autowired private RbacDepartmentRepository rbacDepartmentRepo;
     @Autowired private SettingsStore settingsStore;

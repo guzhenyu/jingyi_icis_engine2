@@ -18,6 +18,8 @@ import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationFreque
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationOrderGroupRepository;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.nursing.NursingOrderTemplateReader;
+import com.jingyicare.jingyi_icis_engine.service.orders.nursing.NursingOrderReader;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
@@ -28,11 +30,15 @@ public class MedicationFrequencyCommand {
     public MedicationFrequencyCommand(
         MedicationFrequencyRepository repository,
         MedicationOrderGroupRepository orderGroupRepository,
+        NursingOrderReader nursingOrders,
+        NursingOrderTemplateReader nursingTemplates,
         LockExecutor lockExecutor,
         @Value("${jingyi.orders.frequency.protect-in-use:false}") boolean protectInUse
     ) {
         this.repository = repository;
         this.orderGroupRepository = orderGroupRepository;
+        this.nursingOrders = nursingOrders;
+        this.nursingTemplates = nursingTemplates;
         this.lockExecutor = lockExecutor;
         this.protectInUse = protectInUse;
     }
@@ -74,14 +80,29 @@ public class MedicationFrequencyCommand {
             MedicationFrequency frequency =
                 repository.findByIdAndIsDeletedFalse(spec.getId()).orElse(null);
             if (frequency == null) return StatusCode.FREQUENCY_NOT_FOUND;
-            if (!Objects.equals(frequency.getCode(), spec.getCode())
+            String code = frequency.getCode();
+            boolean codeChanged = !Objects.equals(code, spec.getCode());
+            if (codeChanged
                 && repository.findByCodeAndIsDeletedFalse(spec.getCode()).isPresent()) {
                 return StatusCode.FREQUENCY_ALREADY_EXISTS;
             }
             if (MedicationFrequencyValidator.findViolation(spec).isPresent()) {
                 return StatusCode.INVALID_PARAM_VALUE;
             }
-            if (!canWrite(frequency, "update", actor)) return StatusCode.FREQUENCY_IN_USE;
+            boolean previousNursingSupport =
+                Boolean.TRUE.equals(frequency.getSupportNursingOrder());
+            boolean newNursingSupport = spec.getSupportNursingOrder() > 0;
+            if ((codeChanged || previousNursingSupport != newNursingSupport
+                || changesSchedule(frequency, spec)) && nursingOrders.hasFrequencyReference(code)) {
+                return StatusCode.NURSING_ORDER_FREQUENCY_IN_USE;
+            }
+            if ((codeChanged || (previousNursingSupport && !newNursingSupport))
+                && nursingTemplates.hasFrequencyReference(code)) {
+                return StatusCode.NURSING_ORDER_TEMPLATE_FREQUENCY_IN_USE;
+            }
+            if (!canWriteForMedicationOrders(frequency, "update", actor)) {
+                return StatusCode.FREQUENCY_IN_USE;
+            }
 
             MedicationFrequencyMapper.updateMedicationFrequencyEntity(spec, frequency);
             repository.save(frequency);
@@ -95,7 +116,16 @@ public class MedicationFrequencyCommand {
         return lockExecutor.execute(List.of(LockKeys.medicationFrequencies()), () -> {
             MedicationFrequency frequency = repository.findByIdAndIsDeletedFalse(id).orElse(null);
             if (frequency == null) return StatusCode.FREQUENCY_NOT_FOUND;
-            if (!canWrite(frequency, "delete", actor)) return StatusCode.FREQUENCY_IN_USE;
+            String code = frequency.getCode();
+            if (nursingOrders.hasFrequencyReference(code)) {
+                return StatusCode.NURSING_ORDER_FREQUENCY_IN_USE;
+            }
+            if (nursingTemplates.hasFrequencyReference(code)) {
+                return StatusCode.NURSING_ORDER_TEMPLATE_FREQUENCY_IN_USE;
+            }
+            if (!canWriteForMedicationOrders(frequency, "delete", actor)) {
+                return StatusCode.FREQUENCY_IN_USE;
+            }
 
             frequency.setIsDeleted(true);
             frequency.setDeletedBy(actor);
@@ -125,7 +155,23 @@ public class MedicationFrequencyCommand {
         });
     }
 
-    private boolean canWrite(MedicationFrequency frequency, String action, String actor) {
+    private static boolean changesSchedule(
+        MedicationFrequency frequency, MedicationFrequencySpec spec
+    ) {
+        MedicationFrequencySpec previous =
+            MedicationFrequencyMapper.toMedicationFrequencySpecPB(frequency).orElse(null);
+        // 排程依赖频次类型、周期和时点顺序，显示名不参与比较。
+        return previous == null
+            || previous.getIsOnce() != spec.getIsOnce()
+            || previous.getSpecTypeCase() != spec.getSpecTypeCase()
+            || !previous.getByWeek().equals(spec.getByWeek())
+            || !previous.getByInterval().equals(spec.getByInterval())
+            || !previous.getTimeList().equals(spec.getTimeList());
+    }
+
+    private boolean canWriteForMedicationOrders(
+        MedicationFrequency frequency, String action, String actor
+    ) {
         String code = frequency.getCode();
         // 补录医嘱组用空编码表示没有频次。
         if (StrUtils.isBlank(code) || !orderGroupRepository.existsByFreqCode(code)) return true;
@@ -139,6 +185,8 @@ public class MedicationFrequencyCommand {
 
     private final MedicationFrequencyRepository repository;
     private final MedicationOrderGroupRepository orderGroupRepository;
+    private final NursingOrderReader nursingOrders;
+    private final NursingOrderTemplateReader nursingTemplates;
     private final LockExecutor lockExecutor;
     private final boolean protectInUse;
 }

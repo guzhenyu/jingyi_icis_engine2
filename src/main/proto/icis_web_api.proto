@@ -365,7 +365,9 @@ enum StatusCode {
     MED_ORDER_SPEED_SETTING_MOVED = 325; // 药速开关已迁移至用药医嘱规则
     FREQUENCY_IN_USE = 326; // 频次已被用药医嘱组引用
     MEDICATION_CATALOG_DELETED = 327; // 药品已停用，需由管理员恢复
-    LAST_CODE = 328;
+    NURSING_ORDER_FREQUENCY_IN_USE = 328; // 频次已被未删除的护嘱引用
+    NURSING_ORDER_TEMPLATE_FREQUENCY_IN_USE = 329; // 频次已被有效的护嘱模板引用
+    LAST_CODE = 330;
 }
 
 /*****************************************************************************

@@ -17,8 +17,9 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 @Component
 @RequiredArgsConstructor
 class NursingOrderLocks {
-    <T> T forPatient(long pid, Supplier<T> command) {
-        return lockExecutor.execute(List.of(LockKeys.nursingOrder(pid)), command);
+    <T> T forPatientWithFrequencies(long pid, Supplier<T> command) {
+        return lockExecutor.execute(
+            List.of(LockKeys.nursingOrder(pid), LockKeys.medicationFrequencies()), command);
     }
 
     <T> T forOrders(List<Long> orderIds, Supplier<T> command, T missingResult) {

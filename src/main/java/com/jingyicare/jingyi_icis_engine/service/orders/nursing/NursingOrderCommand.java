@@ -34,7 +34,7 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 class NursingOrderCommand {
     Pair<StatusCode, List<Long>> issue(AddNursingOrdersReq req, String actor) {
         if (req.getPid() <= 0) return issueFailure(StatusCode.PATIENT_NOT_IN_ICU);
-        return locks.forPatient(req.getPid(), () -> {
+        return locks.forPatientWithFrequencies(req.getPid(), () -> {
             PatientRecord patient = patientReader.getPatientRecordInIcu(req.getPid());
             if (patient == null) return issueFailure(StatusCode.PATIENT_NOT_IN_ICU);
             if (req.getOrderList().isEmpty()) return new Pair<>(StatusCode.OK, List.of());

@@ -24,13 +24,20 @@ import ch.qos.logback.core.read.ListAppender;
 
 import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationFrequency;
 import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationOrderGroup;
+import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingOrder;
+import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingOrderTemplate;
+import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingOrderTemplateGroup;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationFrequencySpec;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationFrequencyRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationOrderGroupRepository;
+import com.jingyicare.jingyi_icis_engine.repository.nursingorders.*;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.OrderMetaInitializer;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.nursing.NursingOrderTemplateReader;
+import com.jingyicare.jingyi_icis_engine.service.orders.nursing.NursingOrderEnums;
+import com.jingyicare.jingyi_icis_engine.service.orders.nursing.NursingOrderReader;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
@@ -44,8 +51,11 @@ class MedicationFrequencyMetadataTests extends TestsBase {
     }
 
     @AfterEach
-    void clearOrderGroupReferences() {
+    void clearFrequencyReferences() {
         orderGroupRepository.deleteAllByIdInBatch(referenceIds);
+        nursingOrderRepository.deleteAllByIdInBatch(nursingOrderIds);
+        templateRepository.deleteAllByIdInBatch(templateIds);
+        templateGroupRepository.deleteAllByIdInBatch(templateGroupIds);
     }
 
     @Test
@@ -96,8 +106,7 @@ class MedicationFrequencyMetadataTests extends TestsBase {
     void protectionRejectsUpdatesAndDeletionEvenWhenOnlyASupersededGroupReferencesTheCode() {
         MedicationFrequencySpec original = createFrequency("referenced");
         saveHistoricalReference(original.getCode());
-        MedicationFrequencyCommand protectedCommand = new MedicationFrequencyCommand(
-            repository, orderGroupRepository, lockExecutor, true);
+        MedicationFrequencyCommand protectedCommand = protectedCommand();
 
         assertThat(protectedCommand.updateFrequency(
             original.toBuilder().setName("修改名称").build(), "tester"))
@@ -147,8 +156,7 @@ class MedicationFrequencyMetadataTests extends TestsBase {
         MedicationFrequencySpec original = createFrequency("unused");
         saveHistoricalReference("unused-other");
         saveHistoricalReference("UNUSED");
-        MedicationFrequencyCommand protectedCommand = new MedicationFrequencyCommand(
-            repository, orderGroupRepository, lockExecutor, true);
+        MedicationFrequencyCommand protectedCommand = protectedCommand();
         MedicationFrequencySpec updated = original.toBuilder().setName("修改名称").build();
 
         assertThat(protectedCommand.updateFrequency(updated, "tester")).isEqualTo(StatusCode.OK);
@@ -162,11 +170,80 @@ class MedicationFrequencyMetadataTests extends TestsBase {
     void treatsAnEmptyOrderGroupFrequencyCodeAsUnassigned() {
         MedicationFrequencySpec original = createFrequency("");
         saveHistoricalReference("");
-        MedicationFrequencyCommand protectedCommand = new MedicationFrequencyCommand(
-            repository, orderGroupRepository, lockExecutor, true);
+        MedicationFrequencyCommand protectedCommand = protectedCommand();
 
         assertThat(protectedCommand.deleteFrequency(original.getId(), "tester"))
             .isEqualTo(StatusCode.OK);
+    }
+
+    @Test
+    void protectsStoppedNursingOrdersWithMedicationProtectionDisabled() {
+        MedicationFrequencySpec original = createNursingFrequency("stopped-nursing-order");
+        saveStoppedNursingOrder(original.getCode(), false);
+
+        List<MedicationFrequencySpec> forbiddenUpdates = List.of(
+            original.toBuilder().setCode("nursing-renamed").build(),
+            withIntervalDays(original, 0),
+            original.toBuilder()
+                .setByWeek(MedicationFrequencySpec.ByWeek.newBuilder().addDayOfWeek(2))
+                .build(),
+            original.toBuilder()
+                .setTime(0, MedicationFrequencySpec.Time.newBuilder().setHour(9))
+                .build(),
+            original.toBuilder().setSupportNursingOrder(0).build(),
+            original.toBuilder().clearByInterval().clearTime()
+                .setSupportNursingOrder(0).setIsOnce(true).build()
+        );
+        for (MedicationFrequencySpec update : forbiddenUpdates) {
+            assertThat(command.updateFrequency(update, "tester"))
+                .as("频次修改 %s", update)
+                .isEqualTo(StatusCode.NURSING_ORDER_FREQUENCY_IN_USE);
+        }
+        assertThat(command.deleteFrequency(original.getId(), "tester"))
+            .isEqualTo(StatusCode.NURSING_ORDER_FREQUENCY_IN_USE);
+        assertThat(reader.findActiveByCode(original.getCode())).contains(original);
+
+        MedicationFrequencySpec renamed =
+            original.toBuilder().setName("修改显示名称").build();
+        assertThat(command.updateFrequency(renamed, "tester")).isEqualTo(StatusCode.OK);
+        assertThat(reader.findActiveByCode(original.getCode())).contains(renamed);
+    }
+
+    @Test
+    void allowsScheduleChangesAndProtectsAvailabilityForEffectiveTemplates() {
+        MedicationFrequencySpec original = createNursingFrequency("nursing-template");
+        int groupId = saveTemplateGroup(NURSING_DEPT, false);
+        saveTemplate(original.getCode(), NURSING_DEPT, groupId, false);
+
+        MedicationFrequencySpec updated = withIntervalDays(original, 0).toBuilder()
+            .setName("新的模板频次名称").build();
+        assertThat(command.updateFrequency(updated, "tester")).isEqualTo(StatusCode.OK);
+        assertThat(command.updateFrequency(
+            updated.toBuilder().setCode("template-renamed").build(), "tester"))
+            .isEqualTo(StatusCode.NURSING_ORDER_TEMPLATE_FREQUENCY_IN_USE);
+        assertThat(command.updateFrequency(
+            updated.toBuilder().setSupportNursingOrder(0).build(), "tester"))
+            .isEqualTo(StatusCode.NURSING_ORDER_TEMPLATE_FREQUENCY_IN_USE);
+        assertThat(command.deleteFrequency(updated.getId(), "tester"))
+            .isEqualTo(StatusCode.NURSING_ORDER_TEMPLATE_FREQUENCY_IN_USE);
+        assertThat(reader.findActiveByCode(original.getCode())).contains(updated);
+    }
+
+    @Test
+    void ignoresSoftDeletedOrdersAndTemplatesOutsideActiveDepartmentGroups() {
+        MedicationFrequencySpec original = createNursingFrequency("inactive-nursing-reference");
+        saveStoppedNursingOrder(original.getCode(), true);
+        int activeGroup = saveTemplateGroup(NURSING_DEPT, false);
+        int deletedGroup = saveTemplateGroup(NURSING_DEPT, true);
+        saveTemplate(original.getCode(), NURSING_DEPT, activeGroup, true);
+        saveTemplate(original.getCode(), NURSING_DEPT, deletedGroup, false);
+        saveTemplate(original.getCode(), NURSING_DEPT + "-other", activeGroup, false);
+
+        MedicationFrequencySpec updated = original.toBuilder().setSupportNursingOrder(0).build();
+        assertThat(command.updateFrequency(updated, "tester")).isEqualTo(StatusCode.OK);
+        assertThat(reader.findActiveByCode(updated.getCode())).contains(updated);
+        assertThat(command.deleteFrequency(updated.getId(), "tester")).isEqualTo(StatusCode.OK);
+        assertThat(reader.findActiveByCode(updated.getCode())).isEmpty();
     }
 
     @Test
@@ -288,8 +365,20 @@ class MedicationFrequencyMetadataTests extends TestsBase {
             .build();
     }
 
+    private MedicationFrequencyCommand protectedCommand() {
+        return new MedicationFrequencyCommand(
+            repository, orderGroupRepository, nursingOrders, nursingTemplates, lockExecutor, true);
+    }
+
     private MedicationFrequencySpec createFrequency(String code) {
-        MedicationFrequencySpec spec = validSpec(code);
+        return createFrequency(validSpec(code));
+    }
+
+    private MedicationFrequencySpec createNursingFrequency(String code) {
+        return createFrequency(validSpec(code).toBuilder().setSupportNursingOrder(1).build());
+    }
+
+    private MedicationFrequencySpec createFrequency(MedicationFrequencySpec spec) {
         Pair<StatusCode, Integer> result = command.addFrequency(spec, "tester");
         assertThat(result.getFirst()).isEqualTo(StatusCode.OK);
         return spec.toBuilder().setId(result.getSecond()).build();
@@ -307,6 +396,31 @@ class MedicationFrequencyMetadataTests extends TestsBase {
         referenceIds.add(group.getId());
     }
 
+    private void saveStoppedNursingOrder(String code, boolean deleted) {
+        LocalDateTime orderTime = LocalDateTime.of(2025, 1, 1, 8, 0);
+        NursingOrder order = nursingOrderRepository.save(NursingOrder.builder()
+            .pid(100001L).deptId(NURSING_DEPT).name("频次保护护嘱")
+            .durationType(NursingOrderEnums.DURATION_LONG_TERM).medicationFreqCode(code)
+            .orderTime(orderTime).stopTime(orderTime.plusDays(1)).isDeleted(deleted).build());
+        nursingOrderIds.add(order.getId());
+    }
+
+    private int saveTemplateGroup(String deptId, boolean deleted) {
+        NursingOrderTemplateGroup group = templateGroupRepository.save(
+            NursingOrderTemplateGroup.builder().deptId(deptId).name("频次保护测试分组")
+                .displayOrder(0).isDeleted(deleted).build());
+        templateGroupIds.add(group.getId());
+        return group.getId();
+    }
+
+    private void saveTemplate(String code, String deptId, int groupId, boolean deleted) {
+        NursingOrderTemplate template = templateRepository.save(NursingOrderTemplate.builder()
+            .deptId(deptId).groupId(groupId).name("频次保护模板")
+            .durationType(NursingOrderEnums.DURATION_LONG_TERM).medicationFreqCode(code)
+            .displayOrder(0).isDeleted(deleted).build());
+        templateIds.add(template.getId());
+    }
+
     private MedicationFrequency store(String code, String name, String encoded, boolean deleted) {
         return repository.save(MedicationFrequency.builder()
             .code(code).name(name).freqSpec(encoded)
@@ -314,11 +428,21 @@ class MedicationFrequencyMetadataTests extends TestsBase {
             .build());
     }
 
+    private static final String NURSING_DEPT = "frequency-metadata-nursing-dept";
+
     @Autowired private MedicationFrequencyCommand command;
     @Autowired private OrderMetaInitializer initializer;
     @Autowired private LockExecutor lockExecutor;
+    @Autowired private NursingOrderRepository nursingOrderRepository;
+    @Autowired private NursingOrderReader nursingOrders;
+    @Autowired private NursingOrderTemplateReader nursingTemplates;
     @Autowired private MedicationOrderGroupRepository orderGroupRepository;
     @Autowired private MedicationFrequencyReader reader;
     @Autowired private MedicationFrequencyRepository repository;
+    @Autowired private NursingOrderTemplateGroupRepository templateGroupRepository;
+    @Autowired private NursingOrderTemplateRepository templateRepository;
     private final List<Long> referenceIds = new ArrayList<>();
+    private final List<Long> nursingOrderIds = new ArrayList<>();
+    private final List<Integer> templateGroupIds = new ArrayList<>();
+    private final List<Integer> templateIds = new ArrayList<>();
 }

@@ -190,7 +190,7 @@ public class NursingOrderTemplateMetaService {
         }
 
         NursingOrderTemplatePB input = request.getTemplate();
-        return lockExecutor.execute(List.of(LockKeys.nursingOrderTemplates(deptId)), () -> {
+        return lockExecutor.execute(templateFrequencyKeys(deptId), () -> {
             int groupId = input.getGroupId();
             if (!isActiveGroupInDept(groupId, deptId)) {
                 return response.setRt(returnCode(
@@ -234,9 +234,11 @@ public class NursingOrderTemplateMetaService {
 
         NursingOrderTemplatePB input = request.getTemplate();
         int id = input.getId();
-        StatusCode code = withDepartmentLock(
-            () -> NursingOrderTemplateJdbc.findTemplateDeptId(jdbcTemplate, id),
-            StatusCode.NURSING_ORDER_DEPT_TEMPLATE_NOT_EXISTS, () -> {
+        Supplier<String> findDept =
+            () -> NursingOrderTemplateJdbc.findTemplateDeptId(jdbcTemplate, id);
+        StatusCode code = lockExecutor.executePlannedIfPresent(
+            findDept, NursingOrderTemplateMetaService::templateFrequencyKeys,
+            deptId -> Objects.equals(deptId, findDept.get()), ignored -> {
                 NursingOrderTemplate template = templateRepository.findById(id).orElse(null);
                 if (template == null) return StatusCode.NURSING_ORDER_DEPT_TEMPLATE_NOT_EXISTS;
 
@@ -257,7 +259,7 @@ public class NursingOrderTemplateMetaService {
                 template.setModifiedAt(TimeUtils.getNowUtc());
                 templateRepository.save(template);
                 return StatusCode.OK;
-            });
+            }, StatusCode.NURSING_ORDER_DEPT_TEMPLATE_NOT_EXISTS);
         return genericResponse(code);
     }
 
@@ -289,6 +291,10 @@ public class NursingOrderTemplateMetaService {
                 return StatusCode.OK;
             });
         return genericResponse(code);
+    }
+
+    private static List<String> templateFrequencyKeys(String deptId) {
+        return List.of(LockKeys.nursingOrderTemplates(deptId), LockKeys.medicationFrequencies());
     }
 
     private StatusCode withDepartmentLock(

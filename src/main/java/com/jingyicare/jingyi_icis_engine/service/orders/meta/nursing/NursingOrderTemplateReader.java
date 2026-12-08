@@ -42,6 +42,10 @@ public class NursingOrderTemplateReader {
             .toList();
     }
 
+    public boolean hasFrequencyReference(String code) {
+        return templateRepository.existsActiveFrequencyReference(code);
+    }
+
     // 已签发护嘱的分组回显使用原分组，含已软删的模板及分组。
     public HistoricalGroups readHistoricalGroups(Set<Integer> templateIds) {
         if (templateIds.isEmpty()) return new HistoricalGroups(Map.of(), List.of());

@@ -26,6 +26,15 @@ public interface NursingOrderRepository extends JpaRepository<NursingOrder, Long
         @Param("endUtcTime") LocalDateTime endUtcTime
     );
 
+    @Query(value = """
+        SELECT EXISTS (
+            SELECT 1
+            FROM nursing_orders
+            WHERE medication_freq_code = :code AND is_deleted = false
+        )
+        """, nativeQuery = true)
+    boolean existsActiveFrequencyReference(@Param("code") String code);
+
     List<NursingOrder> findByPidAndIsDeletedFalse(Long patientId);
 
     Optional<NursingOrder> findByIdAndIsDeletedFalse(Long id);

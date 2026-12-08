@@ -39,6 +39,10 @@ public class NursingOrderReader {
             .toList();
     }
 
+    public boolean hasFrequencyReference(String code) {
+        return orderRepo.existsActiveFrequencyReference(code);
+    }
+
     List<NursingOrder> readActiveOrders(long pid) {
         return orderRepo.findByPidAndIsDeletedFalse(pid);
     }
