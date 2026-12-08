@@ -5,11 +5,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 
 import com.google.protobuf.TextFormat;
@@ -17,6 +22,8 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationOrderLabelConfigPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.MedicalOrderTypeNamePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisPatient.PatientEnumsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisText.Text;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisUser.UserConfigPB;
@@ -134,11 +141,85 @@ class ConfigPbtxtTests {
         }
     }
 
+    @Test
+    void loadsSharedNursingRulesForAllBundledConfigs() {
+        NursingOrderConfigPB defaults =
+            loadConfig("config/pbtxt/icis_config.pb.txt", null).getNursingOrder();
+        assertThat(defaults.getAllowedOrderTypeList())
+            .extracting(MedicalOrderTypeNamePB::getType).containsExactly("诊疗", "文本");
+        assertThat(defaults.getAllowedOrderType(0).getNameList()).hasSize(17)
+            .contains("腹内压监测", "吸痰护理");
+
+        for (String path : List.of(
+            "config/pbtxt/hospitals/xnxrmyy_icis_config.pb.txt",
+            "config/pbtxt/hospitals/xaxrmyy_icis_config.pb.txt",
+            "config/pbtxt/hospitals/ah2_icis_config.pb.txt",
+            "text_resources/icis_config.pb.txt"
+        )) {
+            assertThat(loadConfig(path, null).getNursingOrder()).as(path).isEqualTo(defaults);
+        }
+
+        assertThat(loadConfig("config/pbtxt/hospitals/ah2_icis_config.pb.txt", null)
+            .getNursingRecord().getDefaultDeptGroupList()).isNotEmpty();
+    }
+
+    @Test
+    void loadsNursingDefaultsForExternalMainConfigAndPreservesExplicitRules(@TempDir Path tempDir)
+        throws Exception
+    {
+        Resource bundled = new ClassPathResource("config/pbtxt/icis_config.pb.txt");
+        Resource sharedRules = new ClassPathResource(NURSING_ORDER_CONFIG_PATH);
+        NursingOrderConfigPB defaults =
+            loadConfig(bundled, null, "", sharedRules).getNursingOrder();
+        Path external = tempDir.resolve("main.pb.txt");
+        Files.writeString(external, "zone_id: \"Asia/Shanghai\"\n");
+        assertThat(loadConfig(bundled, null, external.toString(), sharedRules).getNursingOrder())
+            .isEqualTo(defaults);
+        assertThat(loadConfig(new FileSystemResource(external), null, "", sharedRules)
+            .getNursingOrder()).isEqualTo(defaults);
+
+        Resource rulesFile = new ByteArrayResource("""
+            allowed_order_type { type: "诊疗" name: "医院自定义护理" }
+            """.getBytes(StandardCharsets.UTF_8));
+        NursingOrderConfigPB configured =
+            loadConfig(bundled, null, external.toString(), rulesFile).getNursingOrder();
+        assertThat(configured.getAllowedOrderTypeList()).containsExactly(
+            MedicalOrderTypeNamePB.newBuilder()
+                .setType("诊疗").addName("医院自定义护理").build());
+
+        Files.writeString(external, """
+            nursing_order {
+                allowed_order_type { type: "文本" name: "主配置护理" }
+            }
+            """);
+        assertThat(loadConfig(bundled, null, external.toString(), rulesFile).getNursingOrder()
+            .getAllowedOrderTypeList()).containsExactly(
+                MedicalOrderTypeNamePB.newBuilder()
+                    .setType("文本").addName("主配置护理").build());
+
+        Files.writeString(external, "nursing_order {}\n");
+        Config empty = loadConfig(bundled, null, external.toString(), sharedRules);
+        assertThat(empty.hasNursingOrder()).isTrue();
+        assertThat(empty.getNursingOrder().getAllowedOrderTypeList()).isEmpty();
+
+        assertThat(loadConfig(
+            bundled, null, tempDir.resolve("missing.pb.txt").toString(), sharedRules
+        ).getNursingOrder()).isEqualTo(defaults);
+    }
+
     private Config loadConfig(String path, Resource frequencyResource) {
-        return new ProtoConfig(null, "", new ClassPathResource(path),
+        return loadConfig(new ClassPathResource(path), frequencyResource, "",
+            new ClassPathResource(NURSING_ORDER_CONFIG_PATH));
+    }
+
+    private Config loadConfig(
+        Resource primary, Resource frequencyResource, String externalPath,
+        Resource nursingOrderResource
+    ) {
+        return new ProtoConfig(null, externalPath, primary,
             null, null, null, null, null,
-            new ClassPathResource("config/pbtxt/medication_config.pb.txt"), frequencyResource,
-            StandardCharsets.UTF_8.name()).getConfig();
+            new ClassPathResource("config/pbtxt/medication_config.pb.txt"),
+            nursingOrderResource, frequencyResource, StandardCharsets.UTF_8.name()).getConfig();
     }
 
     @Test
@@ -190,4 +271,7 @@ class ConfigPbtxtTests {
             }
         }
     }
+
+    private static final String NURSING_ORDER_CONFIG_PATH =
+        "config/pbtxt/nursing_order_config.pb.txt";
 }

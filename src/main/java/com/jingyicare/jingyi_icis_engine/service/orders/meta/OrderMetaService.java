@@ -28,6 +28,7 @@ import com.jingyicare.jingyi_icis_engine.service.orders.meta.medications.Medicat
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.medications.MedicationTypeCommand;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.medications.MedicationTypeReader;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.settings.MedOrderGroupSettingsService;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.settings.NursingOrderSettingsService;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
@@ -50,7 +51,8 @@ public class OrderMetaService {
         MedicationTypeCommand medicationTypeCommand,
         MedicationChannelReader medicationChannelReader,
         MedicationChannelCommand medicationChannelCommand,
-        MedOrderGroupSettingsService medOrderGroupSettingsService
+        MedOrderGroupSettingsService medOrderGroupSettingsService,
+        NursingOrderSettingsService nursingOrderSettingsService
     ) {
         this.statusCodeMessages = protoConfig.getConfig().getText().getStatusCodeMsgList();
         this.userQuery = userQuery;
@@ -65,6 +67,7 @@ public class OrderMetaService {
         this.medicationChannelReader = medicationChannelReader;
         this.medicationChannelCommand = medicationChannelCommand;
         this.medOrderGroupSettingsService = medOrderGroupSettingsService;
+        this.nursingOrderSettingsService = nursingOrderSettingsService;
     }
 
     public LookupMedCatalogResp lookupMedCatalog(String requestJson) {
@@ -312,6 +315,31 @@ public class OrderMetaService {
             });
     }
 
+    public GetNursingOrderSettingsResp getNursingOrderSettings(String requestJson) {
+        return authenticatedRequest(requestJson, GetNursingOrderSettingsReq.newBuilder(),
+            code -> GetNursingOrderSettingsResp.newBuilder().setRt(returnCode(code)).build(),
+            (GetNursingOrderSettingsReq req, CurrentAccount account) -> {
+                StatusCode code = checkSettingsDept(req.getDeptId(), account);
+                GetNursingOrderSettingsResp.Builder resp =
+                    GetNursingOrderSettingsResp.newBuilder().setRt(returnCode(code));
+                if (code == StatusCode.OK) {
+                    resp.setSettings(nursingOrderSettingsService.get(req.getDeptId()));
+                }
+                return resp.build();
+            });
+    }
+
+    public GenericResp updateNursingOrderSettings(String requestJson) {
+        return authenticatedRequest(requestJson, UpdateNursingOrderSettingsReq.newBuilder(),
+            this::genericResponse, (UpdateNursingOrderSettingsReq req, CurrentAccount account) -> {
+                StatusCode code = checkSettingsDept(req.getDeptId(), account);
+                if (code != StatusCode.OK) return genericResponse(code);
+                if (!req.hasSettings()) return genericResponse(StatusCode.INVALID_PARAM_VALUE);
+                return genericResponse(nursingOrderSettingsService.update(
+                    req.getDeptId(), req.getSettings(), account.autoAcctId()));
+            });
+    }
+
     private StatusCode checkSettingsDept(String deptId, CurrentAccount account) {
         if (StrUtils.isBlank(deptId)) return StatusCode.DEPT_IS_EMPTY;
         if (!userQuery.canConfigureOrderMetadata(account.rbacAcctId(), deptId)) {
@@ -391,4 +419,5 @@ public class OrderMetaService {
     private final MedicationChannelReader medicationChannelReader;
     private final MedicationChannelCommand medicationChannelCommand;
     private final MedOrderGroupSettingsService medOrderGroupSettingsService;
+    private final NursingOrderSettingsService nursingOrderSettingsService;
 }

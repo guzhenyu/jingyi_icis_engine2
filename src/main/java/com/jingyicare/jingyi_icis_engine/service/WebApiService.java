@@ -1187,6 +1187,16 @@ public class WebApiService {
         return resp;
     }
 
+    public GetNursingOrderSettingsResp getNursingOrderSettings(String requestJson) {
+        GetNursingOrderSettingsResp resp = orderMetaService.getNursingOrderSettings(requestJson);
+        return metricService.recordApiMetrics(resp, GetNursingOrderSettingsResp::getRt);
+    }
+
+    public GenericResp updateNursingOrderSettings(String requestJson) {
+        GenericResp resp = orderMetaService.updateNursingOrderSettings(requestJson);
+        return metricService.recordApiMetrics(resp, GenericResp::getRt);
+    }
+
     public GetNursingOrderTemplatesResp getNursingOrderTemplates(String getNursingOrderTemplatesReqJson) {
         GetNursingOrderTemplatesResp resp = nursingOrderTemplateMetaService
             .getNursingOrderTemplates(getNursingOrderTemplatesReqJson);

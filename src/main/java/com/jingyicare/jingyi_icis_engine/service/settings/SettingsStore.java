@@ -20,6 +20,7 @@ import com.jingyicare.jingyi_icis_engine.entity.settings.SystemSettings;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.DeptMonitoringSettingsPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingRecord.NursingRecordSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingScore.ScoreSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisPatient.DisplayFieldSettingsPB;
@@ -38,7 +39,7 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 /**
  * 提供类型化的设置存取。读取患者显示配置时生成并校验列名。
- * 患者显示配置、班次配置和医嘱分组配置读取包含默认回退。
+ * 患者显示配置、班次配置、医嘱分组和护嘱同步规则读取包含默认回退。
  * 调用方负责其他设置的默认值及写入编排。
  */
 @Component
@@ -67,6 +68,8 @@ public class SettingsStore {
         SystemSettingFunctionId.GET_DEPT_APP_SETTINGS_VALUE;
     public static final int GET_APP_LOGO = SystemSettingFunctionId.GET_APP_LOGO_VALUE;
     public static final int GET_ARCHIVE_CONFIG = SystemSettingFunctionId.GET_ARCHIVE_CONFIG_VALUE;
+    public static final int GET_NURSING_ORDER_SETTINGS =
+        SystemSettingFunctionId.GET_NURSING_ORDER_SETTINGS_VALUE;
 
     public SettingsStore(
         DeptSystemSettingsRepository deptSettingsRepo,
@@ -180,6 +183,25 @@ public class SettingsStore {
         saveDeptSettings(deptId, GET_MEDICAL_ORDER_SETTINGS, normalized, modifiedBy,
             ProtoUtils::encodeMedOrderGroupSettings);
         return StatusCode.OK;
+    }
+
+    public NursingOrderConfigPB getNursingOrderSettingsPB(String deptId) {
+        try {
+            NursingOrderConfigPB settings = getDeptSettings(deptId, GET_NURSING_ORDER_SETTINGS,
+                ProtoUtils::decodeNursingOrderSettings);
+            // 已保存的空名单表示停止导入新护嘱。
+            if (settings != null) return settings;
+        } catch (DecodeException e) {
+            // 沿用医嘱规则的默认回退方式。
+        }
+        return protoConfig.getConfig().getNursingOrder();
+    }
+
+    public void saveNursingOrderSettingsPB(
+        String deptId, NursingOrderConfigPB settings, String modifiedBy
+    ) {
+        saveDeptSettings(deptId, GET_NURSING_ORDER_SETTINGS, settings, modifiedBy,
+            ProtoUtils::encodeNursingOrderSettings);
     }
 
     public DeptMonitoringSettingsPB getDeptMonitoringSettingsPB(String deptId) {

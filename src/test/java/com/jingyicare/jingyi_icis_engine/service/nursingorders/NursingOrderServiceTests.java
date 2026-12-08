@@ -52,7 +52,6 @@ public class NursingOrderServiceTests extends TestsBase {
         this.deptId = "99999";
         this.deptId2 = "10018";
 
-        this.configPb = protoService.getConfig().getNursingOrder();
         this.templateService = templateService;
         this.orderService = orderService;
 
@@ -767,33 +766,45 @@ public class NursingOrderServiceTests extends TestsBase {
         if (!groupRepo.findByDeptIdAndIsDeletedFalse(departmentId).isEmpty()) return;
 
         LocalDateTime now = TimeUtils.getNowUtc();
-        for (int groupIndex = 0; groupIndex < configPb.getDefaultDeptGroupCount(); groupIndex++) {
-            NursingOrderTemplateGroupPB group = configPb.getDefaultDeptGroup(groupIndex);
-            NursingOrderTemplateGroup savedGroup = groupRepo.save(
-                NursingOrderTemplateGroup.builder()
-                    .deptId(departmentId)
-                    .name(group.getName())
-                    .displayOrder(groupIndex)
-                    .isDeleted(false)
-                    .modifiedBy("system")
-                    .modifiedAt(now)
-                    .build());
-            for (int index = 0; index < group.getNursingOrderTemplateCount(); index++) {
-                NursingOrderTemplatePB template = group.getNursingOrderTemplate(index);
-                templateRepo.save(NursingOrderTemplate.builder()
-                        .deptId(departmentId)
-                        .groupId(savedGroup.getId())
-                        .name(template.getName())
-                        .durationType(template.getDurationType())
-                        .medicationFreqCode(template.getMedicationFreqCode())
-                        .displayOrder(index)
-                        .isDeleted(false)
-                        .modifiedBy("system")
-                        .modifiedAt(now)
-                        .build());
-            }
+        seedTemplateGroup(departmentId, "nursing_record_g1", 0, now, List.of(
+            new TemplateFixture("nursing_order_g1_t1", 1, "test_qd_q1d"),
+            new TemplateFixture("nursing_order_g1_t2", 1, "test_qd_24w")));
+        seedTemplateGroup(departmentId, "nursing_record_g2", 1, now, List.of(
+            new TemplateFixture("nursing_order_g2_t1", 1, "test_qd"),
+            new TemplateFixture("nursing_order_g2_t2", 0, "test_qd"),
+            new TemplateFixture("nursing_order_g2_t3", 1, "test_bid")));
+    }
+
+    private void seedTemplateGroup(
+        String departmentId, String groupName, int groupOrder, LocalDateTime now,
+        List<TemplateFixture> templates
+    ) {
+        NursingOrderTemplateGroup savedGroup = groupRepo.save(
+            NursingOrderTemplateGroup.builder()
+                .deptId(departmentId)
+                .name(groupName)
+                .displayOrder(groupOrder)
+                .isDeleted(false)
+                .modifiedBy("system")
+                .modifiedAt(now)
+                .build());
+        for (int index = 0; index < templates.size(); index++) {
+            TemplateFixture template = templates.get(index);
+            templateRepo.save(NursingOrderTemplate.builder()
+                .deptId(departmentId)
+                .groupId(savedGroup.getId())
+                .name(template.name())
+                .durationType(template.durationType())
+                .medicationFreqCode(template.frequencyCode())
+                .displayOrder(index)
+                .isDeleted(false)
+                .modifiedBy("system")
+                .modifiedAt(now)
+                .build());
         }
     }
+
+    private record TemplateFixture(String name, int durationType, String frequencyCode) {}
 
     private MedicalOrder newMedicalOrder(
         String orderId,
@@ -832,7 +843,6 @@ public class NursingOrderServiceTests extends TestsBase {
     private final String deptId;
     private final String deptId2;
 
-    private final NursingOrderConfigPB configPb;
     private final NursingOrderTemplateMetaService templateService;
     private final NursingOrderService orderService;
 

@@ -2780,6 +2780,30 @@ message GetNursingRecordShortcuts2Resp {
  ******************************************************************************/
 
 /*
+ * /api/nursingorder/getnursingordersettings
+ *  input: GetNursingOrderSettingsReq
+ *  output: GetNursingOrderSettingsResp
+ */
+message GetNursingOrderSettingsReq {
+    string dept_id = 1;
+}
+
+message GetNursingOrderSettingsResp {
+    shared.ReturnCode rt = 1;
+    config.NursingOrderConfigPB settings = 2;
+}
+
+/*
+ * /api/nursingorder/updatenursingordersettings
+ *  input: UpdateNursingOrderSettingsReq
+ *  output: shared.GenericResp
+ */
+message UpdateNursingOrderSettingsReq {
+    string dept_id = 1;
+    config.NursingOrderConfigPB settings = 2;  // 整体覆盖，空列表表示停止导入新护嘱。
+}
+
+/*
  * /api/nursingorder/getnursingordertemplates
  *  input: GetNursingOrderTemplatesReq
  *  output: GetNursingOrderTemplatesResp

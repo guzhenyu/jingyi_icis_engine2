@@ -910,6 +910,18 @@ public class IcisController {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.getNursingRecordShortcuts2(getNursingRecordShortcuts2ReqJson)));
     }
 
+    @PostMapping("/nursingorder/getnursingordersettings")
+    public ResponseEntity<String> getNursingOrderSettings(@RequestBody String requestJson) {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.getNursingOrderSettings(requestJson)));
+    }
+
+    @PostMapping("/nursingorder/updatenursingordersettings")
+    public ResponseEntity<String> updateNursingOrderSettings(@RequestBody String requestJson) {
+        return ResponseEntity.ok(
+            ProtoUtils.protoToJson(webApiService.updateNursingOrderSettings(requestJson)));
+    }
+
     @PostMapping("/nursingorder/getnursingordertemplates")
     public ResponseEntity<String> getNursingOrderTemplates(@RequestBody String getNursingOrderTemplatesReqJson) {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.getNursingOrderTemplates(getNursingOrderTemplatesReqJson)));

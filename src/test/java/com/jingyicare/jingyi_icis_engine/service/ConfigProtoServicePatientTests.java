@@ -223,7 +223,8 @@ class ConfigProtoServicePatientTests {
     private ProtoConfig loadConfig(String path, String externalPath, Resource commonText) {
         return new ProtoConfig(null, externalPath, new ClassPathResource(path),
             commonText, null, null, null, null,
-            new ClassPathResource("config/pbtxt/medication_config.pb.txt"), null,
+            new ClassPathResource("config/pbtxt/medication_config.pb.txt"),
+            new ClassPathResource("config/pbtxt/nursing_order_config.pb.txt"), null,
             StandardCharsets.UTF_8.name());
     }
 

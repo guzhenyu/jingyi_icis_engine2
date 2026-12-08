@@ -213,6 +213,19 @@ public class ProtoUtils {
         return Base64.getEncoder().encodeToString(medOrderGroupSettings.toByteArray());
     }
 
+    public static NursingOrderConfigPB decodeNursingOrderSettings(String data) {
+        try {
+            return NursingOrderConfigPB.parseFrom(Base64.getDecoder().decode(data));
+        } catch (Exception e) {
+            log.error("解析科室护嘱同步规则失败", e);
+            return null;
+        }
+    }
+
+    public static String encodeNursingOrderSettings(NursingOrderConfigPB settings) {
+        return Base64.getEncoder().encodeToString(settings.toByteArray());
+    }
+
     static public JfkTemplatePB decodeJfkTemplate(String base64) {
         try {
             return JfkTemplatePB.parseFrom(Base64.getDecoder().decode(base64));

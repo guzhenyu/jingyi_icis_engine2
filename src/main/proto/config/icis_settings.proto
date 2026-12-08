@@ -21,6 +21,7 @@ enum SystemSettingFunctionId {
     GET_APP_LOGO = 12;                      // 系统级别应用Logo配置，settings_pb直接存custom_logo_b64
     GET_IQC_CONFIG = 13;                    // IcuQcConfigPB 全局ICU质控配置，system_settings.settings_pb
     GET_ARCHIVE_CONFIG = 14;                // DeptArchiveSettings 科室归档配置，dept_system_settings.settings_pb
+    GET_NURSING_ORDER_SETTINGS = 15;       // NursingOrderConfigPB 科室护嘱同步规则
 }
 
 message DeptArchiveSettings {

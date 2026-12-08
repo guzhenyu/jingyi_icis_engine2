@@ -47,7 +47,11 @@ message MedicalOrderTypeNamePB {
     repeated string name = 2;
 }
 
+// 护嘱同步规则，供主配置和 dept_system_settings.settings_pb 共用。
 message NursingOrderConfigPB {
-    repeated NursingOrderTemplateGroupPB default_dept_group = 2;
-    repeated MedicalOrderTypeNamePB allowed_order_type = 3;
+    reserved 2, 3;
+    reserved "default_dept_group";
+
+    // 沿用已落库的科室规则字段号。
+    repeated MedicalOrderTypeNamePB allowed_order_type = 1;
 }

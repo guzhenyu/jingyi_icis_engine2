@@ -22,6 +22,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisDevice.DeviceConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationFrequencySpecs;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisText.EnumTextPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisText.Text;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisUser.UserConfigPB;
@@ -41,6 +42,8 @@ public class ProtoConfig {
         @Value("${hospital_pb_txt}") Resource hospitalPbResource,
         @Value("${jingyi.textresources.common_config}") Resource commonConfigResource,
         @Value("${jingyi.textresources.medication_config}") Resource medicationConfigResource,
+        @Value("${jingyi.textresources.nursing_order_config}")
+        Resource nursingOrderConfigResource,
         @Value("${jingyi.textresources.freq_config}") Resource freqConfigResource,
         @Value("${jingyi.textresources.charset}") String charsetName
     ) {
@@ -72,6 +75,15 @@ public class ProtoConfig {
                 }
                 builder.setMedication(medicationBuilder);
                 log.info("Medication defaults loaded successfully");
+            }
+            if (!builder.hasNursingOrder()) {
+                NursingOrderConfigPB.Builder nursingOrder = NursingOrderConfigPB.newBuilder();
+                try (BufferedReader nursingOrderReader = new BufferedReader(new InputStreamReader(
+                        nursingOrderConfigResource.getInputStream(), charsetName))) {
+                    TextFormat.getParser().merge(nursingOrderReader, nursingOrder);
+                }
+                builder.setNursingOrder(nursingOrder);
+                log.info("Nursing order config loaded from {}", nursingOrderConfigResource);
             }
             this.config = builder.build();
 

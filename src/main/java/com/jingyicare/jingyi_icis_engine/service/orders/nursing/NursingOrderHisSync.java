@@ -2,6 +2,8 @@ package com.jingyicare.jingyi_icis_engine.service.orders.nursing;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +29,7 @@ import com.jingyicare.jingyi_icis_engine.service.ProtoConfig;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.MedicationFrequencyReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
+import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
@@ -35,12 +38,13 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 class NursingOrderHisSync {
     NursingOrderHisSync(
         ProtoConfig protoConfig, MedicalOrderRepository medicalOrderRepo,
-        NursingOrderRepository orderRepo, MedicationFrequencyReader frequencyReader
+        NursingOrderRepository orderRepo, MedicationFrequencyReader frequencyReader,
+        SettingsStore settingsStore
     ) {
         this.medicalOrderRepo = medicalOrderRepo;
         this.orderRepo = orderRepo;
         this.frequencyReader = frequencyReader;
-        this.allowedOrders = protoConfig.getConfig().getNursingOrder().getAllowedOrderTypeList();
+        this.settingsStore = settingsStore;
         this.canceledStatus = protoConfig.getConfig().getMedication()
             .getOrderGroupSettings().getStatusCanceledTxt();
     }
@@ -56,24 +60,29 @@ class NursingOrderHisSync {
             return StatusCode.OK;
         }
 
-        List<MedicalOrder> candidates = validOrders(patient);
+        List<SyncCandidate> candidates = findCandidates(patient);
         if (candidates.isEmpty()) return StatusCode.OK;
 
-        Set<String> orderIds = candidates.stream().map(MedicalOrder::getOrderId)
+        Set<String> orderIds = candidates.stream().map(candidate -> candidate.source().getOrderId())
             .collect(Collectors.toSet());
         Map<String, NursingOrder> existing = orderRepo.findByMedicalOrderIdIn(orderIds).stream()
             .collect(Collectors.toMap(NursingOrder::getMedicalOrderId, Function.identity()));
-        List<MedicalOrder> ownedCandidates = candidates.stream()
-            .filter(order -> sameOwner(patient, order, existing.get(order.getOrderId())))
-            .toList();
-        Set<String> frequencyCodes = ownedCandidates.stream().map(MedicalOrder::getFreqCode)
-            .collect(Collectors.toSet());
+        List<SyncCandidate> ownedCandidates = candidates.stream().filter(candidate -> {
+            MedicalOrder source = candidate.source();
+            NursingOrder order = existing.get(source.getOrderId());
+            return (candidate.fullSync() || NursingOrderEnums.isHisSynced(order))
+                && sameOwner(patient, source, order);
+        }).toList();
+
+        Set<String> frequencyCodes = ownedCandidates.stream().filter(SyncCandidate::fullSync)
+            .map(candidate -> candidate.source().getFreqCode()).collect(Collectors.toSet());
         Set<String> unsupportedCodes =
             frequencyReader.findHisUnsupportedNursingOrderCodes(frequencyCodes);
-        for (MedicalOrder order : ownedCandidates) {
-            if (unsupportedCodes.contains(order.getFreqCode())) {
+        for (SyncCandidate candidate : ownedCandidates) {
+            MedicalOrder source = candidate.source();
+            if (candidate.fullSync() && unsupportedCodes.contains(source.getFreqCode())) {
                 log.error("频次不支持护嘱，orderId={}, freqCode={}",
-                    order.getOrderId(), order.getFreqCode());
+                    source.getOrderId(), source.getFreqCode());
                 return StatusCode.NURSING_ORDER_FREQUENCY_NOT_EXISTS;
             }
         }
@@ -81,54 +90,82 @@ class NursingOrderHisSync {
         // 整批校验完成后，再修改持久化实体。
         LocalDateTime nowUtc = TimeUtils.getNowUtc();
         Map<String, NursingOrder> updates = new LinkedHashMap<>();
-        for (MedicalOrder medicalOrder : ownedCandidates) {
-            String orderId = medicalOrder.getOrderId();
+        for (SyncCandidate candidate : ownedCandidates) {
+            MedicalOrder source = candidate.source();
+            String orderId = source.getOrderId();
             NursingOrder order = updates.getOrDefault(orderId, existing.get(orderId));
             if (order != null && Boolean.TRUE.equals(order.getIsDeleted())) continue;
-            if (order == null) {
-                order = NursingOrder.builder()
-                    .pid(patient.getId())
-                    .deptId(patient.getDeptId())
-                    .isDeleted(false)
-                    .build();
+
+            if (candidate.fullSync()) {
+                if (order == null) {
+                    order = NursingOrder.builder()
+                        .pid(patient.getId())
+                        .deptId(patient.getDeptId())
+                        .isDeleted(false)
+                        .build();
+                }
+                applyHisOrder(source, nowUtc, order);
+            } else if (!applyHisStop(source, nowUtc, order)) {
+                continue;
             }
-            applyHisOrder(medicalOrder, actor, nowUtc, order);
+
+            order.setSyncedAt(nowUtc);
+            order.setModifiedBy(actor);
+            order.setModifiedAt(nowUtc);
             updates.put(orderId, order);
         }
         if (!updates.isEmpty()) orderRepo.saveAll(updates.values());
         return StatusCode.OK;
     }
 
-    private List<MedicalOrder> validOrders(PatientRecord patient) {
-        List<MedicalOrder> valid = new ArrayList<>();
+    private List<SyncCandidate> findCandidates(PatientRecord patient) {
+        Map<String, Set<String>> namesByType = new HashMap<>();
+        for (MedicalOrderTypeNamePB rule : settingsStore.getNursingOrderSettingsPB(
+            patient.getDeptId()).getAllowedOrderTypeList()) {
+            namesByType.computeIfAbsent(rule.getType(), type -> new HashSet<>())
+                .addAll(rule.getNameList());
+        }
+
+        List<SyncCandidate> valid = new ArrayList<>();
         for (MedicalOrder order : medicalOrderRepo.findByHisPatientIdAndAdmissionTime(
             patient.getHisPatientId(), patient.getAdmissionTime()
         )) {
-            if (!isAllowed(order)) continue;
+            boolean allowed = order.getOrderName() != null
+                && namesByType.getOrDefault(order.getOrderType(), Set.of())
+                    .contains(order.getOrderName());
+            boolean stopping = order.getStopTime() != null || order.getCancelTime() != null
+                || isCanceledStatus(order);
+            if (!allowed && !stopping) continue;
             if (!Objects.equals(order.getDeptId(), patient.getDeptId())) {
-                log.warn("HIS 科室与患者科室不一致，跳过同步护嘱，orderId={}, pid={}",
-                    order.getOrderId(), patient.getId());
+                if (allowed) {
+                    log.warn("HIS 科室与患者科室不一致，跳过同步护嘱，orderId={}, pid={}",
+                        order.getOrderId(), patient.getId());
+                }
                 continue;
             }
-            if (StrUtils.isBlank(order.getOrderId()) || StrUtils.isBlank(order.getOrderName())
-                || StrUtils.isBlank(order.getFreqCode()) || order.getOrderTime() == null) {
-                log.warn("HIS 护嘱必填字段为空，跳过同步，orderId={}", order.getOrderId());
+            if (StrUtils.isBlank(order.getOrderId())) {
+                if (allowed) log.warn("HIS 护嘱编号为空，跳过同步，pid={}", patient.getId());
                 continue;
             }
-            if (toNursingDuration(order.getOrderDurationType()) == null) {
-                log.warn("无法识别 HIS 护嘱时长，跳过同步，orderId={}, durationType={}",
-                    order.getOrderId(), order.getOrderDurationType());
-                continue;
-            }
-            valid.add(order);
+
+            boolean fullSync = allowed && validFullOrder(order);
+            if (fullSync || stopping) valid.add(new SyncCandidate(order, fullSync));
         }
         return valid;
     }
 
-    private boolean isAllowed(MedicalOrder order) {
-        return order != null && allowedOrders.stream()
-            .anyMatch(rule -> Objects.equals(rule.getType(), order.getOrderType())
-                && rule.getNameList().contains(order.getOrderName()));
+    private static boolean validFullOrder(MedicalOrder order) {
+        if (StrUtils.isBlank(order.getOrderName()) || StrUtils.isBlank(order.getFreqCode())
+            || order.getOrderTime() == null) {
+            log.warn("HIS 护嘱必填字段为空，跳过完整同步，orderId={}", order.getOrderId());
+            return false;
+        }
+        if (toNursingDuration(order.getOrderDurationType()) == null) {
+            log.warn("无法识别 HIS 护嘱时长，跳过完整同步，orderId={}, durationType={}",
+                order.getOrderId(), order.getOrderDurationType());
+            return false;
+        }
+        return true;
     }
 
     private static boolean sameOwner(
@@ -141,7 +178,7 @@ class NursingOrderHisSync {
     }
 
     private void applyHisOrder(
-        MedicalOrder source, String actor, LocalDateTime nowUtc, /* OUT */ NursingOrder order
+        MedicalOrder source, LocalDateTime nowUtc, /* OUT */ NursingOrder order
     ) {
         String doctor = StrUtils.isBlank(source.getOrderingDoctor())
             ? "" : source.getOrderingDoctor();
@@ -158,12 +195,35 @@ class NursingOrderHisSync {
         order.setOrderTime(trimToMinute(source.getOrderTime()));
         order.setNote(buildNote(source));
 
-        LocalDateTime stopTime = getStopTime(source, nowUtc);
-        order.setStopTime(trimToMinute(stopTime));
+        LocalDateTime stopTime = trimToMinute(getStopTime(source, nowUtc));
+        order.setStopTime(stopTime);
         order.setStopBy(stopTime == null ? null : doctor);
-        order.setSyncedAt(nowUtc);
-        order.setModifiedBy(actor);
-        order.setModifiedAt(nowUtc);
+    }
+
+    private boolean applyHisStop(
+        MedicalOrder source, LocalDateTime nowUtc, /* OUT */ NursingOrder order
+    ) {
+        LocalDateTime stopTime = getStopTime(source, nowUtc);
+        if (source.getCancelTime() == null && isCanceledStatus(source)) {
+            // 只有取消状态时保留较早的截止，避免反复同步把停止时间往后推。
+            if (source.getStopTime() != null && source.getStopTime().isBefore(stopTime)) {
+                stopTime = source.getStopTime();
+            }
+            if (order.getStopTime() != null && order.getStopTime().isBefore(stopTime)) {
+                stopTime = order.getStopTime();
+            }
+        }
+
+        stopTime = trimToMinute(stopTime);
+        String doctor = StrUtils.isBlank(source.getOrderingDoctor())
+            ? "" : source.getOrderingDoctor();
+        if (Objects.equals(order.getStopTime(), stopTime)
+            && Objects.equals(order.getStopBy(), doctor)) {
+            return false;
+        }
+        order.setStopTime(stopTime);
+        order.setStopBy(doctor);
+        return true;
     }
 
     private static Integer toNursingDuration(Integer medicalDuration) {
@@ -178,11 +238,13 @@ class NursingOrderHisSync {
 
     private LocalDateTime getStopTime(MedicalOrder order, LocalDateTime nowUtc) {
         if (order.getCancelTime() != null) return order.getCancelTime();
-        if (!StrUtils.isBlank(canceledStatus)
-            && Objects.equals(canceledStatus, order.getStatus())) {
-            return nowUtc;
-        }
+        if (isCanceledStatus(order)) return nowUtc;
         return order.getStopTime();
+    }
+
+    private boolean isCanceledStatus(MedicalOrder order) {
+        return !StrUtils.isBlank(canceledStatus)
+            && Objects.equals(canceledStatus, order.getStatus());
     }
 
     private static String buildNote(MedicalOrder order) {
@@ -201,9 +263,11 @@ class NursingOrderHisSync {
         return time == null ? null : time.withSecond(0).withNano(0);
     }
 
+    private record SyncCandidate(MedicalOrder source, boolean fullSync) {}
+
     private final MedicalOrderRepository medicalOrderRepo;
     private final NursingOrderRepository orderRepo;
     private final MedicationFrequencyReader frequencyReader;
-    private final List<MedicalOrderTypeNamePB> allowedOrders;
+    private final SettingsStore settingsStore;
     private final String canceledStatus;
 }
