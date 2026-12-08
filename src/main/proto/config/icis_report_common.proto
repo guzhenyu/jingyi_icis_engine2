@@ -3,7 +3,7 @@ syntax = "proto3";
 package com.jingyicare.jingyi_icis_engine.proto.config;
 
 message LogoMetaPB {
-    string png_path = 1;  // 图片文件的路径
+    string png_path = 1;  // 兼容旧模板；紧凑报表使用系统 Logo 配置。
     float top = 2;
     float left = 3;
     float width = 4;

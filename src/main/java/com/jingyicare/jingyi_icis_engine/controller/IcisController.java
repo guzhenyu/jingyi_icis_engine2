@@ -1777,7 +1777,7 @@ public class IcisController {
             .body(webApiService.debugGetMedOrdGroups(patientId));
     }
 
-    @GetMapping(value = "/debug/patentsnapshot", produces = MediaType.TEXT_PLAIN_VALUE)
+    @GetMapping(value = "/debug/patientsnapshot", produces = MediaType.TEXT_PLAIN_VALUE)
     public ResponseEntity<String> getPatientSnapshot(
         @RequestParam("pid") long pid, @RequestParam("date") String date,
         @RequestParam(value = "forcerefresh", defaultValue = "0") int forceRefresh

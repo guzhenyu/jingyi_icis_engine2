@@ -1,6 +1,8 @@
 package com.jingyicare.jingyi_icis_engine.service.reports.jfkrenderer;
 
+import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -11,6 +13,7 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.Resource;
@@ -43,6 +46,7 @@ public class JfkPdfRenderer {
     public JfkRenderResult render(
         JfkTemplatePB template,
         LogoMetaPB logo,
+        BufferedImage logoImage,
         List<JfkDataSourceMetaPB> dataSourceMetas,
         List<JfkDataSourcePB> dataSources,
         byte[] fontData,
@@ -52,14 +56,16 @@ public class JfkPdfRenderer {
         int pageCount;
         try (PDDocument countDocument = new PDDocument()) {
             RenderContext countContext = new RenderContext(
-                countDocument, template, logo, dataSourceMetas, dataSources, fontData, fallbackFontData, 0);
+                countDocument, template, null, null, dataSourceMetas, dataSources,
+                fontData, fallbackFontData, 0);
             renderTemplate(countContext);
             pageCount = countDocument.getNumberOfPages();
         }
 
         try (PDDocument document = new PDDocument()) {
             RenderContext renderContext = new RenderContext(
-                document, template, logo, dataSourceMetas, dataSources, fontData, fallbackFontData, pageCount);
+                document, template, logo, logoImage, dataSourceMetas, dataSources,
+                fontData, fallbackFontData, pageCount);
             renderTemplate(renderContext);
             if (outputPath.getParent() != null) {
                 Files.createDirectories(outputPath.getParent());
@@ -350,18 +356,22 @@ public class JfkPdfRenderer {
         return top - height;
     }
 
-    private void renderLogo(RenderContext context) throws IOException, JfkRenderException {
-        if (context.logo == null || context.logo.getPngPath().isBlank()) return;
-        byte[] logoBytes = loadResourceBytes(context.logo.getPngPath());
-        PDImageXObject image = PDImageXObject.createFromByteArray(context.document, logoBytes, "compact-logo");
-        float bottom = context.logo.getTop() - context.logo.getHeight();
-        context.contentStream.drawImage(image, context.logo.getLeft(), bottom, context.logo.getWidth(), context.logo.getHeight());
+    private void renderLogo(RenderContext context) throws IOException {
+        PDImageXObject image = context.logoImage;
+        LogoMetaPB logo = context.logo;
+        if (image == null || logo == null || logo.getWidth() <= 0 || logo.getHeight() <= 0) return;
+        float scale = Math.min(logo.getWidth() / image.getWidth(),
+            logo.getHeight() / image.getHeight());
+        float width = image.getWidth() * scale;
+        float height = image.getHeight() * scale;
+        float bottom = logo.getTop() - (logo.getHeight() + height) / 2;
+        context.contentStream.drawImage(image, logo.getLeft(), bottom, width, height);
     }
 
     private byte[] loadResourceBytes(String path) throws IOException, JfkRenderException {
         Resource resource = resourceLoader.getResource(path);
         if (resource.exists()) {
-            try (var inputStream = resource.getInputStream()) {
+            try (InputStream inputStream = resource.getInputStream()) {
                 return inputStream.readAllBytes();
             }
         }
@@ -369,7 +379,7 @@ public class JfkPdfRenderer {
         if (Files.exists(filePath)) {
             return Files.readAllBytes(filePath);
         }
-        throw new JfkRenderException("Logo resource not found: " + path);
+        throw new JfkRenderException("Resource not found: " + path);
     }
 
     private void rejectUnsupportedHReplicas(JfkTablePB table) throws JfkRenderException {
@@ -386,6 +396,7 @@ public class JfkPdfRenderer {
             PDDocument document,
             JfkTemplatePB template,
             LogoMetaPB logo,
+            BufferedImage logoImage,
             List<JfkDataSourceMetaPB> dataSourceMetas,
             List<JfkDataSourcePB> dataSources,
             byte[] fontData,
@@ -401,6 +412,8 @@ public class JfkPdfRenderer {
             this.document = document;
             this.template = template;
             this.logo = logo;
+            this.logoImage = logo == null || logoImage == null
+                ? null : LosslessFactory.createFromImage(document, logoImage);
             this.pageRectangle = JfkRenderUtils.pageRectangle(
                 template.getPageSizeId(), template.getIsPageOrientationPortrait());
             this.fonts = PdfFontSet.load(document, fontData, fallbackFontData);
@@ -426,6 +439,7 @@ public class JfkPdfRenderer {
         final PDDocument document;
         final JfkTemplatePB template;
         final LogoMetaPB logo;
+        final PDImageXObject logoImage;
         final PDRectangle pageRectangle;
         final PdfFontSet fonts;
         final JfkValueResolver valueResolver;

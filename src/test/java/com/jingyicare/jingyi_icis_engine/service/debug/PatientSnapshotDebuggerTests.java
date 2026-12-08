@@ -104,7 +104,7 @@ class PatientSnapshotDebuggerTests extends TestsBase {
             "SELECT count(*) FROM patient_snapshots WHERE pid = ?", Integer.class, PID);
     }
 
-    private static final String PATH = "/api/debug/patentsnapshot";
+    private static final String PATH = "/api/debug/patientsnapshot";
     private static final String DEPT = "snapshot-debug-test-dept";
     private static final long PID = 9_310_051L;
     private static final LocalDate DAY = LocalDate.of(2026, 11, 3);

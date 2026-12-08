@@ -13,8 +13,12 @@ import java.util.Map;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.contentstream.operator.Operator;
+import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdfparser.PDFStreamParser;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDResources;
+import org.apache.pdfbox.pdmodel.graphics.PDXObject;
+import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
@@ -38,6 +42,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkTemplatePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkTextPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValMetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportCommon.LogoMetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportCompact.CompactReportTemplatePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.repository.users.AccountRepository;
@@ -58,6 +63,7 @@ import com.jingyicare.jingyi_icis_engine.service.reports.compactreport.CompactRe
 import com.jingyicare.jingyi_icis_engine.service.reports.jfkdatasources.JfkDataSourceHandler;
 import com.jingyicare.jingyi_icis_engine.service.reports.jfkdatasources.JfkDataSourceSupport;
 import com.jingyicare.jingyi_icis_engine.service.reports.jfkdatasources.JfkSignatureValueResolver;
+import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 
@@ -69,6 +75,7 @@ public class JfkPdfRendererTests {
 
         JfkRenderResult result = renderer.render(
             template(),
+            null,
             null,
             List.of(),
             List.of(),
@@ -92,6 +99,7 @@ public class JfkPdfRendererTests {
         JfkRenderResult result = new JfkPdfRenderer(new DefaultResourceLoader()).render(
             compactTemplate.getTemplate(),
             compactTemplate.getLogo(),
+            null,
             syntheticMetas(),
             syntheticDataSources(),
             Files.readAllBytes(Path.of("src/main/resources/fonts/msyh.ttf")),
@@ -134,7 +142,7 @@ public class JfkPdfRendererTests {
         CompactReportService reports = new CompactReportService(proto, properties, resources,
             new CompactReportTemplateLoader(properties, resources),
             new CompactReportDataSourceBuilder(), signatureDataService(signatures),
-            new JfkPdfRenderer(resources), archive, signatures);
+            new JfkPdfRenderer(resources), archive, signatures, mock(SettingsStore.class));
         Path output = dir.resolve("compact.pdf");
         LocalDateTime start = LocalDateTime.of(2026, 4, 17, 0, 0);
         MonitoringReportRequest request = MonitoringReportRequest.builder()
@@ -160,6 +168,58 @@ public class JfkPdfRendererTests {
 
         assertThat(reports.generate(request).getCode()).isZero();
         verify(client, times(2)).getSignImage(55L);
+    }
+
+    @Test
+    void generateUsesSystemLogoAndFallsBackToFrontEndDefault(@TempDir Path dir) throws Exception {
+        DefaultResourceLoader resources = new DefaultResourceLoader();
+        ConfigProtoService config = mock(ConfigProtoService.class);
+        when(config.getConfig()).thenReturn(Config.newBuilder().setZoneId("UTC").build());
+        CompactReportTemplateLoader loader = mock(CompactReportTemplateLoader.class);
+        when(loader.load()).thenReturn(CompactReportTemplatePB.newBuilder()
+            .setTemplate(template())
+            .setLogo(LogoMetaPB.newBuilder().setPngPath("./missing-report-logo.png")
+                .setTop(579).setLeft(16).setWidth(127.56f).setHeight(25.51f))
+            .build());
+        SettingsStore settings = mock(SettingsStore.class);
+        String webp = "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+        when(settings.getLogoB64()).thenReturn("data:image/webp;base64," + webp, "", "invalid");
+        JfkDataSourceSupport support = mock(JfkDataSourceSupport.class);
+        when(support.getStatusMsgList()).thenReturn(List.of("ok"));
+        JfkDataService dataService = new JfkDataService(
+            support, List.of(), mock(PlatformTransactionManager.class), mock(LockExecutor.class));
+        JfkSignatureValueResolver signatures = new JfkSignatureValueResolver(
+            mock(AccountRepository.class), mock(CaSignatureImageService.class));
+        CompactReportService reports = new CompactReportService(
+            config, new ReportProperties(), resources, loader, new CompactReportDataSourceBuilder(),
+            dataService, new JfkPdfRenderer(resources), mock(ArchiveService.class), signatures,
+            settings);
+        Path output = dir.resolve("logo.pdf");
+        MonitoringReportRequest request = MonitoringReportRequest.builder()
+            .reportPath(output.toString()).build();
+
+        assertThat(reports.generate(request).getCode()).isZero();
+        assertLogoSize(output, 1, 1);
+        assertThat(reports.generate(request).getCode()).isZero();
+        assertLogoSize(output, 281, 38);
+        assertThat(reports.generate(request).getCode()).isZero();
+        assertLogoSize(output, 281, 38);
+        verify(settings, times(3)).getLogoB64();
+    }
+
+    private void assertLogoSize(Path output, int width, int height) throws Exception {
+        try (PDDocument pdf = Loader.loadPDF(output.toFile())) {
+            PDResources pageResources = pdf.getPage(0).getResources();
+            List<PDImageXObject> images = new ArrayList<>();
+            for (COSName name : pageResources.getXObjectNames()) {
+                PDXObject object = pageResources.getXObject(name);
+                if (object instanceof PDImageXObject image) images.add(image);
+            }
+            assertThat(images).singleElement().satisfies(image -> {
+                assertThat(image.getWidth()).isEqualTo(width);
+                assertThat(image.getHeight()).isEqualTo(height);
+            });
+        }
     }
 
     private JfkDataService signatureDataService(JfkSignatureValueResolver signatures) {

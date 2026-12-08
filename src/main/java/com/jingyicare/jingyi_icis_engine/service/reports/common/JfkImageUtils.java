@@ -13,27 +13,35 @@ public final class JfkImageUtils {
     private JfkImageUtils() {}
 
     public static Optional<byte[]> decodeSupportedImageBytes(String value) {
-        if (StrUtils.isBlank(value)) return Optional.empty();
+        byte[] bytes = decodeBase64(value);
+        if (!isPng(bytes) && !isJpeg(bytes)) return Optional.empty();
+        return readImage(bytes).map(image -> bytes);
+    }
+
+    public static Optional<BufferedImage> decodeImage(String value) {
+        return readImage(decodeBase64(value));
+    }
+
+    private static byte[] decodeBase64(String value) {
+        if (StrUtils.isBlank(value)) return null;
         String base64 = extractBase64(value);
-        if (StrUtils.isBlank(base64)) return Optional.empty();
-        byte[] bytes;
+        if (StrUtils.isBlank(base64)) return null;
         try {
-            bytes = Base64.getDecoder().decode(base64.replaceAll("\\s+", ""));
+            return Base64.getDecoder().decode(base64.replaceAll("\\s+", ""));
         } catch (IllegalArgumentException e) {
-            return Optional.empty();
+            return null;
         }
-        if (!isPng(bytes) && !isJpeg(bytes)) {
-            return Optional.empty();
-        }
+    }
+
+    private static Optional<BufferedImage> readImage(byte[] bytes) {
+        if (bytes == null) return Optional.empty();
         try {
             BufferedImage image = ImageIO.read(new ByteArrayInputStream(bytes));
-            if (image == null || image.getWidth() <= 0 || image.getHeight() <= 0) {
-                return Optional.empty();
-            }
+            return image != null && image.getWidth() > 0 && image.getHeight() > 0
+                ? Optional.of(image) : Optional.empty();
         } catch (Exception e) {
             return Optional.empty();
         }
-        return Optional.of(bytes);
     }
 
     public static boolean isSupportedImageValue(String value) {

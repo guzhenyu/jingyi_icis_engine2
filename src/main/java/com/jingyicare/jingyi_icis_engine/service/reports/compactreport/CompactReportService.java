@@ -1,10 +1,14 @@
 package com.jingyicare.jingyi_icis_engine.service.reports.compactreport;
 
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
+
+import javax.imageio.ImageIO;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.Resource;
@@ -25,14 +29,17 @@ import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataService;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataService.DataSourcesResult;
 import com.jingyicare.jingyi_icis_engine.service.reports.MonitoringReportRequest;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
+import com.jingyicare.jingyi_icis_engine.service.reports.common.JfkImageUtils;
 import com.jingyicare.jingyi_icis_engine.service.reports.jfkdatasources.JfkSignatureValueResolver;
 import com.jingyicare.jingyi_icis_engine.service.reports.jfkrenderer.JfkPdfRenderer;
 import com.jingyicare.jingyi_icis_engine.service.reports.jfkrenderer.JfkRenderException;
 import com.jingyicare.jingyi_icis_engine.service.reports.jfkrenderer.JfkRenderResult;
+import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.utils.Consts;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ReturnCodeUtils;
+import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 @Service
@@ -47,7 +54,8 @@ public class CompactReportService {
         @Autowired JfkDataService jfkDataService,
         @Autowired JfkPdfRenderer jfkPdfRenderer,
         @Autowired ArchiveService archiveService,
-        @Autowired JfkSignatureValueResolver signatures
+        @Autowired JfkSignatureValueResolver signatures,
+        SettingsStore settingsStore
     ) {
         this.statusCodeMsgs = protoService.getConfig().getText().getStatusCodeMsgList();
         this.zoneId = protoService.getConfig().getZoneId();
@@ -60,6 +68,7 @@ public class CompactReportService {
         this.jfkPdfRenderer = jfkPdfRenderer;
         this.archiveService = archiveService;
         this.signatures = signatures;
+        this.settingsStore = settingsStore;
     }
 
     public ReturnCode generate(MonitoringReportRequest request) {
@@ -87,9 +96,11 @@ public class CompactReportService {
         try {
             byte[] fontData = loadFontData();
             Path reportPath = Path.of(request.getReportPath());
+            BufferedImage logo = compactTemplate.hasLogo() ? loadLogo() : null;
             JfkRenderResult renderResult = jfkPdfRenderer.render(
                 compactTemplate.getTemplate(),
                 compactTemplate.hasLogo() ? compactTemplate.getLogo() : null,
+                logo,
                 dataSourceMetas,
                 dataSourceLoadResult.dataSources(),
                 fontData,
@@ -162,6 +173,22 @@ public class CompactReportService {
         }
     }
 
+    private BufferedImage loadLogo() throws IOException {
+        String logoB64 = settingsStore.getLogoB64();
+        Optional<BufferedImage> configured = JfkImageUtils.decodeImage(logoB64);
+        if (configured.isPresent()) return configured.get();
+        if (!StrUtils.isBlank(logoB64)) {
+            log.warn("无法读取应用 Logo，紧凑报表使用默认 Logo");
+        }
+
+        Resource resource = resourceLoader.getResource(DEFAULT_LOGO_PATH);
+        try (InputStream input = resource.getInputStream()) {
+            BufferedImage defaultLogo = ImageIO.read(input);
+            if (defaultLogo == null) throw new IOException("无法读取默认 Logo");
+            return defaultLogo;
+        }
+    }
+
     private byte[] loadFontData() throws IOException {
         Resource fontResource = resourceLoader.getResource(reportProperties.getCompact().getFont());
         try (InputStream inputStream = fontResource.getInputStream()) {
@@ -180,6 +207,8 @@ public class CompactReportService {
     private final JfkPdfRenderer jfkPdfRenderer;
     private final ArchiveService archiveService;
     private final JfkSignatureValueResolver signatures;
+    private final SettingsStore settingsStore;
 
+    private static final String DEFAULT_LOGO_PATH = "classpath:/report_templates/default-logo.png";
     private static final String ARCHIVE_NAME = "nursing_report_compact";
 }
