@@ -13,7 +13,13 @@ public interface NursingOrderTemplateRepository extends JpaRepository<NursingOrd
 
     List<NursingOrderTemplate> findByDeptIdAndGroupIdAndIsDeletedFalse(String deptId, Integer groupId);
 
-    Boolean existsByDeptIdAndGroupIdAndNameAndIsDeletedFalse(String deptId, Integer groupId, String name);
+    List<NursingOrderTemplate> findByDeptIdAndIsDeletedFalse(String deptId);
+
+    boolean existsByGroupIdAndIsDeletedFalse(Integer groupId);
+
+    Boolean existsByDeptIdAndGroupIdAndNameAndIsDeletedFalse(
+        String deptId, Integer groupId, String name
+    );
 
     List<NursingOrderTemplate> findByIdIn(Set<Integer> ids);
 }

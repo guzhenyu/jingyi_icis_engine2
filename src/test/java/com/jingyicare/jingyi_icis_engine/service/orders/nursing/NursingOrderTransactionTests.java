@@ -1,0 +1,396 @@
+package com.jingyicare.jingyi_icis_engine.service.orders.nursing;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.time.LocalDateTime;
+import java.util.Base64;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntSupplier;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.AuthorityUtils;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.annotation.DirtiesContext;
+
+import com.jingyicare.jingyi_icis_engine.entity.medications.MedicalOrder;
+import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationFrequency;
+import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingExecutionRecord;
+import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingOrder;
+import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingOrderTemplate;
+import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingOrderTemplateGroup;
+import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddNursingOrdersReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DeleteNursingOrderTemplateGroupReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DeleteNursingOrderTemplateReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetNursingOrderDetailsReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetNursingOrderDetailsResp;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetNursingOrdersReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.UpdateNursingExeRecordReq;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationFrequencySpec;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderTemplateGroupPB;
+import com.jingyicare.jingyi_icis_engine.repository.medications.MedicalOrderRepository;
+import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationFrequencyRepository;
+import com.jingyicare.jingyi_icis_engine.repository.nursingorders.NursingExecutionRecordRepository;
+import com.jingyicare.jingyi_icis_engine.repository.nursingorders.NursingOrderRepository;
+import com.jingyicare.jingyi_icis_engine.repository.nursingorders.NursingOrderTemplateGroupRepository;
+import com.jingyicare.jingyi_icis_engine.repository.nursingorders.NursingOrderTemplateRepository;
+import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.nursing.NursingOrderTemplateMetaService;
+import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
+import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
+import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
+import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
+import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
+
+@SpringBootTest(properties = "jingyi.test.postgresql.database-name=nursing_order_transaction_test")
+@DirtiesContext
+class NursingOrderTransactionTests extends TestsBase {
+    @BeforeEach
+    void login() {
+        SecurityContextHolder.getContext().setAuthentication(
+            new UsernamePasswordAuthenticationToken(
+                "admin", null, AuthorityUtils.createAuthorityList("ROLE_1")));
+    }
+
+    @AfterEach
+    void logout() {
+        SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    void batchSigningRejectsLateInvalidStopTimeAndInBatchDuplicates() {
+        long pid = createPatient(301L).getId();
+        NursingOrderTemplate template = createTemplate("签发回滚测试组");
+        NursingOrderPB valid = orderFromTemplate(template);
+        NursingOrderPB invalid = valid.toBuilder()
+            .setOrderTimeIso8601(iso(START.plusHours(2)))
+            .setStopTimeIso8601(iso(START.plusHours(1))).build();
+
+        assertThat(sign(pid, valid, invalid)).isEqualTo(
+            StatusCode.NURSING_ORDER_STOP_TIME_IS_NOT_AFTER_ORDER_TIME_VALUE);
+        assertThat(orderRepo.findByPidAndIsDeletedFalse(pid)).isEmpty();
+        assertThat(sign(pid, valid, valid))
+            .isEqualTo(StatusCode.NURSING_ORDER_ALREADY_EXISTS_VALUE);
+        assertThat(orderRepo.findByPidAndIsDeletedFalse(pid)).isEmpty();
+        assertThat(sign(pid, valid)).isEqualTo(StatusCode.OK_VALUE);
+    }
+
+    @Test
+    void invalidHisOrderRollsBackEarlierInsertAndUpdate() {
+        PatientRecord patient = createPatient(302L);
+        MedicalOrder initial = medicalOrder(patient, "nursing-his-update", START, FREQUENCY);
+        medOrderRepo.save(initial);
+        assertThat(listStatus(patient.getId())).isEqualTo(StatusCode.OK_VALUE);
+
+        initial.setMedicationNote("不得写入的备注");
+        medOrderRepo.save(initial);
+        medOrderRepo.save(medicalOrder(
+            patient, "nursing-his-new", START.plusMinutes(1), FREQUENCY));
+        String unsupported = "nursing_transaction_unsupported";
+        MedicationFrequencySpec spec = MedicationFrequencySpec.newBuilder()
+            .setCode(unsupported).setName("不支持护嘱").build();
+        frequencyRepo.save(MedicationFrequency.builder()
+            .code(unsupported).name(spec.getName())
+            .freqSpec(Base64.getEncoder().encodeToString(spec.toByteArray()))
+            .supportNursingOrder(false).isDeleted(false).build());
+        medOrderRepo.save(medicalOrder(patient, "nursing-his-invalid", START.plusMinutes(2),
+            unsupported));
+
+        assertThat(listStatus(patient.getId())).isEqualTo(
+            StatusCode.NURSING_ORDER_FREQUENCY_NOT_EXISTS_VALUE);
+        assertThat(detail(patient.getId()).getRt().getCode()).isEqualTo(
+            StatusCode.NURSING_ORDER_FREQUENCY_NOT_EXISTS_VALUE);
+        assertThat(orderRepo.findByMedicalOrderId(initial.getOrderId()).orElseThrow().getName())
+            .isEqualTo("机械深度排痰");
+        assertThat(orderRepo.findByMedicalOrderId("nursing-his-new")).isEmpty();
+        assertThat(orderRepo.findByMedicalOrderId("nursing-his-invalid")).isEmpty();
+        Integer count = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM nursing_execution_records WHERE pid = ?",
+            Integer.class, patient.getId());
+        assertThat(count).isZero();
+    }
+
+    @Test
+    void hisSyncKeepsTheOriginalIcuAdmissionForAnExistingOrder() {
+        PatientRecord original = createPatient(303L);
+        PatientRecord next = createPatient(304L);
+        next.setHisPatientId(original.getHisPatientId());
+        patientRepo.save(next);
+
+        MedicalOrder source = medicalOrder(original, "nursing-his-owner", START, FREQUENCY);
+        medOrderRepo.save(source);
+        assertThat(listStatus(original.getId())).isEqualTo(StatusCode.OK_VALUE);
+
+        source.setMedicationNote("另一条住院记录不能改写");
+        medOrderRepo.save(source);
+        assertThat(listStatus(next.getId())).isEqualTo(StatusCode.OK_VALUE);
+
+        NursingOrder stored = orderRepo.findByMedicalOrderId(source.getOrderId()).orElseThrow();
+        assertThat(stored.getPid()).isEqualTo(original.getId());
+        assertThat(stored.getName()).isEqualTo("机械深度排痰");
+        assertThat(orderRepo.findByPidAndIsDeletedFalse(next.getId())).isEmpty();
+    }
+
+    @Test
+    void saveWaitsForThePatientLockAndRechecksConcurrentSoftDeletion() throws Exception {
+        long pid = createPatient(305L).getId();
+        long otherPid = createPatient(306L).getId();
+        NursingOrder order = createOrder(pid, false);
+        long recordId = createExecution(order, null, false).getId();
+        String key = LockKeys.nursingOrder(pid);
+        assertThat(key).isEqualTo("nursingorder:" + pid);
+
+        CountDownLatch acquired = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger lockHolder = new AtomicInteger();
+        ExecutorService workers = Executors.newFixedThreadPool(3);
+        try {
+            Future<?> holder = workers.submit(() -> lockExecutor.execute(List.of(key), () -> {
+                lockHolder.set(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+                acquired.countDown();
+                awaitRelease(release);
+                NursingExecutionRecord record = recordRepo.findById(recordId).orElseThrow();
+                record.setIsDeleted(true);
+                recordRepo.save(record);
+                return null;
+            }));
+
+            assertThat(acquired.await(10, TimeUnit.SECONDS)).isTrue();
+            Future<Integer> save = workers.submit(() -> asAdmin(
+                () -> completionStatus(recordId, iso(START.plusMinutes(5)), "应被拒绝")));
+            awaitWaitingRequest(lockHolder.get());
+
+            Future<Integer> otherPatient =
+                workers.submit(() -> asAdmin(() -> listStatus(otherPid)));
+            assertThat(otherPatient.get(10, TimeUnit.SECONDS)).isEqualTo(StatusCode.OK_VALUE);
+            assertThat(save).isNotDone();
+
+            release.countDown();
+            holder.get(10, TimeUnit.SECONDS);
+            assertThat(save.get(10, TimeUnit.SECONDS)).isEqualTo(
+                StatusCode.NURSING_EXE_RECORD_NOT_EXISTS_VALUE);
+            assertThat(recordRepo.findById(recordId).orElseThrow().getCompletedTime()).isNull();
+        } finally {
+            release.countDown();
+            workers.shutdownNow();
+            assertThat(workers.awaitTermination(12, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void rejectsAnInvalidCompletionTimeAndExecutionUnderADeletedOrder() {
+        long pid = createPatient(307L).getId();
+        LocalDateTime completed = START.plusMinutes(5);
+        NursingOrder order = createOrder(pid, false);
+        long recordId = createExecution(order, completed, false).getId();
+
+        assertThat(completionStatus(recordId, "invalid-time", "不能覆盖"))
+            .isEqualTo(StatusCode.INVALID_TIME_FORMAT_VALUE);
+        NursingExecutionRecord stored = recordRepo.findById(recordId).orElseThrow();
+        assertThat(stored.getCompletedTime()).isEqualTo(completed);
+        assertThat(stored.getNote()).isEqualTo("原备注");
+
+        order.setIsDeleted(true);
+        orderRepo.save(order);
+        assertThat(completionStatus(recordId, iso(completed.plusMinutes(1)), "不能覆盖"))
+            .isEqualTo(StatusCode.NURSING_EXE_RECORD_NOT_EXISTS_VALUE);
+        assertThat(recordRepo.findById(recordId).orElseThrow().getCompletedTime())
+            .isEqualTo(completed);
+    }
+
+    @Test
+    void completedReaderFiltersDeletedAndPlannedRowsAndSortsByCompletionThenId() {
+        long pid = createPatient(308L).getId();
+        NursingOrder order = createOrder(pid, false);
+        NursingOrder deletedOrder = createOrder(pid, true);
+        NursingExecutionRecord later = createExecution(order, START.plusMinutes(1), false);
+        NursingExecutionRecord first = createExecution(order, START, false);
+        NursingExecutionRecord tied = createExecution(order, START, false);
+        createExecution(order, null, false);
+        createExecution(order, START.minusNanos(1000), false);
+        createExecution(order, START.plusHours(1), false);
+        createExecution(order, START, true);
+        createExecution(deletedOrder, START, false);
+
+        assertThat(reader.readCompleted(pid, START, START.plusHours(1)))
+            .extracting(NursingOrderReader.CompletedExecution::executionId)
+            .containsExactly(first.getId(), tied.getId(), later.getId());
+    }
+
+    @Test
+    void patientDetailRetainsTheDeletedTemplateAndGroupForHistoricalExecutions() {
+        long pid = createPatient(309L).getId();
+        String groupName = "历史护嘱测试组";
+        NursingOrderTemplate template = createTemplate(groupName);
+        assertThat(sign(pid, orderFromTemplate(template))).isEqualTo(StatusCode.OK_VALUE);
+        GetNursingOrderDetailsResp initial = detail(pid);
+        assertThat(initial.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(initial.getGroupList()).hasSize(1);
+        NursingOrderPB order = initial.getGroup(0).getNursingOrder(0);
+        assertThat(order.getExeRecordList()).hasSize(1);
+
+        String deleteTemplate = ProtoUtils.protoToJson(DeleteNursingOrderTemplateReq.newBuilder()
+            .setId(template.getId()).build());
+        assertThat(templateService.deleteNursingOrderTemplate(deleteTemplate).getRt().getCode())
+            .isEqualTo(StatusCode.OK_VALUE);
+        String deleteGroup = ProtoUtils.protoToJson(DeleteNursingOrderTemplateGroupReq.newBuilder()
+            .setId(template.getGroupId()).build());
+        assertThat(templateService.deleteNursingOrderTemplateGroup(deleteGroup).getRt().getCode())
+            .isEqualTo(StatusCode.OK_VALUE);
+
+        GetNursingOrderDetailsResp historical = detail(pid);
+        assertThat(historical.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(historical.getGroupList()).extracting(NursingOrderTemplateGroupPB::getName)
+            .containsExactly(groupName);
+        assertThat(historical.getGroup(0).getNursingOrderList()).containsExactly(order);
+    }
+
+    private NursingOrderTemplate createTemplate(String groupName) {
+        NursingOrderTemplateGroup group = groupRepo.save(NursingOrderTemplateGroup.builder()
+            .deptId(DEPT_ID).name(groupName).displayOrder(1).isDeleted(false).build());
+        return templateRepo.save(NursingOrderTemplate.builder()
+            .deptId(DEPT_ID).groupId(group.getId()).name("测试模板").durationType(1)
+            .medicationFreqCode(FREQUENCY).displayOrder(1).isDeleted(false).build());
+    }
+
+    private static NursingOrderPB orderFromTemplate(NursingOrderTemplate template) {
+        return NursingOrderPB.newBuilder()
+            .setOrderTemplateId(template.getId()).setName(template.getName())
+            .setDurationType(template.getDurationType())
+            .setMedicationFreqCode(template.getMedicationFreqCode())
+            .setOrderTimeIso8601(iso(START)).build();
+    }
+
+    private PatientRecord createPatient(long testId) {
+        PatientRecord patient = PatientTestUtils.newPatientRecord(
+            testId, PatientEnums.ADMISSION_STATUS_ADMITTED, DEPT_ID);
+        patient.setAdmissionTime(START.minusDays(1));
+        return patientRepo.save(patient);
+    }
+
+    private NursingOrder createOrder(long pid, boolean deleted) {
+        return orderRepo.save(NursingOrder.builder().pid(pid).deptId(DEPT_ID)
+            .name("测试护嘱").durationType(1).medicationFreqCode(FREQUENCY)
+            .orderTime(START).isDeleted(deleted).build());
+    }
+
+    private NursingExecutionRecord createExecution(
+        NursingOrder order, LocalDateTime completed, boolean deleted
+    ) {
+        // 排程表按护嘱及计划时点唯一，完成时点可以相同。
+        return recordRepo.save(NursingExecutionRecord.builder().pid(order.getPid())
+            .nursingOrderId(order.getId()).planTime(START.plusMinutes(nextPlanMinute++))
+            .completedTime(completed).note("原备注").isDeleted(deleted).build());
+    }
+
+    private MedicalOrder medicalOrder(
+        PatientRecord patient, String orderId, LocalDateTime orderTime, String code
+    ) {
+        return MedicalOrder.builder().orderId(orderId).groupId("group-" + orderId)
+            .hisPatientId(patient.getHisPatientId()).hisMrn(patient.getHisMrn())
+            .patientName(patient.getIcuName()).orderingDoctor("医师").orderingDoctorId("doctor")
+            .deptId(DEPT_ID).orderType("诊疗").status("已开立").orderTime(orderTime)
+            .orderCode(orderId).orderName("机械深度排痰")
+            .orderDurationType(MedicationOrderEnums.DURATION_LONG_TERM)
+            .freqCode(code).planTime(orderTime).createdAt(orderTime).build();
+    }
+
+    private int sign(long pid, NursingOrderPB... orders) {
+        return service.addNursingOrders(ProtoUtils.protoToJson(AddNursingOrdersReq.newBuilder()
+            .setPid(pid).addAllOrder(List.of(orders)).build())).getRt().getCode();
+    }
+
+    private int listStatus(long pid) {
+        return service.getNursingOrders(ProtoUtils.protoToJson(GetNursingOrdersReq.newBuilder()
+            .setPid(pid).build())).getRt().getCode();
+    }
+
+    private GetNursingOrderDetailsResp detail(long pid) {
+        return service.getNursingOrderDetails(ProtoUtils.protoToJson(
+            GetNursingOrderDetailsReq.newBuilder().setPid(pid).setQueryStartIso8601(iso(START))
+                .setQueryEndIso8601(iso(START.plusDays(1))).build()));
+    }
+
+    private int completionStatus(long recordId, String time, String note) {
+        return service.updateNursingExeRecord(ProtoUtils.protoToJson(
+            UpdateNursingExeRecordReq.newBuilder().setId(recordId).setCompletedTimeIso8601(time)
+                .setNote(note).build())).getRt().getCode();
+    }
+
+    private int asAdmin(IntSupplier call) {
+        login();
+        try {
+            return call.getAsInt();
+        } finally {
+            logout();
+        }
+    }
+
+    private void awaitWaitingRequest(int backendPid) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            Boolean waiting = jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event_type = 'Lock'
+                      AND query LIKE '%app_transaction_locks%'
+                      AND ? = ANY(pg_blocking_pids(pid))
+                )
+                """, Boolean.class, backendPid);
+            if (Boolean.TRUE.equals(waiting)) return;
+            Thread.sleep(30);
+        }
+        throw new AssertionError("执行保存未等待同一患者的护嘱锁");
+    }
+
+    private static void awaitRelease(CountDownLatch release) {
+        try {
+            if (!release.await(30, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("等待释放患者护嘱锁超时");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("等待释放患者护嘱锁中断", e);
+        }
+    }
+
+    private static String iso(LocalDateTime utc) {
+        return TimeUtils.toIso8601String(utc, "UTC");
+    }
+
+    private static final String DEPT_ID = "99999";
+    private static final String FREQUENCY = "test_qd";
+    private static final LocalDateTime START = LocalDateTime.of(2024, 12, 24, 0, 0);
+
+    private int nextPlanMinute;
+
+    @Autowired private NursingOrderService service;
+    @Autowired private NursingOrderTemplateMetaService templateService;
+    @Autowired private NursingOrderReader reader;
+    @Autowired private LockExecutor lockExecutor;
+    @Autowired private JdbcTemplate jdbc;
+    @Autowired private NursingOrderRepository orderRepo;
+    @Autowired private NursingExecutionRecordRepository recordRepo;
+    @Autowired private NursingOrderTemplateGroupRepository groupRepo;
+    @Autowired private NursingOrderTemplateRepository templateRepo;
+    @Autowired private MedicalOrderRepository medOrderRepo;
+    @Autowired private MedicationFrequencyRepository frequencyRepo;
+    @Autowired private PatientRecordRepository patientRepo;
+}

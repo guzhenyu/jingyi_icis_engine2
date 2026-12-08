@@ -28,13 +28,15 @@ import com.jingyicare.jingyi_icis_engine.repository.patients.*;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.nursing.NursingOrderTemplateMetaService;
+import com.jingyicare.jingyi_icis_engine.service.orders.nursing.NursingOrderService;
 import com.jingyicare.jingyi_icis_engine.testutils.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
 public class NursingOrderServiceTests extends TestsBase {
     public NursingOrderServiceTests(
         @Autowired ConfigProtoService protoService,
-        @Autowired NursingOrderConfig orderConfig,
+        @Autowired NursingOrderTemplateMetaService templateService,
         @Autowired NursingOrderService orderService,
         @Autowired NursingOrderTemplateGroupRepository groupRepo,
         @Autowired NursingOrderTemplateRepository templateRepo,
@@ -50,9 +52,8 @@ public class NursingOrderServiceTests extends TestsBase {
         this.deptId = "99999";
         this.deptId2 = "10018";
 
-        this.protoService = protoService;
         this.configPb = protoService.getConfig().getNursingOrder();
-        this.orderConfig = orderConfig;
+        this.templateService = templateService;
         this.orderService = orderService;
 
         this.groupRepo = groupRepo;
@@ -63,8 +64,6 @@ public class NursingOrderServiceTests extends TestsBase {
         this.medFreqRepo = medFreqRepo;
         this.deptRepo = deptRepo;
         this.patientRecordRepo = patientRecordRepo;
-
-        this.patientTestUtils = new PatientTestUtils();
 
         initDepartments();
     }
@@ -81,7 +80,7 @@ public class NursingOrderServiceTests extends TestsBase {
         GetNursingOrderTemplatesReq getReq = GetNursingOrderTemplatesReq.newBuilder()
             .setDeptId(deptId).build();
         String getReqJson = ProtoUtils.protoToJson(getReq);
-        GetNursingOrderTemplatesResp getResp = orderService.getNursingOrderTemplates(getReqJson);
+        GetNursingOrderTemplatesResp getResp = templateService.getNursingOrderTemplates(getReqJson);
         assertThat(getResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
         assertThat(getResp.getGroupList()).hasSize(2);
         assertThat(getResp.getGroup(0).getNursingOrderTemplateList()).hasSize(2);
@@ -96,25 +95,25 @@ public class NursingOrderServiceTests extends TestsBase {
                     .build()
             ).build();
         String addGroupReqJson = ProtoUtils.protoToJson(addGroupReq);
-        AddNursingOrderTemplateGroupResp addGroupResp = orderService.addNursingOrderTemplateGroup(addGroupReqJson);
+        AddNursingOrderTemplateGroupResp addGroupResp = templateService.addNursingOrderTemplateGroup(addGroupReqJson);
         assertThat(addGroupResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
         final Integer addedGroupId = addGroupResp.getId();
 
-        getResp = orderService.getNursingOrderTemplates(getReqJson);
+        getResp = templateService.getNursingOrderTemplates(getReqJson);
         assertThat(getResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
         assertThat(getResp.getGroupList()).hasSize(3);
 
-        addGroupResp = orderService.addNursingOrderTemplateGroup(addGroupReqJson);
+        addGroupResp = templateService.addNursingOrderTemplateGroup(addGroupReqJson);
         assertThat(addGroupResp.getRt().getCode()).isEqualTo(StatusCode.NURSING_ORDER_DEPT_TEMPLATE_GROUP_ALREADY_EXISTS.ordinal());
 
         // 更新模板组名称
         UpdateNursingOrderTemplateGroupReq updateGroupReq = UpdateNursingOrderTemplateGroupReq.newBuilder()
             .setId(addedGroupId).setName("group-3-updated").build();
         String updateGroupReqJson = ProtoUtils.protoToJson(updateGroupReq);
-        GenericResp updateGroupResp = orderService.updateNursingOrderTemplateGroup(updateGroupReqJson);
+        GenericResp updateGroupResp = templateService.updateNursingOrderTemplateGroup(updateGroupReqJson);
         assertThat(updateGroupResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
 
-        getResp = orderService.getNursingOrderTemplates(getReqJson);
+        getResp = templateService.getNursingOrderTemplates(getReqJson);
         assertThat(getResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
         assertThat(getResp.getGroupList()).hasSize(3);
         assertThat(getResp.getGroup(2).getName()).isEqualTo("group-3-updated");
@@ -122,7 +121,7 @@ public class NursingOrderServiceTests extends TestsBase {
         updateGroupReq = UpdateNursingOrderTemplateGroupReq.newBuilder()
             .setId(1000000/* 不存在的id */).setName("group-3-updated").build();
         updateGroupReqJson = ProtoUtils.protoToJson(updateGroupReq);
-        updateGroupResp = orderService.updateNursingOrderTemplateGroup(updateGroupReqJson);
+        updateGroupResp = templateService.updateNursingOrderTemplateGroup(updateGroupReqJson);
         assertThat(updateGroupResp.getRt().getCode()).isEqualTo(StatusCode.NURSING_ORDER_DEPT_TEMPLATE_GROUP_NOT_EXISTS.ordinal());
 
         // 新增模板
@@ -137,11 +136,11 @@ public class NursingOrderServiceTests extends TestsBase {
                     .build()
             ).build();
         String addTemplateReqJson = ProtoUtils.protoToJson(addTemplateReq);
-        AddNursingOrderTemplateResp addTemplateResp = orderService.addNursingOrderTemplate(addTemplateReqJson);
+        AddNursingOrderTemplateResp addTemplateResp = templateService.addNursingOrderTemplate(addTemplateReqJson);
         assertThat(addTemplateResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
         final Integer addedTemplateId = addTemplateResp.getId();
 
-        addTemplateResp = orderService.addNursingOrderTemplate(addTemplateReqJson);
+        addTemplateResp = templateService.addNursingOrderTemplate(addTemplateReqJson);
         assertThat(addTemplateResp.getRt().getCode()).isEqualTo(StatusCode.NURSING_ORDER_DEPT_TEMPLATE_ALREADY_EXISTS.ordinal());
 
         // 更新模板
@@ -153,10 +152,10 @@ public class NursingOrderServiceTests extends TestsBase {
                     .build()
             ).build();
         String updateTemplateReqJson = ProtoUtils.protoToJson(updateTemplateReq);
-        GenericResp updateTemplateResp = orderService.updateNursingOrderTemplate(updateTemplateReqJson);
+        GenericResp updateTemplateResp = templateService.updateNursingOrderTemplate(updateTemplateReqJson);
         assertThat(updateTemplateResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
 
-        getResp = orderService.getNursingOrderTemplates(getReqJson);
+        getResp = templateService.getNursingOrderTemplates(getReqJson);
         assertThat(getResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
         assertThat(getResp.getGroup(2).getNursingOrderTemplate(0).getName()).isEqualTo("template-g3-1-updated");
 
@@ -164,14 +163,14 @@ public class NursingOrderServiceTests extends TestsBase {
         DeleteNursingOrderTemplateReq deleteTemplateReq = DeleteNursingOrderTemplateReq.newBuilder()
             .setId(addedTemplateId).build();
         String deleteTemplateReqJson = ProtoUtils.protoToJson(deleteTemplateReq);
-        GenericResp deleteTemplateResp = orderService.deleteNursingOrderTemplate(deleteTemplateReqJson);
+        GenericResp deleteTemplateResp = templateService.deleteNursingOrderTemplate(deleteTemplateReqJson);
         assertThat(deleteTemplateResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
 
         // 删除模板组
         DeleteNursingOrderTemplateGroupReq deleteGroupReq = DeleteNursingOrderTemplateGroupReq.newBuilder()
             .setId(addedGroupId).build();
         String deleteGroupReqJson = ProtoUtils.protoToJson(deleteGroupReq);
-        GenericResp deleteGroupResp = orderService.deleteNursingOrderTemplateGroup(deleteGroupReqJson);
+        GenericResp deleteGroupResp = templateService.deleteNursingOrderTemplateGroup(deleteGroupReqJson);
         assertThat(deleteGroupResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
     }
 
@@ -183,7 +182,7 @@ public class NursingOrderServiceTests extends TestsBase {
             new UsernamePasswordAuthenticationToken(accountId, null, authorities);
         SecurityContextHolder.getContext().setAuthentication(authentication);
 
-        PatientRecord patient = patientTestUtils.newPatientRecord(
+        PatientRecord patient = PatientTestUtils.newPatientRecord(
             1001L, ADMISSION_STATUS_ADMITTED, deptId2);
         patient.setAdmissionTime(LocalDateTime.of(2024, 12, 23, 0, 0, 0));
         patient = patientRecordRepo.save(patient);
@@ -193,7 +192,7 @@ public class NursingOrderServiceTests extends TestsBase {
         GetNursingOrderTemplatesReq getReq = GetNursingOrderTemplatesReq.newBuilder()
             .setDeptId(deptId).build();
         String getReqJson = ProtoUtils.protoToJson(getReq);
-        GetNursingOrderTemplatesResp getResp = orderService.getNursingOrderTemplates(getReqJson);
+        GetNursingOrderTemplatesResp getResp = templateService.getNursingOrderTemplates(getReqJson);
         assertThat(getResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
         assertThat(getResp.getGroupList()).hasSize(2);
         /*
@@ -432,7 +431,7 @@ public class NursingOrderServiceTests extends TestsBase {
             new UsernamePasswordAuthenticationToken(accountId, null, authorities);
         SecurityContextHolder.getContext().setAuthentication(authentication);
 
-        PatientRecord patient = patientTestUtils.newPatientRecord(
+        PatientRecord patient = PatientTestUtils.newPatientRecord(
             1002L, ADMISSION_STATUS_ADMITTED, deptId2);
         patient.setAdmissionTime(LocalDateTime.of(2024, 12, 23, 0, 0, 0));
         patient = patientRecordRepo.save(patient);
@@ -442,7 +441,7 @@ public class NursingOrderServiceTests extends TestsBase {
         GetNursingOrderTemplatesReq getReq = GetNursingOrderTemplatesReq.newBuilder()
             .setDeptId(deptId).build();
         String getReqJson = ProtoUtils.protoToJson(getReq);
-        GetNursingOrderTemplatesResp getResp = orderService.getNursingOrderTemplates(getReqJson);
+        GetNursingOrderTemplatesResp getResp = templateService.getNursingOrderTemplates(getReqJson);
         assertThat(getResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
         assertThat(getResp.getGroupList()).hasSize(2);
         assertThat(getResp.getGroup(0).getNursingOrderTemplateList()).hasSize(2);
@@ -533,7 +532,7 @@ public class NursingOrderServiceTests extends TestsBase {
             new UsernamePasswordAuthenticationToken(accountId, null, authorities);
         SecurityContextHolder.getContext().setAuthentication(authentication);
 
-        PatientRecord patient = patientTestUtils.newPatientRecord(
+        PatientRecord patient = PatientTestUtils.newPatientRecord(
             1002L, ADMISSION_STATUS_ADMITTED, deptId2);
         patient.setAdmissionTime(LocalDateTime.of(2024, 12, 23, 0, 0, 0));
         patient = patientRecordRepo.save(patient);
@@ -543,7 +542,7 @@ public class NursingOrderServiceTests extends TestsBase {
         GetNursingOrderTemplatesReq getReq = GetNursingOrderTemplatesReq.newBuilder()
             .setDeptId(deptId).build();
         String getReqJson = ProtoUtils.protoToJson(getReq);
-        GetNursingOrderTemplatesResp getResp = orderService.getNursingOrderTemplates(getReqJson);
+        GetNursingOrderTemplatesResp getResp = templateService.getNursingOrderTemplates(getReqJson);
         assertThat(getResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
         assertThat(getResp.getGroupList()).hasSize(2);
         assertThat(getResp.getGroup(0).getNursingOrderTemplateList()).hasSize(2);
@@ -640,7 +639,7 @@ public class NursingOrderServiceTests extends TestsBase {
             new UsernamePasswordAuthenticationToken(accountId, null, authorities);
         SecurityContextHolder.getContext().setAuthentication(authentication);
 
-        PatientRecord patient = patientTestUtils.newPatientRecord(
+        PatientRecord patient = PatientTestUtils.newPatientRecord(
             9001L, ADMISSION_STATUS_ADMITTED, deptId2);
         patient.setAdmissionTime(LocalDateTime.of(2024, 12, 23, 0, 0, 0));
         patient = patientRecordRepo.save(patient);
@@ -737,7 +736,7 @@ public class NursingOrderServiceTests extends TestsBase {
         unsupportedFreq.setIsDeleted(false);
         medFreqRepo.save(unsupportedFreq);
 
-        PatientRecord patient = patientTestUtils.newPatientRecord(
+        PatientRecord patient = PatientTestUtils.newPatientRecord(
             9002L, ADMISSION_STATUS_ADMITTED, deptId2);
         patient.setAdmissionTime(LocalDateTime.of(2024, 12, 23, 0, 0, 0));
         patient = patientRecordRepo.save(patient);
@@ -760,7 +759,40 @@ public class NursingOrderServiceTests extends TestsBase {
         dept2.setDeptName("dept-2");
         deptRepo.save(dept2);
 
-        orderConfig.initialize();
+        seedTemplates(deptId);
+        seedTemplates(deptId2);
+    }
+
+    private void seedTemplates(String departmentId) {
+        if (!groupRepo.findByDeptIdAndIsDeletedFalse(departmentId).isEmpty()) return;
+
+        LocalDateTime now = TimeUtils.getNowUtc();
+        for (int groupIndex = 0; groupIndex < configPb.getDefaultDeptGroupCount(); groupIndex++) {
+            NursingOrderTemplateGroupPB group = configPb.getDefaultDeptGroup(groupIndex);
+            NursingOrderTemplateGroup savedGroup = groupRepo.save(
+                NursingOrderTemplateGroup.builder()
+                    .deptId(departmentId)
+                    .name(group.getName())
+                    .displayOrder(groupIndex)
+                    .isDeleted(false)
+                    .modifiedBy("system")
+                    .modifiedAt(now)
+                    .build());
+            for (int index = 0; index < group.getNursingOrderTemplateCount(); index++) {
+                NursingOrderTemplatePB template = group.getNursingOrderTemplate(index);
+                templateRepo.save(NursingOrderTemplate.builder()
+                        .deptId(departmentId)
+                        .groupId(savedGroup.getId())
+                        .name(template.getName())
+                        .durationType(template.getDurationType())
+                        .medicationFreqCode(template.getMedicationFreqCode())
+                        .displayOrder(index)
+                        .isDeleted(false)
+                        .modifiedBy("system")
+                        .modifiedAt(now)
+                        .build());
+            }
+        }
     }
 
     private MedicalOrder newMedicalOrder(
@@ -800,9 +832,8 @@ public class NursingOrderServiceTests extends TestsBase {
     private final String deptId;
     private final String deptId2;
 
-    private final ConfigProtoService protoService;
     private final NursingOrderConfigPB configPb;
-    private final NursingOrderConfig orderConfig;
+    private final NursingOrderTemplateMetaService templateService;
     private final NursingOrderService orderService;
 
     private final NursingOrderTemplateGroupRepository groupRepo;
@@ -814,5 +845,4 @@ public class NursingOrderServiceTests extends TestsBase {
     private final RbacDepartmentRepository deptRepo;
     private final PatientRecordRepository patientRecordRepo;
 
-    private PatientTestUtils patientTestUtils;
 }

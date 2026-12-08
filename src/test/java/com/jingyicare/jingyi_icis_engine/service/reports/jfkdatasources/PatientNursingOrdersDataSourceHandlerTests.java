@@ -16,7 +16,6 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.DefaultResourceLoader;
 
-import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingExecutionRecord;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.entity.users.Account;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
@@ -24,10 +23,10 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkDataSourcePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkFieldDataPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
-import com.jingyicare.jingyi_icis_engine.repository.nursingorders.NursingExecutionRecordRepository;
-import com.jingyicare.jingyi_icis_engine.repository.nursingorders.NursingExecutionRecordRepository.NursingExecutionRecordReportRow;
 import com.jingyicare.jingyi_icis_engine.repository.users.AccountRepository;
 import com.jingyicare.jingyi_icis_engine.service.ca.CaSignatureImageService;
+import com.jingyicare.jingyi_icis_engine.service.orders.nursing.NursingOrderReader;
+import com.jingyicare.jingyi_icis_engine.service.orders.nursing.NursingOrderReader.CompletedExecution;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
@@ -37,16 +36,14 @@ public class PatientNursingOrdersDataSourceHandlerTests {
     @Test
     public void handleReturnsNursingExecutionRows() {
         TestContext ctx = new TestContext();
-        NursingExecutionRecord record1 = executionRecord(
-            21L, LocalDateTime.of(2026, 4, 17, 0, 20), "101", ""
+        CompletedExecution record1 = executionRecord(
+            21L, "翻身护理", LocalDateTime.of(2026, 4, 17, 0, 20), "101", ""
         );
-        NursingExecutionRecord record2 = executionRecord(
-            22L, LocalDateTime.of(2026, 4, 17, 0, 30), "102", "痰液较多"
+        CompletedExecution record2 = executionRecord(
+            22L, "吸痰护理", LocalDateTime.of(2026, 4, 17, 0, 30), "102", "痰液较多"
         );
-        NursingExecutionRecordReportRow reportRow2 = executionReportRow(record2, "吸痰护理");
-        NursingExecutionRecordReportRow reportRow1 = executionReportRow(record1, "翻身护理");
-        when(ctx.nursingExecutionRecordRepo.findReportNursingExecutionRecords(10001L, MON_START_UTC, MON_END_UTC))
-            .thenReturn(List.of(reportRow2, reportRow1));
+        when(ctx.nursingOrderReader.readCompleted(10001L, MON_START_UTC, MON_END_UTC))
+            .thenReturn(List.of(record1, record2));
         when(ctx.accountRepo.findByIdInAndIsDeletedFalse(any())).thenReturn(List.of(
             account(101L, "张护士", SIGNATURE_PNG),
             account(102L, "李护士", "")
@@ -98,32 +95,15 @@ public class PatientNursingOrdersDataSourceHandlerTests {
             .build();
     }
 
-    private static NursingExecutionRecord executionRecord(
-        Long id,
+    private static CompletedExecution executionRecord(
+        long id,
+        String orderName,
         LocalDateTime completedTime,
         String completedBy,
         String note
     ) {
-        return NursingExecutionRecord.builder()
-            .id(id)
-            .pid(10001L)
-            .nursingOrderId(1000L + id)
-            .planTime(completedTime.minusMinutes(10))
-            .completedBy(completedBy)
-            .completedTime(completedTime)
-            .note(note)
-            .isDeleted(false)
-            .build();
-    }
-
-    private static NursingExecutionRecordReportRow executionReportRow(
-        NursingExecutionRecord executionRecord,
-        String orderName
-    ) {
-        NursingExecutionRecordReportRow row = mock(NursingExecutionRecordReportRow.class);
-        when(row.getExecutionRecord()).thenReturn(executionRecord);
-        when(row.getOrderName()).thenReturn(orderName);
-        return row;
+        return new CompletedExecution(id, 1000L + id, orderName, completedTime.minusMinutes(10),
+            completedTime, completedBy, note);
     }
 
     private static Account account(Long id, String name, String signPic) {
@@ -180,8 +160,7 @@ public class PatientNursingOrdersDataSourceHandlerTests {
 
     private static class TestContext {
         private final JfkDataSourceSupport support = mock(JfkDataSourceSupport.class);
-        private final NursingExecutionRecordRepository nursingExecutionRecordRepo =
-            mock(NursingExecutionRecordRepository.class);
+        private final NursingOrderReader nursingOrderReader = mock(NursingOrderReader.class);
         private final AccountRepository accountRepo = mock(AccountRepository.class);
 
         private TestContext() {
@@ -206,7 +185,7 @@ public class PatientNursingOrdersDataSourceHandlerTests {
                             7, 7, 12)
                     )
                 ));
-            when(nursingExecutionRecordRepo.findReportNursingExecutionRecords(10001L, MON_START_UTC, MON_END_UTC))
+            when(nursingOrderReader.readCompleted(10001L, MON_START_UTC, MON_END_UTC))
                 .thenReturn(List.of());
         }
 
@@ -215,7 +194,7 @@ public class PatientNursingOrdersDataSourceHandlerTests {
             properties.getCompact().setFont("classpath:/fonts/msyh.ttf");
             return new PatientNursingOrdersDataSourceHandler(
                 support,
-                nursingExecutionRecordRepo,
+                nursingOrderReader,
                 signatures,
                 properties,
                 new DefaultResourceLoader()

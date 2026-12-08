@@ -140,6 +140,24 @@ public final class LockKeys {
         return "medication_order_groups:" + patientId;
     }
 
+    // 同一患者的护嘱同步、排程与执行记录共用此锁。
+    public static String nursingOrder(long pid) {
+        if (pid <= 0) {
+            throw new IllegalArgumentException("pid must be positive");
+        }
+        return "nursingorder:" + pid;
+    }
+
+    public static String nursingOrderTemplates(String deptId) {
+        StrUtils.requireNonBlank(deptId, "deptId");
+        return "nursing_order_templates:" + deptId;
+    }
+
+    public static String nursingOrderNotes(String deptId) {
+        StrUtils.requireNonBlank(deptId, "deptId");
+        return "nursing_order_notes:" + deptId;
+    }
+
     public static String medications() {
         return "medications";
     }

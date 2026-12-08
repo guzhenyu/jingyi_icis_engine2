@@ -25,12 +25,13 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
-import com.jingyicare.jingyi_icis_engine.service.nursingorders.*;
 import com.jingyicare.jingyi_icis_engine.service.nursingrecords.*;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationRateService;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.command.*;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.query.MedicationOrderQueries;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.OrderMetaService;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.nursing.*;
+import com.jingyicare.jingyi_icis_engine.service.orders.nursing.NursingOrderService;
 import com.jingyicare.jingyi_icis_engine.service.overviews.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.bed.BedMetaService;
@@ -85,6 +86,8 @@ public class WebApiService {
         @Autowired NursingRecordService nursingRecordService,
         @Autowired NursingOrderTemplateService nursingOrderTemplateService,
         @Autowired PatientCriticalLisHandlingService patientCriticalLisHandlingService,
+        @Autowired NursingOrderTemplateMetaService nursingOrderTemplateMetaService,
+        @Autowired NursingExecutionNoteTemplateService nursingExecutionNoteTemplateService,
         @Autowired NursingOrderService nursingOrderService,
         @Autowired PatientShiftService patientShiftService,
         @Autowired ChecklistService checklistService,
@@ -133,6 +136,8 @@ public class WebApiService {
         this.nursingRecordService = nursingRecordService;
         this.nursingOrderTemplateService = nursingOrderTemplateService;
         this.patientCriticalLisHandlingService = patientCriticalLisHandlingService;
+        this.nursingOrderTemplateMetaService = nursingOrderTemplateMetaService;
+        this.nursingExecutionNoteTemplateService = nursingExecutionNoteTemplateService;
         this.nursingOrderService = nursingOrderService;
         this.patientShiftService = patientShiftService;
         this.checklistService = checklistService;
@@ -1183,73 +1188,85 @@ public class WebApiService {
     }
 
     public GetNursingOrderTemplatesResp getNursingOrderTemplates(String getNursingOrderTemplatesReqJson) {
-        GetNursingOrderTemplatesResp resp = nursingOrderService.getNursingOrderTemplates(getNursingOrderTemplatesReqJson);
+        GetNursingOrderTemplatesResp resp = nursingOrderTemplateMetaService
+            .getNursingOrderTemplates(getNursingOrderTemplatesReqJson);
         resp = metricService.recordApiMetrics(resp, GetNursingOrderTemplatesResp::getRt);
         return resp;
     }
 
     public AddNursingOrderTemplateGroupResp addNursingOrderTemplateGroup(String addNursingOrderTemplateGroupReqJson) {
-        AddNursingOrderTemplateGroupResp resp = nursingOrderService.addNursingOrderTemplateGroup(addNursingOrderTemplateGroupReqJson);
+        AddNursingOrderTemplateGroupResp resp = nursingOrderTemplateMetaService
+            .addNursingOrderTemplateGroup(addNursingOrderTemplateGroupReqJson);
         resp = metricService.recordApiMetrics(resp, AddNursingOrderTemplateGroupResp::getRt);
         return resp;
     }
 
     public GenericResp updateNursingOrderTemplateGroup(String updateNursingOrderTemplateGroupReqJson) {
-        GenericResp resp = nursingOrderService.updateNursingOrderTemplateGroup(updateNursingOrderTemplateGroupReqJson);
+        GenericResp resp = nursingOrderTemplateMetaService
+            .updateNursingOrderTemplateGroup(updateNursingOrderTemplateGroupReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
 
     public GenericResp deleteNursingOrderTemplateGroup(String deleteNursingOrderTemplateGroupReqJson) {
-        GenericResp resp = nursingOrderService.deleteNursingOrderTemplateGroup(deleteNursingOrderTemplateGroupReqJson);
+        GenericResp resp = nursingOrderTemplateMetaService
+            .deleteNursingOrderTemplateGroup(deleteNursingOrderTemplateGroupReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
 
     public AddNursingOrderTemplateResp addNursingOrderTemplate(String addNursingOrderTemplateReqJson) {
-        AddNursingOrderTemplateResp resp = nursingOrderService.addNursingOrderTemplate(addNursingOrderTemplateReqJson);
+        AddNursingOrderTemplateResp resp = nursingOrderTemplateMetaService
+            .addNursingOrderTemplate(addNursingOrderTemplateReqJson);
         resp = metricService.recordApiMetrics(resp, AddNursingOrderTemplateResp::getRt);
         return resp;
     }
 
     public GenericResp updateNursingOrderTemplate(String updateNursingOrderTemplateReqJson) {
-        GenericResp resp = nursingOrderService.updateNursingOrderTemplate(updateNursingOrderTemplateReqJson);
+        GenericResp resp = nursingOrderTemplateMetaService
+            .updateNursingOrderTemplate(updateNursingOrderTemplateReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
 
     public GenericResp deleteNursingOrderTemplate(String deleteNursingOrderTemplateReqJson) {
-        GenericResp resp = nursingOrderService.deleteNursingOrderTemplate(deleteNursingOrderTemplateReqJson);
+        GenericResp resp = nursingOrderTemplateMetaService
+            .deleteNursingOrderTemplate(deleteNursingOrderTemplateReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
 
     public GetNursingOrderNotesResp getNursingOrderNotes(String getNursingOrderNotesReqJson) {
-        GetNursingOrderNotesResp resp = nursingOrderService.getNursingOrderNotes(getNursingOrderNotesReqJson);
+        GetNursingOrderNotesResp resp = nursingExecutionNoteTemplateService
+            .getNursingOrderNotes(getNursingOrderNotesReqJson);
         resp = metricService.recordApiMetrics(resp, GetNursingOrderNotesResp::getRt);
         return resp;
     }
 
     public AddNursingOrderNoteResp addNursingOrderNote(String addNursingOrderNoteReqJson) {
-        AddNursingOrderNoteResp resp = nursingOrderService.addNursingOrderNote(addNursingOrderNoteReqJson);
+        AddNursingOrderNoteResp resp = nursingExecutionNoteTemplateService
+            .addNursingOrderNote(addNursingOrderNoteReqJson);
         resp = metricService.recordApiMetrics(resp, AddNursingOrderNoteResp::getRt);
         return resp;
     }
 
     public GenericResp updateNursingOrderNote(String updateNursingOrderNoteReqJson) {
-        GenericResp resp = nursingOrderService.updateNursingOrderNote(updateNursingOrderNoteReqJson);
+        GenericResp resp = nursingExecutionNoteTemplateService
+            .updateNursingOrderNote(updateNursingOrderNoteReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
 
     public GenericResp deleteNursingOrderNote(String deleteNursingOrderNoteReqJson) {
-        GenericResp resp = nursingOrderService.deleteNursingOrderNote(deleteNursingOrderNoteReqJson);
+        GenericResp resp = nursingExecutionNoteTemplateService
+            .deleteNursingOrderNote(deleteNursingOrderNoteReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
 
     public GenericResp reorderNursingOrderNotes(String reorderNursingOrderNotesReqJson) {
-        GenericResp resp = nursingOrderService.reorderNursingOrderNotes(reorderNursingOrderNotesReqJson);
+        GenericResp resp = nursingExecutionNoteTemplateService
+            .reorderNursingOrderNotes(reorderNursingOrderNotesReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
@@ -2296,6 +2313,8 @@ public class WebApiService {
     private NursingRecordService nursingRecordService;
     private NursingOrderTemplateService nursingOrderTemplateService;
     private PatientCriticalLisHandlingService patientCriticalLisHandlingService;
+    private final NursingOrderTemplateMetaService nursingOrderTemplateMetaService;
+    private final NursingExecutionNoteTemplateService nursingExecutionNoteTemplateService;
     private NursingOrderService nursingOrderService;
     private PatientShiftService patientShiftService;
     private ChecklistService checklistService;

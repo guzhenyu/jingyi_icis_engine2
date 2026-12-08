@@ -2,6 +2,7 @@ package com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies;
 
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -83,6 +84,30 @@ public class MedicationFrequencyReader {
                 .ifPresent(spec -> result.put(frequency.getCode(), spec));
         }
         return Map.copyOf(result);
+    }
+
+    // 签发和模板校验依据字典列，排程才解析频次规则。
+    public boolean supportsNursingOrder(String code) {
+        return repository.existsByCodeAndIsDeletedFalseAndSupportNursingOrderTrue(code);
+    }
+
+    public Set<String> findActiveNursingOrderCodes(Set<String> codes) {
+        return codes.isEmpty() ? Set.of() : repository.findActiveNursingOrderCodes(codes);
+    }
+
+    public Set<String> findHisUnsupportedNursingOrderCodes(Set<String> codes) {
+        if (codes.isEmpty()) return Set.of();
+
+        Set<String> unsupported = new HashSet<>();
+        for (MedicationFrequency frequency : repository.findByCodeIn(codes)) {
+            if (!Boolean.FALSE.equals(frequency.getIsDeleted())
+                || Boolean.TRUE.equals(frequency.getSupportNursingOrder())) continue;
+            // 沿用 HIS 未识别频次登记为单次时的准入规则。
+            boolean once = MedicationFrequencyMapper.toMedicationFrequencySpecPB(frequency)
+                .map(MedicationFrequencySpec::getIsOnce).orElse(false);
+            if (!once) unsupported.add(frequency.getCode());
+        }
+        return unsupported;
     }
 
     public List<MedicationFrequencySpec> lookupFreq(boolean onlyNursingOrder) {

@@ -2,6 +2,7 @@ package com.jingyicare.jingyi_icis_engine.repository.nursingorders;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
@@ -18,6 +19,12 @@ public interface NursingOrderNoteRepository extends JpaRepository<NursingOrderNo
     List<NursingOrderNote> findByDeptIdAndIsDeletedFalseOrdered(@Param("deptId") String deptId);
 
     Optional<NursingOrderNote> findByIdAndIsDeletedFalse(Integer id);
+
+    Optional<NursingOrderNote> findByDeptIdAndIdAndIsDeletedFalse(String deptId, Integer id);
+
+    List<NursingOrderNote> findByDeptIdAndIdInAndIsDeletedFalse(
+        String deptId, Set<Integer> ids
+    );
 
     Optional<NursingOrderNote> findByDeptIdAndContentAndIsDeletedFalse(String deptId, String content);
 

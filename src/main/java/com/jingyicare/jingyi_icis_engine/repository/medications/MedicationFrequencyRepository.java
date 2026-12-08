@@ -24,4 +24,12 @@ public interface MedicationFrequencyRepository extends JpaRepository<MedicationF
     Optional<MedicationFrequency> findByCodeAndIsDeletedFalse(String code);
 
     List<MedicationFrequency> findByCodeIn(Set<String> codes);
+
+    boolean existsByCodeAndIsDeletedFalseAndSupportNursingOrderTrue(String code);
+
+    @Query("""
+        SELECT f.code FROM MedicationFrequency f WHERE f.code IN :codes
+          AND f.isDeleted = false AND f.supportNursingOrder = true
+        """)
+    Set<String> findActiveNursingOrderCodes(@Param("codes") Set<String> codes);
 }

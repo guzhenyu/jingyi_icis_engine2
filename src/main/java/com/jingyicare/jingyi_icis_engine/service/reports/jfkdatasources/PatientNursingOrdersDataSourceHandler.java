@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
@@ -15,15 +14,14 @@ import org.springframework.stereotype.Component;
 
 import lombok.extern.slf4j.Slf4j;
 
-import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingExecutionRecord;
 import com.jingyicare.jingyi_icis_engine.entity.users.Account;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkDataSourcePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkFieldDataPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
-import com.jingyicare.jingyi_icis_engine.repository.nursingorders.NursingExecutionRecordRepository;
-import com.jingyicare.jingyi_icis_engine.repository.nursingorders.NursingExecutionRecordRepository.NursingExecutionRecordReportRow;
+import com.jingyicare.jingyi_icis_engine.service.orders.nursing.NursingOrderReader;
+import com.jingyicare.jingyi_icis_engine.service.orders.nursing.NursingOrderReader.CompletedExecution;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.JfkPdfUtils;
@@ -38,13 +36,13 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 public class PatientNursingOrdersDataSourceHandler extends AbstractJfkDataSourceHandler {
     public PatientNursingOrdersDataSourceHandler(
         JfkDataSourceSupport support,
-        NursingExecutionRecordRepository nursingExecutionRecordRepo,
+        NursingOrderReader nursingOrderReader,
         JfkSignatureValueResolver signatureResolver,
         ReportProperties reportProperties,
         ResourceLoader resourceLoader
     ) {
         super(support);
-        this.nursingExecutionRecordRepo = nursingExecutionRecordRepo;
+        this.nursingOrderReader = nursingOrderReader;
         this.signatureResolver = signatureResolver;
         this.reportProperties = reportProperties;
         this.resourceLoader = resourceLoader;
@@ -89,7 +87,7 @@ public class PatientNursingOrdersDataSourceHandler extends AbstractJfkDataSource
             );
         }
 
-        List<NursingExecutionRecordReportRow> executionRecords = nursingExecutionRecordRepo.findReportNursingExecutionRecords(
+        List<CompletedExecution> executionRecords = nursingOrderReader.readCompleted(
             pid, window.monitoringStartUtc(), window.monitoringEndUtc());
 
         JfkDataSourcePB.Builder outputBuilder = newOutputBuilder(input);
@@ -100,8 +98,7 @@ public class PatientNursingOrdersDataSourceHandler extends AbstractJfkDataSource
 
         Map<Long, Account> accounts = signatureResolver.loadAccounts(
             executionRecords.stream()
-                .filter(reportRow -> reportRow != null && reportRow.getExecutionRecord() != null)
-                .map(reportRow -> reportRow.getExecutionRecord().getCompletedBy())
+                .map(CompletedExecution::completedBy)
                 .toList());
 
         NursingOrderRows rows;
@@ -128,7 +125,7 @@ public class PatientNursingOrdersDataSourceHandler extends AbstractJfkDataSource
     }
 
     private NursingOrderRows buildRows(
-        List<NursingExecutionRecordReportRow> executionRecords,
+        List<CompletedExecution> executionRecords,
         Map<Long, Account> accounts,
         List<Double> colWidths,
         PdfFontSet font,
@@ -137,26 +134,17 @@ public class PatientNursingOrdersDataSourceHandler extends AbstractJfkDataSource
         double hPadding
     ) throws IOException {
         NursingOrderRows rows = new NursingOrderRows();
-        for (NursingExecutionRecordReportRow reportRow : executionRecords.stream()
-            .filter(reportRow -> reportRow != null && reportRow.getExecutionRecord() != null)
-            .sorted(Comparator
-                .comparing((NursingExecutionRecordReportRow reportRow) ->
-                    reportRow.getExecutionRecord().getCompletedTime(), Comparator.nullsLast(LocalDateTime::compareTo))
-                .thenComparing(reportRow -> reportRow.getExecutionRecord().getId(), Comparator.nullsLast(Long::compareTo)))
-            .toList()) {
-            NursingExecutionRecord record = reportRow.getExecutionRecord();
-            if (record.getCompletedTime() == null) {
-                continue;
-            }
-            if (StrUtils.isBlank(reportRow.getOrderName())) {
+        for (CompletedExecution record : executionRecords) {
+            if (StrUtils.isBlank(record.orderName())) {
                 log.warn(
-                    "Nursing order name is empty for compact nursing orders, executionRecordId={}, nursingOrderId={}",
-                    record.getId(), record.getNursingOrderId()
+                    "Nursing order name is empty for compact nursing orders, " +
+                        "executionRecordId={}, nursingOrderId={}",
+                    record.executionId(), record.nursingOrderId()
                 );
             }
             rows.add(
                 stringsVal(wrap(
-                    formatLocal(record.getCompletedTime()),
+                    formatLocal(record.completedTimeUtc()),
                     RECORD_TIME_COL_INDEX,
                     colWidths,
                     font,
@@ -165,7 +153,7 @@ public class PatientNursingOrdersDataSourceHandler extends AbstractJfkDataSource
                     hPadding
                 )),
                 stringsVal(wrap(
-                    nursingExecutionContent(reportRow.getOrderName(), record.getNote()),
+                    nursingExecutionContent(record.orderName(), record.note()),
                     CONTENT_COL_INDEX,
                     colWidths,
                     font,
@@ -173,7 +161,7 @@ public class PatientNursingOrdersDataSourceHandler extends AbstractJfkDataSource
                     charSpacing,
                     hPadding
                 )),
-                strVal(signatureResolver.resolve(record.getCompletedBy(), accounts).displayValue())
+                strVal(signatureResolver.resolve(record.completedBy(), accounts).displayValue())
             );
         }
         return rows;
@@ -306,7 +294,7 @@ public class PatientNursingOrdersDataSourceHandler extends AbstractJfkDataSource
     private static final double DEFAULT_FONT_SIZE = 8d;
     private static final DateTimeFormatter DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
-    private final NursingExecutionRecordRepository nursingExecutionRecordRepo;
+    private final NursingOrderReader nursingOrderReader;
     private final JfkSignatureValueResolver signatureResolver;
     private final ReportProperties reportProperties;
     private final ResourceLoader resourceLoader;

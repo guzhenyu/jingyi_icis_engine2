@@ -3,6 +3,7 @@ package com.jingyicare.jingyi_icis_engine.repository.nursingorders;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingOrder;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -31,5 +32,9 @@ public interface NursingOrderRepository extends JpaRepository<NursingOrder, Long
 
     Optional<NursingOrder> findByMedicalOrderId(String medicalOrderId);
 
-    Optional<NursingOrder> findByPidAndOrderTemplateIdAndOrderTime(Long patientId, Integer orderTemplateId, LocalDateTime orderTime);
+    List<NursingOrder> findByMedicalOrderIdIn(Set<String> medicalOrderIds);
+
+    List<NursingOrder> findByPidAndOrderTemplateIdInAndOrderTimeIn(
+        Long pid, Set<Integer> templateIds, Set<LocalDateTime> orderTimes);
+
 }
