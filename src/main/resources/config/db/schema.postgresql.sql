@@ -705,24 +705,9 @@ CREATE TABLE intake_types ( --- 入量类型
     monitoring_param_code VARCHAR(255)
 );
 
-CREATE TABLE order_duration_types ( --- 医嘱持续时间类型
-    id INTEGER PRIMARY KEY,
-    name VARCHAR(10)  -- 长期/临时
-);
-
 CREATE TABLE medication_channels ( --- 药物通道
     id INTEGER PRIMARY KEY,
     name VARCHAR(10)  -- 鼻肠管，静脉
-);
-
-CREATE TABLE medication_execution_action_types ( --- 药物通道
-    id INTEGER PRIMARY KEY,
-    name VARCHAR(10)  -- 开始，暂停，恢复，调速，快推，完成
-);
-
-CREATE TABLE medication_order_validity_types ( --- 药物通道
-    id INTEGER PRIMARY KEY,
-    name VARCHAR(10)  -- 正常，已停止，已取消
 );
 
 CREATE TABLE medication_catalog (
@@ -867,7 +852,7 @@ COMMENT ON COLUMN medical_orders.medication_note IS '备注';
 COMMENT ON COLUMN medical_orders.medication_type IS '毒麻药、抗生素等';
 COMMENT ON COLUMN medical_orders.should_calculate_rate IS '是否需要计算药速 ug(药)/kg(体重)/min';
 COMMENT ON COLUMN medical_orders.payment_type IS '支付方式';
-COMMENT ON COLUMN medical_orders.order_duration_type IS '长期医嘱/临时医嘱, 对应order_duration_types.id';
+COMMENT ON COLUMN medical_orders.order_duration_type IS '医嘱持续时间：0 长期，1 临时';
 COMMENT ON COLUMN medical_orders.plan_time IS '计划执行时间';
 COMMENT ON COLUMN medical_orders.freq_code IS '频次编码, 对应medication_frequencies.id';
 COMMENT ON COLUMN medical_orders.first_day_exe_count IS '首日执行医嘱次数';
@@ -1039,7 +1024,7 @@ COMMENT ON COLUMN medication_execution_actions.medication_execution_record_id IS
 COMMENT ON COLUMN medication_execution_actions.create_account_id IS '创建用户';
 COMMENT ON COLUMN medication_execution_actions.create_account_name IS '创建用户姓名';
 COMMENT ON COLUMN medication_execution_actions.created_at IS '创建时间，action的开始时间';
-COMMENT ON COLUMN medication_execution_actions.action_type IS '过程的类型, medication_execution_action_types.name';
+COMMENT ON COLUMN medication_execution_actions.action_type IS '执行动作：0 开始，1 暂停，2 恢复，3 调速，4 快推，5 完成';
 COMMENT ON COLUMN medication_execution_actions.administration_rate IS '持续用药的药速，单位：ml/h, 对 action_type 暂停/完成/快推 不适用';
 COMMENT ON COLUMN medication_execution_actions.medication_rate IS '药速换算数据，MedicationRateCalculationPB 序列化后的 Base64 编码';
 COMMENT ON COLUMN medication_execution_actions.intake_vol_ml IS '单次用药的药量，单位: ml, 对 action_type 快推/完成 适用';
@@ -4359,10 +4344,7 @@ COMMENT ON COLUMN patient_settings.modified_by IS '最后修改人';
 -- drop table if exists medical_orders;
 -- drop table if exists administration_routes;
 -- drop table if exists medication_frequencies;
--- drop table if exists medication_order_validity_types;
--- drop table if exists medication_execution_action_types;
 -- drop table if exists medication_channels;
--- drop table if exists order_duration_types;
 -- drop table if exists intake_types;
 -- drop table if exists administration_route_groups;
 -- drop table if exists medication_types;

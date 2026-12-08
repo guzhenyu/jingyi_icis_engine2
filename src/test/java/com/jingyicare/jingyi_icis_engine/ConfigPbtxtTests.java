@@ -9,14 +9,18 @@ import java.util.List;
 import java.util.Objects;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.Resource;
 
 import com.google.protobuf.TextFormat;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationOrderLabelConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisPatient.PatientEnumsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisText.Text;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisUser.UserConfigPB;
+import com.jingyicare.jingyi_icis_engine.service.ProtoConfig;
 
 class ConfigPbtxtTests {
     @Test
@@ -51,36 +55,39 @@ class ConfigPbtxtTests {
     }
 
     @Test
-    void shouldParseXiuningConfigAndAllowHospitalMedicationOrderType() throws Exception {
-        Config.Builder builder = Config.newBuilder();
-        try (InputStream input = Objects.requireNonNull(
-            getClass().getClassLoader().getResourceAsStream("config/pbtxt/hospitals/xnxrmyy_icis_config.pb.txt"),
-            "config/pbtxt/hospitals/xnxrmyy_icis_config.pb.txt"
-        )) {
-            TextFormat.getParser().merge(new InputStreamReader(input, StandardCharsets.UTF_8), builder);
-        }
+    void shouldLoadMedicationDefaultsBeforeFrequencyConfig() {
+        Config config = loadConfig("config/pbtxt/icis_config.pb.txt",
+            new ClassPathResource("config/pbtxt/frequency_specs.pb.txt"));
 
-        assertThat(builder.getMedication().getOrderGroupSettings().getAllowOrderTypeList())
-            .contains("西药", "西成药");
+        MedicationConfigPB medication = config.getMedication();
+        assertThat(medication.getOrderGroupSettings().getAllowOrderTypeList())
+            .containsExactly("西药");
+        assertThat(medication.getDosageDecimalPlaces()).isEqualTo(2);
+        assertThat(medication.getFreqSpec().getSpecCount()).isPositive();
     }
 
     @Test
-    void shouldReadMannitolExclusionFromXinAnMedicationOrderRuleDefaults() throws Exception {
-        String path = "config/pbtxt/hospitals/xaxrmyy_icis_config.pb.txt";
-        Config.Builder builder = Config.newBuilder();
-        try (InputStream input = Objects.requireNonNull(
-            getClass().getClassLoader().getResourceAsStream(path), path
-        )) {
-            TextFormat.getParser().merge(
-                new InputStreamReader(input, StandardCharsets.UTF_8), builder);
-        }
+    void shouldKeepHospitalMedicationOrderTypesAndExplicitZero() {
+        Config xiuning = loadConfig("config/pbtxt/hospitals/xnxrmyy_icis_config.pb.txt", null);
+        assertThat(xiuning.getMedication().getOrderGroupSettings().getAllowOrderTypeList())
+            .containsExactly("西药", "西成药");
 
-        assertThat(builder.getMedication().getOrderGroupSettings()
+        Config ah2 = loadConfig("config/pbtxt/hospitals/ah2_icis_config.pb.txt", null);
+        assertThat(ah2.getMedication().getDosageDecimalPlaces()).isZero();
+        assertThat(ah2.getMedication().getOrderGroupSettings().getAllowOrderTypeList())
+            .containsExactly("0");
+    }
+
+    @Test
+    void shouldReadMannitolExclusionFromXinAnMedicationOrderRuleDefaults() {
+        Config config = loadConfig("config/pbtxt/hospitals/xaxrmyy_icis_config.pb.txt", null);
+
+        assertThat(config.getMedication().getOrderGroupSettings()
             .getMedicationNamesExcludedFromBalanceInList()).containsExactly("甘露醇注射液");
     }
 
     @Test
-    void shouldReadMedicationOrderLabels() throws Exception {
+    void shouldReadMedicationOrderLabels() {
         for (String path : List.of(
             "config/pbtxt/icis_config.pb.txt",
             "config/pbtxt/hospitals/ah2_icis_config.pb.txt",
@@ -88,16 +95,18 @@ class ConfigPbtxtTests {
             "config/pbtxt/hospitals/xnxrmyy_icis_config.pb.txt",
             "text_resources/icis_config.pb.txt"
         )) {
-            Config.Builder builder = Config.newBuilder();
-            try (InputStream input = Objects.requireNonNull(
-                getClass().getClassLoader().getResourceAsStream(path), path
-            )) {
-                TextFormat.getParser().merge(
-                    new InputStreamReader(input, StandardCharsets.UTF_8), builder);
-            }
-
-            MedicationOrderLabelConfigPB labels = builder.getMedication().getEnums()
-                .getOrderLabels();
+            MedicationOrderLabelConfigPB labels = loadConfig(path, null)
+                .getMedication().getEnums().getOrderLabels();
+            boolean testConfig = path.equals("text_resources/icis_config.pb.txt");
+            assertThat(labels.getDurationLongTerm()).as(path)
+                .isEqualTo(testConfig ? "长期医嘱" : "长期");
+            assertThat(labels.getDurationOneTime()).as(path)
+                .isEqualTo(testConfig ? "临时医嘱" : "临时");
+            assertThat(labels.getFromManual()).as(path)
+                .isEqualTo(testConfig ? "补录医嘱" : "补录");
+            assertThat(List.of(labels.getValidityNormal(), labels.getValidityStopped(),
+                labels.getValidityCanceled(), labels.getSuperseded())).as(path)
+                .containsExactly("正常", "已停止", "已取消", "被覆盖");
             assertThat(List.of(
                 labels.getOneTimeExecutionStopStrategyIgnoreTxt(),
                 labels.getOneTimeExecutionStopStrategyDeleteAllTxt(),
@@ -120,6 +129,13 @@ class ConfigPbtxtTests {
                 labels.getAdministrationRouteGroupOthersTxt()
             )).as(path).containsExactly("微泵", "点滴", "静推", "肠胃", "其他");
         }
+    }
+
+    private Config loadConfig(String path, Resource frequencyResource) {
+        return new ProtoConfig(null, "", new ClassPathResource(path),
+            null, null, null, null, null,
+            new ClassPathResource("config/pbtxt/medication_config.pb.txt"), frequencyResource,
+            StandardCharsets.UTF_8.name()).getConfig();
     }
 
     @Test

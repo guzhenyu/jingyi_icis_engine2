@@ -81,27 +81,16 @@ message MedicationPB {
     MedicationDosagePB dosage = 12;  // 药品使用量
 }
 
-// 兼容旧配置和 GetConfigResp 中的旧字典。
+// 药品类型、给药通道、单位和用药医嘱显示配置。
 message MEnums {
     shared.EnumValue medication_type_pending_confirmation = 1;  // 未确定
     shared.EnumValue medication_type_antibiotics = 2;  // 抗生素
     shared.EnumValue medication_type_anti_inflammatory = 3;  // 抗炎药
     shared.EnumValue medication_type_analgesics = 4;  // 镇痛药
 
-    shared.EnumValue order_duration_type_long_term = 11;  // 长期医嘱
-    shared.EnumValue order_duration_type_one_time = 12;  // 临时医嘱
-    shared.EnumValue order_duration_type_manual_entry = 13;  // 补录医嘱
-
     shared.EnumValue medication_channel_pending_confirmation = 14;
     shared.EnumValue medication_channel_intravenous = 15;  // 静脉
     shared.EnumValue medication_channel_nasointestinal = 16;  // 鼻肠管
-
-    shared.EnumValue medication_order_validity_type_valid = 23;  // 正常，可以继续产生医嘱执行记录
-    shared.EnumValue medication_order_validity_type_stopped = 24;  // 已停止，不能继续产生医嘱执行记录
-    shared.EnumValue medication_order_validity_type_canceled = 25;  // 已取消，不能继续产生医嘱执行记录
-    shared.EnumValue medication_order_validity_type_overwritten = 26;  // 被新医嘱覆盖，不能继续产生医嘱执行记录
-    shared.EnumValue medication_order_validity_type_duration_one_time = 27;  // 临时医嘱，不能继续产生医嘱执行记录
-    shared.EnumValue medication_order_validity_type_manual_entry = 28;  // 补录医嘱，不能继续产生医嘱执行记录
 
     repeated string dose_rate_unit = 32;  // 药速单位
     repeated string solid_unit = 33;  // 固体药量单位

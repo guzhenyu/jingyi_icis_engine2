@@ -73,7 +73,7 @@ public class ConfigProtoService {
         MonitoringPB monitoring = config.getMonitoring();
         MEnums medicationEnums = config.getMedication().getEnums();
         MedicationOrderEnumsPB medicationOrderEnums =
-            MedicationOrderEnums.toMedicationOrderEnumsPB(medicationEnums);
+            MedicationOrderEnums.toMedicationOrderEnumsPB(medicationEnums.getOrderLabels());
         Map<Integer, String> balanceGroupNames = monitoring.getBalanceGroupList().stream()
             .filter(MonitoringGroupPB::hasBalanceRole)
             .collect(Collectors.toMap(
@@ -97,8 +97,7 @@ public class ConfigProtoService {
             .setBalanceOutGroupName(balanceGroupNames.getOrDefault(MonEnums.BALANCE_TYPE_OUT, ""))
             .setBalanceNetGroupName(balanceGroupNames.getOrDefault(MonEnums.BALANCE_TYPE_NET, ""))
             .setMonitoringEnums(monEnums.toMonitoringEnumsPB())
-            .setMedicationEnums(MedicationOrderEnums
-                .toLegacyMEnumsBuilder(medicationEnums, medicationOrderEnums))
+            .setMedicationEnums(medicationEnums.toBuilder().clearOrderLabels())
             .setMedicationOrderEnums(medicationOrderEnums)
             .addAllDosageUnit(config.getText().getUnits().getUnitList())
             .addAllDosageRateUnit(config.getMedication().getEnums().getDoseRateUnitList())

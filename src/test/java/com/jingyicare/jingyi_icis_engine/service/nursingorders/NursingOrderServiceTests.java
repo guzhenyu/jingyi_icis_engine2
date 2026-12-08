@@ -27,6 +27,7 @@ import com.jingyicare.jingyi_icis_engine.repository.nursingorders.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.*;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
 import com.jingyicare.jingyi_icis_engine.testutils.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
@@ -644,19 +645,17 @@ public class NursingOrderServiceTests extends TestsBase {
         patient.setAdmissionTime(LocalDateTime.of(2024, 12, 23, 0, 0, 0));
         patient = patientRecordRepo.save(patient);
         final Long patientId = patient.getId();
-        final Integer longTermDurationType = protoService.getConfig().getMedication()
-            .getEnums().getOrderDurationTypeLongTerm().getId();
         final LocalDateTime orderTime = LocalDateTime.of(2024, 12, 24, 0, 0, 0);
 
         medOrdRepo.save(newMedicalOrder(
             "his-nursing-order-1", patient, deptId2, "诊疗", "机械深度排痰",
-            "医生A", longTermDurationType, "test_qd", orderTime));
+            "医生A", MedicationOrderEnums.DURATION_LONG_TERM, "test_qd", orderTime));
         medOrdRepo.save(newMedicalOrder(
             "his-nursing-order-not-allowed", patient, deptId2, "诊疗", "非白名单护嘱",
-            "医生A", longTermDurationType, "test_qd", orderTime));
+            "医生A", MedicationOrderEnums.DURATION_LONG_TERM, "test_qd", orderTime));
         medOrdRepo.save(newMedicalOrder(
             "his-nursing-order-wrong-dept", patient, deptId, "诊疗", "气压治疗",
-            "医生A", longTermDurationType, "test_qd", orderTime));
+            "医生A", MedicationOrderEnums.DURATION_LONG_TERM, "test_qd", orderTime));
 
         GetNursingOrdersReq getOrdersReq = GetNursingOrdersReq.newBuilder()
             .setPid(patientId)
@@ -743,11 +742,9 @@ public class NursingOrderServiceTests extends TestsBase {
         patient.setAdmissionTime(LocalDateTime.of(2024, 12, 23, 0, 0, 0));
         patient = patientRecordRepo.save(patient);
 
-        final Integer longTermDurationType = protoService.getConfig().getMedication()
-            .getEnums().getOrderDurationTypeLongTerm().getId();
         medOrdRepo.save(newMedicalOrder(
             "his-nursing-order-unsupported-freq", patient, deptId2, "诊疗", "气压治疗",
-            "医生B", longTermDurationType, unsupportedFreqCode,
+            "医生B", MedicationOrderEnums.DURATION_LONG_TERM, unsupportedFreqCode,
             LocalDateTime.of(2024, 12, 24, 0, 0, 0)));
 
         GetNursingOrdersReq getOrdersReq = GetNursingOrdersReq.newBuilder()

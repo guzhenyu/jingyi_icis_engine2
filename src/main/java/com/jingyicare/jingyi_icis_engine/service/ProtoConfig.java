@@ -6,8 +6,6 @@ import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 
-import lombok.extern.slf4j.Slf4j;
-
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
@@ -15,13 +13,15 @@ import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Component;
 
 import com.google.protobuf.TextFormat;
+import lombok.extern.slf4j.Slf4j;
 
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisCommon.IcisCommonPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisCustomHospital.CustomHospitalPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisDevice.DeviceConfigPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationFrequencySpecs;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringPB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisCommon.IcisCommonPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisText.EnumTextPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisText.Text;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisUser.UserConfigPB;
@@ -40,6 +40,7 @@ public class ProtoConfig {
         @Value("${jingyi.textresources.device_config}") Resource deviceConfigResource,
         @Value("${hospital_pb_txt}") Resource hospitalPbResource,
         @Value("${jingyi.textresources.common_config}") Resource commonConfigResource,
+        @Value("${jingyi.textresources.medication_config}") Resource medicationConfigResource,
         @Value("${jingyi.textresources.freq_config}") Resource freqConfigResource,
         @Value("${jingyi.textresources.charset}") String charsetName
     ) {
@@ -60,9 +61,19 @@ public class ProtoConfig {
 
             Config.Builder builder = Config.newBuilder();
             TextFormat.getParser().merge(reader, builder);
-            this.config = builder.build();
             reader.close();
             log.info("Config loaded successfully");
+
+            if (!builder.hasMedication()) {
+                MedicationConfigPB.Builder medicationBuilder = MedicationConfigPB.newBuilder();
+                try (BufferedReader medicationReader = new BufferedReader(new InputStreamReader(
+                        medicationConfigResource.getInputStream(), charsetName))) {
+                    TextFormat.getParser().merge(medicationReader, medicationBuilder);
+                }
+                builder.setMedication(medicationBuilder);
+                log.info("Medication defaults loaded successfully");
+            }
+            this.config = builder.build();
 
             loadCommonText(commonTextResource, charsetName);
 

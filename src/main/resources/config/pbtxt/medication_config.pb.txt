@@ -1,0 +1,130 @@
+# 公共用药初始化配置（MedicationConfigPB）。
+# 主配置定义了 medication 时使用其完整配置。
+enums {
+    medication_type_pending_confirmation {
+        id: 0
+        name: "其他"
+    }
+    medication_type_antibiotics {
+        id: 1
+        name: "抗生素"
+    }
+    medication_type_anti_inflammatory {
+        id: 2
+        name: "抗炎药"
+    }
+    medication_type_analgesics {
+        id: 3
+        name: "镇痛药"
+    }
+    medication_channel_pending_confirmation {
+        id: 0
+        name: "未确定"
+    }
+    medication_channel_intravenous {
+        id: 1
+        name: "静脉"
+    }
+    medication_channel_nasointestinal {
+        id: 2
+        name: "鼻肠管"
+    }
+    dose_rate_unit: "μg/kg/min"
+    dose_rate_unit: "μg/kg/h"
+    dose_rate_unit: "mg/kg/h"
+    dose_rate_unit: "μg/min"
+    dose_rate_unit: "ml/h"
+    dose_rate_unit: "mg/h"
+    dose_rate_unit: "u/h"
+    solid_unit: "μg"
+    solid_unit: "mg"
+    solid_unit: "g"
+    order_labels {
+        duration_long_term: "长期"
+        duration_one_time: "临时"
+        validity_normal: "正常"
+        validity_stopped: "已停止"
+        validity_canceled: "已取消"
+        from_manual: "补录"
+        superseded: "被覆盖"
+        one_time_execution_stop_strategy_ignore_txt: "忽略停止时间"
+        one_time_execution_stop_strategy_delete_all_txt: "删除所有停止的执行记录"
+        one_time_execution_stop_strategy_delete_after_txt: "删除停止时间之后的执行记录"
+        medication_execution_action_type_start_txt: "开始"
+        medication_execution_action_type_pause_txt: "暂停"
+        medication_execution_action_type_resume_txt: "恢复"
+        medication_execution_action_type_adjust_speed_txt: "调速"
+        medication_execution_action_type_fast_push_txt: "快推"
+        medication_execution_action_type_complete_txt: "完成"
+        administration_route_group_infusion_pump_txt: "微泵"
+        administration_route_group_intravenous_drip_txt: "点滴"
+        administration_route_group_intravenous_push_txt: "静推"
+        administration_route_group_enteral_txt: "肠胃"
+        administration_route_group_others_txt: "其他"
+    }
+}
+intake_types {
+    intake_type {
+        id: 0
+        name: "不计入量"
+        monitoring_param_code: ""
+    }
+    intake_type {
+        id: 1
+        name: "静脉"
+        monitoring_param_code: "intravenous_intake"
+    }
+    intake_type {
+        id: 2
+        name: "输血"
+        monitoring_param_code: "transfusion_intake"
+    }
+    intake_type {
+        id: 3
+        name: "肠胃"
+        monitoring_param_code: "gastric_intake"
+    }
+    intake_type {
+        id: 4
+        name: "特殊"
+        monitoring_param_code: "special_intake"
+    }
+    intake_type {
+        id: 5
+        name: "其他"
+        monitoring_param_code: "other_intake"
+    }
+}
+order_group_settings {
+    function_id: 6
+    function_name: "医嘱分解设置"
+    type: BY_FREQUENCY
+    allow_order_type: "西药"
+    deny_status: "未审核"
+    deny_status: "待确认"
+    deny_status: "待确定"
+    deny_administration_route_code: "denyXX"
+    deny_administration_route_code: "denyYY"
+    check_order_time_for_long_term_execution: false
+    check_order_time_for_one_time_execution: false
+    force_generate_execution_order_day1: true
+    one_time_execution_stop_strategy: 0
+    not_started_exe_rec_advance_hours: 24
+    status_canceled_txt: "已取消"
+    prioritized_med_name: "氯化钠"
+    prioritized_med_name: "NS"
+    prioritized_med_name: "生理盐水"
+    prioritized_med_name: "葡萄糖"
+}
+delete_reason_canceled: "医嘱取消"
+delete_reason_stopped: "医嘱停止"
+delete_reason_manually: "人工删除"
+order_group_not_started_txt: "未开始"
+order_group_in_progress_txt: "未完成"
+order_group_completed_txt: "已完成"
+dosage_decimal_places: 2
+diet_admin_code: "103"  # 省二院/口服
+diet_admin_code: "03"   # 省二院/口服
+diet_admin_code: "114"   # 省二院/鼻饲
+diet_admin_code: "23"   # 省二院/鼻饲
+diet_admin_code: "24"   # 省二院/管饲

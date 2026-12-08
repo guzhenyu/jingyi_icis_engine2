@@ -550,18 +550,6 @@ medication {
             id: 3
             name: "镇痛药"
         }
-        order_duration_type_long_term {
-            id: 0
-            name: "长期医嘱"
-        }
-        order_duration_type_one_time {
-            id: 1
-            name: "临时医嘱"
-        }
-        order_duration_type_manual_entry {
-            id: 2
-            name: "补录医嘱"
-        }
         medication_channel_pending_confirmation {
             id: 0
             name: "未确定"
@@ -574,30 +562,6 @@ medication {
             id: 2
             name: "鼻肠管"
         }
-        medication_order_validity_type_valid {
-            id: 0
-            name: "正常"
-        }
-        medication_order_validity_type_stopped {
-            id: 1
-            name: "已停止"
-        }
-        medication_order_validity_type_canceled {
-            id: 2
-            name: "已取消"
-        }
-        medication_order_validity_type_overwritten {
-            id: 3
-            name: "被覆盖"
-        }
-        medication_order_validity_type_duration_one_time {
-            id: 4
-            name: "临时医嘱"
-        }
-        medication_order_validity_type_manual_entry {
-            id: 5
-            name: "补录医嘱"
-        }
         dose_rate_unit: "μg/kg/min"
         dose_rate_unit: "μg/kg/h"
         dose_rate_unit: "mg/kg/min"
@@ -606,6 +570,13 @@ medication {
         dose_rate_unit: "μg/h"
         dose_rate_unit: "ml/h"
         order_labels {
+            duration_long_term: "长期医嘱"
+            duration_one_time: "临时医嘱"
+            validity_normal: "正常"
+            validity_stopped: "已停止"
+            validity_canceled: "已取消"
+            from_manual: "补录医嘱"
+            superseded: "被覆盖"
             one_time_execution_stop_strategy_ignore_txt: "忽略停止时间"
             one_time_execution_stop_strategy_delete_all_txt: "删除所有停止的执行记录"
             one_time_execution_stop_strategy_delete_after_txt: "删除停止时间之后的执行记录"

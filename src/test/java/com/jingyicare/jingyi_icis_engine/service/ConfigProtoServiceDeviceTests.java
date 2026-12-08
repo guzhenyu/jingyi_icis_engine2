@@ -156,7 +156,8 @@ class ConfigProtoServiceDeviceTests {
         return new ProtoConfig(
             null, externalPath, new ClassPathResource(path),
             new ClassPathResource("config/pbtxt/common_text.pb.txt"), null,
-            new ClassPathResource(COMMON_DEVICE_PATH), null, null, null,
+            new ClassPathResource(COMMON_DEVICE_PATH), null, null,
+            new ClassPathResource("config/pbtxt/medication_config.pb.txt"), null,
             StandardCharsets.UTF_8.name()
         );
     }

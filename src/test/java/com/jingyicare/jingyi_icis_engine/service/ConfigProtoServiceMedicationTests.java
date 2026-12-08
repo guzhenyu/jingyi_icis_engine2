@@ -28,13 +28,12 @@ class ConfigProtoServiceMedicationTests {
             medication {
                 enums {
                     order_labels {
+                        duration_long_term: "长期用药"
+                        from_manual: "历史补录"
+                        superseded: "已更替"
                         medication_execution_action_type_start_txt: "启用"
                         medication_execution_action_type_pause_txt: " "
                     }
-                    order_duration_type_long_term { id: 91 name: "长期用药" }
-                    order_duration_type_manual_entry { id: 2 name: "历史补录" }
-                    medication_order_validity_type_overwritten { id: 3 name: "已更替" }
-                    medication_order_validity_type_manual_entry { id: 5 name: "补填医嘱" }
                     medication_channel_intravenous { id: 1 name: "静脉" }
                 }
             }
@@ -50,11 +49,6 @@ class ConfigProtoServiceMedicationTests {
             .containsExactly("启用", "暂停", "恢复", "调速", "快推", "完成");
         assertThat(enums.getFromManualLabel()).isEqualTo("历史补录");
         assertThat(enums.getSupersededLabel()).isEqualTo("已更替");
-        assertThat(response.getMedicationEnums().getOrderDurationTypeLongTerm())
-            .isEqualTo(enums.getDurations(0));
-        assertThat(response.getMedicationEnums()
-            .getMedicationOrderValidityTypeManualEntry().getName())
-            .isEqualTo("补填医嘱");
         assertThat(response.getMedicationEnums().getMedicationChannelIntravenous().getName())
             .isEqualTo("静脉");
     }
@@ -69,6 +63,10 @@ class ConfigProtoServiceMedicationTests {
                         from_manual: "护士补录"
                         medication_execution_action_type_start_txt: "新开始"
                     }
+                    medication_type_antibiotics { id: 1 name: "抗生素" }
+                    medication_channel_intravenous { id: 1 name: "静脉" }
+                    dose_rate_unit: "mL/h"
+                    solid_unit: "mg"
                 }
             }
             """);
@@ -86,16 +84,20 @@ class ConfigProtoServiceMedicationTests {
         assertThat(enums.get("fromManualLabel").getAsString()).isEqualTo("护士补录");
         assertThat(enums.get("supersededLabel").getAsString()).isEqualTo("被覆盖");
 
-        JsonObject legacy = json.getAsJsonObject("medicationEnums");
-        assertThat(legacy.keySet()).doesNotContain(
+        JsonObject dictionary = json.getAsJsonObject("medicationEnums");
+        assertThat(dictionary.keySet()).contains(
+            "medicationTypeAntibiotics", "medicationChannelIntravenous",
+            "doseRateUnit", "solidUnit");
+        assertThat(dictionary.keySet()).doesNotContain(
+            "orderDurationTypeLongTerm", "orderDurationTypeOneTime", "orderDurationTypeManualEntry",
+            "medicationOrderValidityTypeValid", "medicationOrderValidityTypeStopped",
+            "medicationOrderValidityTypeCanceled", "medicationOrderValidityTypeOverwritten",
+            "medicationOrderValidityTypeDurationOneTime", "medicationOrderValidityTypeManualEntry",
             "medicationExecutionActionTypeStart", "medicationExecutionActionTypePause",
             "medicationExecutionActionTypeResume", "medicationExecutionActionTypeAdjustSpeed",
             "medicationExecutionActionTypeFastPush", "medicationExecutionActionTypeComplete",
             "oneTimeExecutionStopStrategyIgnore", "oneTimeExecutionStopStrategyDeleteAll",
-            "oneTimeExecutionStopStrategyDeleteAfter");
-        assertThat(legacy.getAsJsonObject("orderDurationTypeManualEntry").get("name").getAsString())
-            .isEqualTo("护士补录");
-        assertThat(legacy.has("orderLabels")).isFalse();
+            "oneTimeExecutionStopStrategyDeleteAfter", "orderLabels");
 
         MedicationExecutionActionPB start = MedicationExecutionActionPB.newBuilder()
             .setActionType(MedicationOrderEnums.ACTION_TYPE_START).build();

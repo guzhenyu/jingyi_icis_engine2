@@ -811,12 +811,11 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
             String groupId = "group_dose_display";
             String medicationName = "剂量显示测试药品";
             LocalDateTime orderTime = TimeUtils.getLocalTime(2024, 9, 11);
-            MEnums enums = configProtoService.getConfig().getMedication().getEnums();
             MedicalOrder order = medOrdRepo.save(medTestUtils.newMedicalOrder(
                 "order_dose_display", patient.getHisPatientId(), groupId, "doctor_1",
                 deptId, "西药", "已审核", orderTime,
                 "med_dose_display", medicationName, "spec_1", 1.21, "mg",
-                enums.getOrderDurationTypeLongTerm().getId(), orderTime, "freq_code_1",
+                DURATION_LONG_TERM, orderTime, "freq_code_1",
                 0, "route_dose_display", "剂量显示测试途径", "reviewer_1",
                 orderTime, orderTime));
             settingsStore.saveMedOrderGroupSettingsPB(
@@ -824,7 +823,7 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
             MedicationOrderGroup original = orderGroupService.syncFromHis(
                 patient, settingsStore.getMedOrderGroupSettingsPB(deptId)).getFirst();
             Long originalId = original.getId();
-            int valid = enums.getMedicationOrderValidityTypeValid().getId();
+            int valid = VALIDITY_NORMAL;
             assertThat(original.getOrderValidity()).isEqualTo(valid);
             MedicationDosageGroupPB originalDosage =
                 ProtoUtils.decodeDosageGroup(original.getMedicationDosageGroup());
