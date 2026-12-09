@@ -536,16 +536,57 @@ class NursingOrderTransactionTests extends TestsBase {
     }
 
     @Test
-    void intervalOrderKeepsTheLegacyDaySelectionUntilTheFixedCycleSwitch() {
+    void fixedIntervalOrderIgnoresQueryOrderAndPreservesEarlierPlans() {
         long pid = createPatient(320L).getId();
-        NursingOrderPB order = orderFromTemplate(createTemplate("间隔护嘱日期兼容"))
+        LocalDateTime monday = START.plusDays(6);
+        LocalDateTime mondayPlan = monday.plusHours(2);
+        LocalDateTime friday = monday.plusDays(4);
+        String code = createIntervalFrequency("nursing-fixed-interval");
+        NursingOrderPB order = orderFromTemplate(createTemplate("长期护嘱固定周期"))
             .toBuilder().setDurationType(NursingOrderEnums.DURATION_LONG_TERM)
-            .setMedicationFreqCode("test_qd_q1d").build();
+            .setOrderTimeIso8601(iso(monday.plusHours(1))).setMedicationFreqCode(code).build();
         assertThat(sign(pid, order)).isEqualTo(StatusCode.OK_VALUE);
 
-        assertThat(plannedExecutions(pid, START, START.plusDays(2)))
+        NursingOrder stored = orderRepo.findByPidAndIsDeletedFalse(pid).getFirst();
+        LocalDateTime tuesdayPlan = mondayPlan.plusDays(1);
+        LocalDateTime thursdayPlan = mondayPlan.plusDays(3);
+        NursingExecutionRecord pending = saveExecutionAt(stored, tuesdayPlan, null, false);
+        NursingExecutionRecord completed =
+            saveExecutionAt(stored, thursdayPlan, thursdayPlan.plusMinutes(5), false);
+
+        assertThat(plannedExecutions(pid, friday, friday.plusDays(1)))
             .extracting(NursingOrderTransactionTests::plannedAt)
-            .containsExactly(START.plusDays(1));
+            .containsExactly(mondayPlan.plusDays(4));
+        List<NursingExeRecordPB> week = plannedExecutions(pid, monday, friday.plusDays(1));
+        assertThat(week).extracting(NursingOrderTransactionTests::plannedAt).containsExactly(
+            mondayPlan, tuesdayPlan, mondayPlan.plusDays(2), thursdayPlan, mondayPlan.plusDays(4));
+        assertThat(plannedExecutions(pid, monday, friday.plusDays(1)))
+            .containsExactlyElementsOf(week);
+        assertThat(executionCount(stored.getId())).isEqualTo(5);
+        assertThat(recordRepo.findById(pending.getId())).contains(pending);
+        assertThat(recordRepo.findById(completed.getId())).contains(completed);
+    }
+
+    @Test
+    void fixedIntervalStartsOnTheNextEligibleShiftDayAndHonorsDeletedAndStopTimes() {
+        long pid = createPatient(321L).getId();
+        LocalDateTime monday = START.plusDays(6);
+        LocalDateTime tuesdayPlan = monday.plusDays(1).plusHours(2);
+        String code = createIntervalFrequency("nursing-fixed-interval-after-last");
+        NursingOrderPB order = orderFromTemplate(createTemplate("错过首班时点的固定周期"))
+            .toBuilder().setDurationType(NursingOrderEnums.DURATION_LONG_TERM)
+            .setOrderTimeIso8601(iso(monday.plusHours(3)))
+            .setStopTimeIso8601(iso(tuesdayPlan.plusDays(4))).setMedicationFreqCode(code)
+            .build();
+        assertThat(sign(pid, order)).isEqualTo(StatusCode.OK_VALUE);
+
+        NursingOrder stored = orderRepo.findByPidAndIsDeletedFalse(pid).getFirst();
+        NursingExecutionRecord deleted = saveExecutionAt(stored, tuesdayPlan, null, true);
+        assertThat(plannedExecutions(pid, monday, monday.plusDays(7)))
+            .extracting(NursingOrderTransactionTests::plannedAt)
+            .containsExactly(tuesdayPlan.plusDays(2));
+        assertThat(executionCount(stored.getId())).isEqualTo(2);
+        assertThat(recordRepo.findById(deleted.getId())).contains(deleted);
     }
 
     @Test
@@ -576,6 +617,16 @@ class NursingOrderTransactionTests extends TestsBase {
     private NursingOrderPB twoPlanOrder(String groupName, int durationType) {
         return orderFromTemplate(createTemplate(groupName)).toBuilder()
             .setMedicationFreqCode("test_bid").setDurationType(durationType).build();
+    }
+
+    private String createIntervalFrequency(String code) {
+        MedicationFrequencySpec spec = MedicationFrequencySpec.newBuilder()
+            .setCode(code).setName("隔日十点").setSupportNursingOrder(1)
+            .setByInterval(MedicationFrequencySpec.ByInterval.newBuilder().setIntervalDays(1))
+            .addTime(MedicationFrequencySpec.Time.newBuilder().setHour(10)).build();
+        assertThat(frequencyCommand.addFrequency(spec, "admin").getFirst())
+            .isEqualTo(StatusCode.OK);
+        return code;
     }
 
     private List<NursingExeRecordPB> plannedExecutions(
@@ -664,8 +715,14 @@ class NursingOrderTransactionTests extends TestsBase {
         NursingOrder order, LocalDateTime completed, boolean deleted
     ) {
         // 排程表按护嘱及计划时点唯一，完成时点可以相同。
+        return saveExecutionAt(order, START.plusMinutes(nextPlanMinute++), completed, deleted);
+    }
+
+    private NursingExecutionRecord saveExecutionAt(
+        NursingOrder order, LocalDateTime planTime, LocalDateTime completed, boolean deleted
+    ) {
         return recordRepo.save(NursingExecutionRecord.builder().pid(order.getPid())
-            .nursingOrderId(order.getId()).planTime(START.plusMinutes(nextPlanMinute++))
+            .nursingOrderId(order.getId()).planTime(planTime)
             .completedTime(completed).note("原备注").isDeleted(deleted).build());
     }
 

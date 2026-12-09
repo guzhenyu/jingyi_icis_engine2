@@ -1,6 +1,5 @@
 package com.jingyicare.jingyi_icis_engine.service.orders.nursing;
 
-import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -110,13 +109,16 @@ class NursingOrderScheduler {
         NursingOrder order, ShiftSettingsPB shiftSettings, MedicationFrequencySpec frequency,
         LocalDateTime startUtc, LocalDateTime endExclusiveUtc
     ) {
+        Optional<NursingOrderIntervalSchedule> intervalSchedule =
+            NursingOrderIntervalSchedule.create(
+                order.getOrderTime(), order.getStopTime(), shiftSettings, frequency, zoneId);
+        if (intervalSchedule.isPresent()) {
+            return intervalSchedule.get().planTimesInWindow(startUtc, endExclusiveUtc);
+        }
+        if (frequency != null && frequency.getTimeCount() == 0) return List.of();
+
         List<LocalDateTime> shiftStarts = ShiftDayResolver.listShiftDayStartsUtc(
             shiftSettings, startUtc, endExclusiveUtc.minusNanos(1), zoneId);
-        int intervalDays = frequency == null ? 0 : frequency.getByInterval().getIntervalDays();
-        // 沿用间隔护嘱的日期判定，参考本次写入前的记录。
-        LocalDateTime lastPlanTimeUtc = intervalDays <= 0 ? null
-            : recordRepo.findLatestValidRecord(order.getId())
-                .map(NursingExecutionRecord::getPlanTime).orElse(null);
 
         List<LocalDateTime> planTimes = new ArrayList<>();
         for (LocalDateTime shiftStartUtc : shiftStarts) {
@@ -124,9 +126,7 @@ class NursingOrderScheduler {
                 LocalDateTime orderTimeUtc = order.getOrderTime();
                 planTimes.add(shiftStartUtc.withHour(orderTimeUtc.getHour())
                     .withMinute(orderTimeUtc.getMinute()));
-            } else if (matchesShiftDay(frequency, shiftStartUtc, lastPlanTimeUtc, intervalDays)) {
-                // 隔日频次保留旧算法选中的最后一个班次日。
-                if (intervalDays > 0) planTimes.clear();
+            } else if (matchesShiftDay(frequency, shiftStartUtc)) {
                 planTimes.addAll(OrderFrequencySchedule.getPlanTimesUtc(
                     shiftStartUtc, zoneId, frequency));
             }
@@ -135,15 +135,12 @@ class NursingOrderScheduler {
     }
 
     private static boolean matchesShiftDay(
-        MedicationFrequencySpec frequency, LocalDateTime shiftStartUtc,
-        LocalDateTime lastPlanTimeUtc, int intervalDays
+        MedicationFrequencySpec frequency, LocalDateTime shiftStartUtc
     ) {
         return switch (frequency.getSpecTypeCase()) {
             case BY_WEEK -> frequency.getByWeek().getDayOfWeekList()
                 .contains(shiftStartUtc.getDayOfWeek().getValue());
-            case BY_INTERVAL -> lastPlanTimeUtc == null
-                || Duration.between(lastPlanTimeUtc, shiftStartUtc).toDays()
-                    % (intervalDays + 1L) == 0;
+            case BY_INTERVAL -> true;
             case SPECTYPE_NOT_SET -> false;
         };
     }
