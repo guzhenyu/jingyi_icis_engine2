@@ -4,11 +4,12 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
-import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingExecutionRecord;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
+
+import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingExecutionRecord;
 
 @Repository
 public interface NursingExecutionRecordRepository extends JpaRepository<NursingExecutionRecord, Long> {
@@ -18,11 +19,27 @@ public interface NursingExecutionRecordRepository extends JpaRepository<NursingE
         String getOrderName();
     }
 
-    List<NursingExecutionRecord> findByNursingOrderIdInAndPlanTimeBetween(
-        List<Long> nursingOrderIds, LocalDateTime startTime, LocalDateTime endTime);
-    
-    List<NursingExecutionRecord> findByNursingOrderIdAndPlanTimeBetweenAndIsDeletedFalse(
-        Long nursingOrderId, LocalDateTime startTime, LocalDateTime endTime);
+    @Query("""
+        SELECT r FROM NursingExecutionRecord r
+        WHERE r.nursingOrderId IN :orderIds
+          AND r.planTime >= :startTime AND r.planTime < :endExclusiveTime
+        """)
+    List<NursingExecutionRecord> findByOrderIdsAndPlanWindow(
+        @Param("orderIds") List<Long> orderIds,
+        @Param("startTime") LocalDateTime startTime,
+        @Param("endExclusiveTime") LocalDateTime endExclusiveTime
+    );
+
+    @Query("""
+        SELECT r FROM NursingExecutionRecord r
+        WHERE r.nursingOrderId = :orderId AND r.isDeleted = false
+          AND r.planTime >= :startTime AND r.planTime < :endExclusiveTime
+        """)
+    List<NursingExecutionRecord> findActiveByOrderIdAndPlanWindow(
+        @Param("orderId") long orderId,
+        @Param("startTime") LocalDateTime startTime,
+        @Param("endExclusiveTime") LocalDateTime endExclusiveTime
+    );
 
     @Query(value = "SELECT * FROM nursing_execution_records  WHERE nursing_order_id = :orderId AND is_deleted = false ORDER BY plan_time DESC LIMIT 1", nativeQuery = true)
     Optional<NursingExecutionRecord> findLatestValidRecord(@Param("orderId") Long orderId);

@@ -31,13 +31,11 @@ class NursingOrderMapper {
         List<NursingOrderTemplateGroup> groups,
         Map<Integer, List<NursingOrder>> groupOrderMap,
         List<NursingOrder> hisOrders,
-        Map<Long, List<NursingExecutionRecord>> recordMap,
-        LocalDateTime queryStartUtc, LocalDateTime queryStopUtc
+        Map<Long, List<NursingExecutionRecord>> recordMap
     ) {
         List<NursingOrderTemplateGroupPB> groupPbList = new ArrayList<>();
 
-        List<NursingOrderPB> hisOrderPbList = buildNursingOrderPbList(
-            hisOrders, recordMap, queryStartUtc, queryStopUtc);
+        List<NursingOrderPB> hisOrderPbList = buildNursingOrderPbList(hisOrders, recordMap);
         if (!hisOrderPbList.isEmpty()) {
             groupPbList.add(NursingOrderTemplateGroupPB.newBuilder()
                 .setId(NursingOrderEnums.HIS_ORDER_TEMPLATE_ID)
@@ -52,8 +50,7 @@ class NursingOrderMapper {
         for (NursingOrderTemplateGroup group : groups) {
             List<NursingOrder> orders = groupOrderMap.get(group.getId());
             if (orders == null) continue;
-            List<NursingOrderPB> orderPbList = buildNursingOrderPbList(
-                orders, recordMap, queryStartUtc, queryStopUtc);
+            List<NursingOrderPB> orderPbList = buildNursingOrderPbList(orders, recordMap);
             if (orderPbList.isEmpty()) continue;
             templateGroupPbList.add(NursingOrderTemplateGroupPB.newBuilder()
                 .setId(group.getId())
@@ -71,8 +68,7 @@ class NursingOrderMapper {
 
     private List<NursingOrderPB> buildNursingOrderPbList(
         List<NursingOrder> orders,
-        Map<Long, List<NursingExecutionRecord>> recordMap,
-        LocalDateTime queryStartUtc, LocalDateTime queryStopUtc
+        Map<Long, List<NursingExecutionRecord>> recordMap
     ) {
         List<NursingOrderPB> orderPbList = new ArrayList<>();
         for (NursingOrder order : orders) {
@@ -81,8 +77,6 @@ class NursingOrderMapper {
             List<NursingExeRecordPB> recordPbList = recordMap.getOrDefault(order.getId(), List.of())
                 .stream()
                 .filter(record -> !Boolean.TRUE.equals(record.getIsDeleted()))
-                .filter(record -> !record.getPlanTime().isBefore(queryStartUtc)
-                    && !record.getPlanTime().isAfter(queryStopUtc))
                 .map(this::toNursingExecutionPB)
                 .sorted(Comparator.comparing(NursingExeRecordPB::getPlanTimeIso8601))
                 .toList();

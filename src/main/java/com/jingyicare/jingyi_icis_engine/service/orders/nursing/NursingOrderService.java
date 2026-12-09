@@ -42,7 +42,6 @@ import com.jingyicare.jingyi_icis_engine.service.orders.meta.nursing.NursingOrde
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
-import com.jingyicare.jingyi_icis_engine.service.settings.ShiftDayResolver;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
@@ -58,7 +57,7 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 [NursingOrderReader|nursing_orders, nursing_execution_records]
   ==(返回护嘱和已有执行记录)==>
 [NursingOrderService]
-  ==(挑出查询窗口内尚无执行记录的护嘱，调用排程)==>
+  ==(按查询窗口逐个补齐缺失的计划时点)==>
 [NursingOrderScheduler|nursing_execution_records]
 
 ### 接入主链的其他文件
@@ -88,7 +87,6 @@ public class NursingOrderService {
         NursingExecutionCommand executionCommand
     ) {
         this.statusMessages = protoConfig.getConfig().getText().getStatusCodeMsgList();
-        this.zoneId = protoConfig.getConfig().getZoneId();
         this.userQuery = userQuery;
         this.settingsStore = settingsStore;
         this.patientReader = patientReader;
@@ -112,35 +110,30 @@ public class NursingOrderService {
 
         LocalDateTime queryStartUtc =
             TimeUtils.fromIso8601String(req.getQueryStartIso8601(), "UTC");
-        LocalDateTime requestEndUtc = TimeUtils.fromIso8601String(req.getQueryEndIso8601(), "UTC");
-        if (queryStartUtc == null || requestEndUtc == null) {
+        LocalDateTime queryEndExclusiveUtc =
+            TimeUtils.fromIso8601String(req.getQueryEndIso8601(), "UTC");
+        if (queryStartUtc == null || queryEndExclusiveUtc == null) {
             return result.setRt(code(StatusCode.INVALID_TIME_RANGE)).build();
         }
-        // 保留既有分钟窗口边界，排程规则在独立阶段调整。
-        LocalDateTime queryEndUtc = requestEndUtc.minusMinutes(1);
         return locks.forPatientWithFrequencies(req.getPid(), () -> {
             PatientRecord patient = patientReader.findById(req.getPid()).orElse(null);
             if (patient == null) return result.setRt(code(StatusCode.PATIENT_NOT_FOUND)).build();
             StatusCode syncStatus = hisSync.sync(patient, account.autoAcctId());
             if (syncStatus != StatusCode.OK) return result.setRt(code(syncStatus)).build();
+            if (!queryStartUtc.isBefore(queryEndExclusiveUtc)) {
+                return result.setRt(code(StatusCode.OK)).build();
+            }
 
             List<NursingOrder> orders = reader.readActiveOrders(patient.getId());
             if (orders.isEmpty()) return result.setRt(code(StatusCode.OK)).build();
-            ShiftSettingsPB settings = settingsStore.getShiftSettingsPB(patient.getDeptId());
             List<Long> orderIds = orders.stream().map(NursingOrder::getId).toList();
-            LocalDateTime firstShift =
-                ShiftDayResolver.getShiftDayStartUtc(settings, queryStartUtc, zoneId);
-            LocalDateTime lastShift =
-                ShiftDayResolver.getShiftDayStartUtc(settings, queryEndUtc, zoneId)
-                    .plusDays(1).minusMinutes(1);
-            Map<Long, List<NursingExecutionRecord>> recordMap =
-                reader.readExecutionsByOrder(orderIds, firstShift, lastShift);
-            List<NursingOrder> unplanned = orders.stream()
-                .filter(order -> !recordMap.containsKey(order.getId()))
-                .toList();
-            boolean inIcu = patient.getAdmissionStatus() == PatientEnums.ADMISSION_STATUS_ADMITTED;
-            recordMap.putAll(scheduler.schedule(
-                account.autoAcctId(), unplanned, settings, queryStartUtc, queryEndUtc, inIcu));
+            Map<Long, List<NursingExecutionRecord>> recordMap = reader.readExecutionsByOrder(
+                orderIds, queryStartUtc, queryEndExclusiveUtc);
+            if (patient.getAdmissionStatus() == PatientEnums.ADMISSION_STATUS_ADMITTED) {
+                ShiftSettingsPB settings = settingsStore.getShiftSettingsPB(patient.getDeptId());
+                scheduler.fillMissing(account.autoAcctId(), orders, settings,
+                    queryStartUtc, queryEndExclusiveUtc, recordMap);
+            }
 
             List<NursingOrder> hisOrders = new ArrayList<>();
             List<NursingOrder> templateOrders = new ArrayList<>();
@@ -164,8 +157,7 @@ public class NursingOrderService {
             }
             return result.setRt(code(StatusCode.OK))
                 .addAllGroup(mapper.toNursingOrderGroupsPB(
-                    historical.groups(), ordersByGroup, hisOrders, recordMap,
-                    queryStartUtc, queryEndUtc))
+                    historical.groups(), ordersByGroup, hisOrders, recordMap))
                 .build();
         });
     }
@@ -202,12 +194,13 @@ public class NursingOrderService {
             return result.setRt(code(StatusCode.PATIENT_NOT_FOUND)).build();
         }
         LocalDateTime startUtc = TimeUtils.fromIso8601String(req.getQueryStartIso8601(), "UTC");
-        LocalDateTime endUtc = TimeUtils.fromIso8601String(req.getQueryEndIso8601(), "UTC");
-        if (startUtc == null || endUtc == null) {
+        LocalDateTime endExclusiveUtc =
+            TimeUtils.fromIso8601String(req.getQueryEndIso8601(), "UTC");
+        if (startUtc == null || endExclusiveUtc == null) {
             return result.setRt(code(StatusCode.INVALID_TIME_RANGE)).build();
         }
         List<NursingExeRecordPB> executions = reader.readActiveExecutions(
-                order.getId(), startUtc, endUtc.minusMinutes(1)).stream()
+                order.getId(), startUtc, endExclusiveUtc).stream()
             .map(mapper::toNursingExecutionPB)
             .toList();
         return result.setRt(code(StatusCode.OK))
@@ -275,7 +268,6 @@ public class NursingOrderService {
     }
 
     private final List<String> statusMessages;
-    private final String zoneId;
     private final UserQuery userQuery;
     private final SettingsStore settingsStore;
     private final PatientReader patientReader;

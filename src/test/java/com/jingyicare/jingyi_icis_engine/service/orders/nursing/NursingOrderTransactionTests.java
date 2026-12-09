@@ -33,17 +33,21 @@ import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingOrderTempla
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.entity.users.RbacDepartment;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddNursingOrdersReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DeleteNursingExeRecordReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DeleteNursingOrderTemplateGroupReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DeleteNursingOrderTemplateReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetNursingOrderDetailsReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetNursingOrderDetailsResp;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetNursingOrderReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetNursingOrderResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetNursingOrdersReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.UpdateNursingExeRecordReq;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationFrequencySpec;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.MedicalOrderTypeNamePB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingExeRecordPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderConfigPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderTemplateGroupPB;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicalOrderRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationFrequencyRepository;
@@ -247,6 +251,38 @@ class NursingOrderTransactionTests extends TestsBase {
     }
 
     @Test
+    void fullHisSyncKeepsTheEarlierStatusOnlyCancellationCutoff() {
+        PatientRecord patient = createPatient(319L);
+        MedicalOrder source = medicalOrder(patient, "full-sync-canceled", START, "test_bid");
+        LocalDateTime morning = START.plusHours(2);
+        LocalDateTime cutoff = START.plusHours(8);
+        LocalDateTime dayEnd = START.plusDays(1);
+        source.setStatus("已取消");
+        source.setStopTime(cutoff);
+        medOrderRepo.save(source);
+
+        List<NursingExeRecordPB> before = plannedExecutions(patient.getId(), START, dayEnd);
+        assertThat(before).extracting(NursingOrderTransactionTests::plannedAt)
+            .containsExactly(morning);
+        NursingOrder order = orderRepo.findByMedicalOrderId(source.getOrderId()).orElseThrow();
+        assertThat(order.getStopTime()).isEqualTo(cutoff);
+
+        source.setStopTime(null);
+        medOrderRepo.save(source);
+        assertThat(plannedExecutions(patient.getId(), START, dayEnd))
+            .containsExactlyElementsOf(before);
+        assertThat(orderRepo.findById(order.getId()).orElseThrow().getStopTime())
+            .isEqualTo(cutoff);
+
+        source.setCancelTime(cutoff.plusMinutes(1));
+        medOrderRepo.save(source);
+        assertThat(plannedExecutions(patient.getId(), START, dayEnd))
+            .extracting(NursingOrderTransactionTests::plannedAt).containsExactly(morning, cutoff);
+        assertThat(orderRepo.findById(order.getId()).orElseThrow().getStopTime())
+            .isEqualTo(cutoff.plusMinutes(1));
+    }
+
+    @Test
     void invalidMatchingOrderLeavesExcludedStopUnchanged() {
         PatientRecord patient = createPatientInNewDepartment(313L, "nursing-rules-atomic");
         MedicalOrder stopped = medicalOrder(patient, "rules-atomic-stop", START, FREQUENCY);
@@ -432,6 +468,136 @@ class NursingOrderTransactionTests extends TestsBase {
         assertThat(historical.getGroup(0).getNursingOrderList()).containsExactly(order);
     }
 
+    @Test
+    void afternoonQueryFillsTheMissingTemporaryPlanAndPreservesMorningCompletion() {
+        long pid = createPatient(315L).getId();
+        NursingOrderPB order =
+            twoPlanOrder("临时护嘱按班补排", NursingOrderEnums.DURATION_ONE_TIME);
+        assertThat(sign(pid, order)).isEqualTo(StatusCode.OK_VALUE);
+        LocalDateTime morning = START.plusHours(2);
+        LocalDateTime afternoon = START.plusHours(8);
+        LocalDateTime completed = morning.plusMinutes(5);
+        List<NursingExeRecordPB> aShift = plannedExecutions(pid, START, afternoon);
+        assertThat(aShift).extracting(NursingOrderTransactionTests::plannedAt)
+            .containsExactly(morning);
+        assertThat(executionCount(aShift.getFirst().getNursingOrderId())).isEqualTo(1);
+        long morningId = aShift.getFirst().getId();
+        assertThat(completionStatus(morningId, iso(completed), "上午已完成"))
+            .isEqualTo(StatusCode.OK_VALUE);
+
+        LocalDateTime dayEnd = START.plusDays(1);
+        assertThat(plannedExecutions(pid, afternoon, afternoon.plusHours(6)))
+            .extracting(NursingOrderTransactionTests::plannedAt).containsExactly(afternoon);
+        List<NursingExeRecordPB> wholeDay = plannedExecutions(pid, START, dayEnd);
+        assertThat(wholeDay).extracting(NursingOrderTransactionTests::plannedAt)
+            .containsExactly(morning, afternoon);
+        assertThat(wholeDay.getFirst().getId()).isEqualTo(morningId);
+        assertThat(TimeUtils.fromIso8601String(
+            wholeDay.getFirst().getCompletedTimeIso8601(), "UTC")).isEqualTo(completed);
+        assertThat(wholeDay.getFirst().getNote()).isEqualTo("上午已完成");
+        assertThat(wholeDay.getLast().getCompletedTimeIso8601()).isEmpty();
+        assertThat(plannedExecutions(pid, START, dayEnd)).containsExactlyElementsOf(wholeDay);
+        assertThat(executionCount(aShift.getFirst().getNursingOrderId())).isEqualTo(2);
+    }
+
+    @Test
+    void softDeletedPlanOccupiesItsTimeWithoutPreventingOtherPlans() {
+        long pid = createPatient(316L).getId();
+        NursingOrderPB order =
+            twoPlanOrder("软删时点占位", NursingOrderEnums.DURATION_ONE_TIME);
+        assertThat(sign(pid, order)).isEqualTo(StatusCode.OK_VALUE);
+        LocalDateTime afternoon = START.plusHours(8);
+        NursingExeRecordPB morning = plannedExecutions(pid, START, afternoon).getFirst();
+        String delete = ProtoUtils.protoToJson(
+            DeleteNursingExeRecordReq.newBuilder().setId(morning.getId()).build());
+        assertThat(service.deleteNursingExeRecord(delete).getRt().getCode())
+            .isEqualTo(StatusCode.OK_VALUE);
+
+        List<NursingExeRecordPB> wholeDay = plannedExecutions(pid, START, START.plusDays(1));
+        assertThat(wholeDay).extracting(NursingOrderTransactionTests::plannedAt)
+            .containsExactly(afternoon);
+        assertThat(recordRepo.findById(morning.getId()).orElseThrow().getIsDeleted()).isTrue();
+        assertThat(executionCount(morning.getNursingOrderId())).isEqualTo(2);
+    }
+
+    @Test
+    void dailyOrderFillsEveryDayBetweenInclusiveStartAndExclusiveStop() {
+        long pid = createPatient(317L).getId();
+        LocalDateTime orderStart = START.plusHours(8);
+        NursingOrderPB order =
+            twoPlanOrder("长期护嘱多日补排", NursingOrderEnums.DURATION_LONG_TERM)
+                .toBuilder().setOrderTimeIso8601(iso(orderStart))
+                .setStopTimeIso8601(iso(orderStart.plusDays(1))).build();
+        assertThat(sign(pid, order)).isEqualTo(StatusCode.OK_VALUE);
+
+        assertThat(plannedExecutions(pid, START, START.plusDays(2)))
+            .extracting(NursingOrderTransactionTests::plannedAt)
+            .containsExactly(orderStart, START.plusDays(1).plusHours(2));
+    }
+
+    @Test
+    void intervalOrderKeepsTheLegacyDaySelectionUntilTheFixedCycleSwitch() {
+        long pid = createPatient(320L).getId();
+        NursingOrderPB order = orderFromTemplate(createTemplate("间隔护嘱日期兼容"))
+            .toBuilder().setDurationType(NursingOrderEnums.DURATION_LONG_TERM)
+            .setMedicationFreqCode("test_qd_q1d").build();
+        assertThat(sign(pid, order)).isEqualTo(StatusCode.OK_VALUE);
+
+        assertThat(plannedExecutions(pid, START, START.plusDays(2)))
+            .extracting(NursingOrderTransactionTests::plannedAt)
+            .containsExactly(START.plusDays(1));
+    }
+
+    @Test
+    void queryUsesItsExactExclusiveEndWhenFillingPlans() {
+        long pid = createPatient(318L).getId();
+        NursingOrderPB order =
+            twoPlanOrder("请求截止时点", NursingOrderEnums.DURATION_ONE_TIME);
+        assertThat(sign(pid, order)).isEqualTo(StatusCode.OK_VALUE);
+        LocalDateTime afternoon = START.plusHours(8);
+        assertThat(plannedExecutions(pid, START, afternoon))
+            .extracting(NursingOrderTransactionTests::plannedAt)
+            .containsExactly(START.plusHours(2));
+        LocalDateTime endExclusive = afternoon.plusSeconds(30);
+        List<NursingExeRecordPB> records = plannedExecutions(pid, afternoon, endExclusive);
+        assertThat(records)
+            .extracting(NursingOrderTransactionTests::plannedAt).containsExactly(afternoon);
+
+        GetNursingOrderReq request = GetNursingOrderReq.newBuilder()
+            .setId(records.getFirst().getNursingOrderId())
+            .setQueryStartIso8601(iso(afternoon))
+            .setQueryEndIso8601(TimeUtils.toIso8601StringWithSeconds(endExclusive, "UTC"))
+            .build();
+        GetNursingOrderResp response = service.getNursingOrder(ProtoUtils.protoToJson(request));
+        assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(response.getOrder().getExeRecordList()).containsExactlyElementsOf(records);
+    }
+
+    private NursingOrderPB twoPlanOrder(String groupName, int durationType) {
+        return orderFromTemplate(createTemplate(groupName)).toBuilder()
+            .setMedicationFreqCode("test_bid").setDurationType(durationType).build();
+    }
+
+    private List<NursingExeRecordPB> plannedExecutions(
+        long pid, LocalDateTime start, LocalDateTime endExclusive
+    ) {
+        GetNursingOrderDetailsResp response = detail(pid, start, endExclusive);
+        assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        return response.getGroupList().stream()
+            .flatMap(group -> group.getNursingOrderList().stream())
+            .flatMap(order -> order.getExeRecordList().stream()).toList();
+    }
+
+    private static LocalDateTime plannedAt(NursingExeRecordPB record) {
+        return TimeUtils.fromIso8601String(record.getPlanTimeIso8601(), "UTC");
+    }
+
+    private int executionCount(long orderId) {
+        return jdbc.queryForObject(
+            "SELECT COUNT(*) FROM nursing_execution_records WHERE nursing_order_id = ?",
+            Integer.class, orderId);
+    }
+
     private NursingOrderTemplate createTemplate(String groupName) {
         NursingOrderTemplateGroup group = groupRepo.save(NursingOrderTemplateGroup.builder()
             .deptId(DEPT_ID).name(groupName).displayOrder(1).isDeleted(false).build());
@@ -527,9 +693,17 @@ class NursingOrderTransactionTests extends TestsBase {
     }
 
     private GetNursingOrderDetailsResp detail(long pid) {
+        return detail(pid, START, START.plusDays(1));
+    }
+
+    private GetNursingOrderDetailsResp detail(
+        long pid, LocalDateTime start, LocalDateTime endExclusive
+    ) {
         return service.getNursingOrderDetails(ProtoUtils.protoToJson(
-            GetNursingOrderDetailsReq.newBuilder().setPid(pid).setQueryStartIso8601(iso(START))
-                .setQueryEndIso8601(iso(START.plusDays(1))).build()));
+            GetNursingOrderDetailsReq.newBuilder().setPid(pid)
+                .setQueryStartIso8601(TimeUtils.toIso8601StringWithNanos(start, "UTC"))
+                .setQueryEndIso8601(TimeUtils.toIso8601StringWithNanos(endExclusive, "UTC"))
+                .build()));
     }
 
     private int completionStatus(long recordId, String time, String note) {

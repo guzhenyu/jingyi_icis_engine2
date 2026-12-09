@@ -1,7 +1,9 @@
 package com.jingyicare.jingyi_icis_engine.service.orders.nursing;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -52,21 +54,23 @@ public class NursingOrderReader {
     }
 
     List<NursingExecutionRecord> readActiveExecutions(
-        long orderId, LocalDateTime startUtc, LocalDateTime endUtc
+        long orderId, LocalDateTime startUtc, LocalDateTime endExclusiveUtc
     ) {
-        return recordRepo.findByNursingOrderIdAndPlanTimeBetweenAndIsDeletedFalse(
-                orderId, startUtc, endUtc).stream()
+        return recordRepo.findActiveByOrderIdAndPlanWindow(
+                orderId, startUtc, endExclusiveUtc).stream()
             .sorted(Comparator.comparing(NursingExecutionRecord::getPlanTime))
             .toList();
     }
 
+    /** 返回可追加的执行记录分组，已软删的记录仍占用原计划时点。 */
     Map<Long, List<NursingExecutionRecord>> readExecutionsByOrder(
-        List<Long> orderIds, LocalDateTime startUtc, LocalDateTime endUtc
+        List<Long> orderIds, LocalDateTime startUtc, LocalDateTime endExclusiveUtc
     ) {
-        if (orderIds.isEmpty()) return Map.of();
-        return recordRepo.findByNursingOrderIdInAndPlanTimeBetween(orderIds, startUtc, endUtc)
+        if (orderIds.isEmpty()) return new HashMap<>();
+        return recordRepo.findByOrderIdsAndPlanWindow(orderIds, startUtc, endExclusiveUtc)
             .stream()
-            .collect(Collectors.groupingBy(NursingExecutionRecord::getNursingOrderId));
+            .collect(Collectors.groupingBy(NursingExecutionRecord::getNursingOrderId,
+                HashMap::new, Collectors.toCollection(ArrayList::new)));
     }
 
     private final NursingOrderRepository orderRepo;

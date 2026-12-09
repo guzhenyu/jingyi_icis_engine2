@@ -4,8 +4,11 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 import org.springframework.stereotype.Component;
 
@@ -20,7 +23,7 @@ import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.OrderFr
 import com.jingyicare.jingyi_icis_engine.service.settings.ShiftDayResolver;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
-/** 在护嘱详情入口持有的患者锁和事务内沿用既有排程逻辑。 */
+/** 在患者护嘱锁内补齐查询窗口中的缺失时点。 */
 @Component
 class NursingOrderScheduler {
     NursingOrderScheduler(
@@ -32,130 +35,117 @@ class NursingOrderScheduler {
         this.recordRepo = recordRepo;
     }
 
-    Map<Long, List<NursingExecutionRecord>> schedule(
+    void fillMissing(
         String accountId, List<NursingOrder> orders, ShiftSettingsPB shiftSettings,
-        LocalDateTime startUtc, LocalDateTime endUtc, boolean inIcu
+        LocalDateTime startUtc, LocalDateTime endExclusiveUtc,
+        /* OUT */ Map<Long, List<NursingExecutionRecord>> recordsByOrder
     ) {
         LocalDateTime nowUtc = TimeUtils.getNowUtc();
-
-        Map<Long, List<NursingExecutionRecord>> recordMap = new HashMap<>();
+        Map<String, Optional<MedicationFrequencySpec>> specsByCode = new HashMap<>();
+        List<NursingExecutionRecord> missing = new ArrayList<>();
         for (NursingOrder order : orders) {
-            List<NursingExecutionRecord> records = new ArrayList<>();
-            MedicationFrequencySpec frequency =
-                frequencyReader.findSchedulingSpec(order.getMedicationFreqCode()).orElse(null);
-            List<LocalDateTime> planTimes = getPlanTimes(
-                inIcu, shiftSettings, frequency,
-                order.getId(), order.getDurationType() == NursingOrderEnums.DURATION_LONG_TERM,
-                order.getOrderTime(), order.getStopTime(),
-                startUtc, endUtc
-            );
+            LocalDateTime orderTimeUtc = order.getOrderTime();
+            LocalDateTime stopTimeUtc = order.getStopTime();
+            LocalDateTime eligibleStartUtc =
+                orderTimeUtc.isAfter(startUtc) ? orderTimeUtc : startUtc;
+            LocalDateTime eligibleEndExclusiveUtc =
+                stopTimeUtc != null && stopTimeUtc.isBefore(endExclusiveUtc)
+                    ? stopTimeUtc : endExclusiveUtc;
+            if (!eligibleStartUtc.isBefore(eligibleEndExclusiveUtc)) continue;
 
+            MedicationFrequencySpec frequency = specsByCode.computeIfAbsent(
+                order.getMedicationFreqCode(), frequencyReader::findSchedulingSpec
+            ).orElse(null);
+            boolean longTerm = order.getDurationType() == NursingOrderEnums.DURATION_LONG_TERM;
+            List<LocalDateTime> planTimes = longTerm
+                ? longTermPlanTimes(order, shiftSettings, frequency,
+                    eligibleStartUtc, eligibleEndExclusiveUtc)
+                : oneTimePlanTimes(orderTimeUtc, frequency);
+
+            // 软删记录仍占据原时点，刷新不能重新生成。
+            Set<LocalDateTime> occupied = new HashSet<>();
+            List<NursingExecutionRecord> existing =
+                recordsByOrder.getOrDefault(order.getId(), List.of());
+            for (NursingExecutionRecord record : existing) {
+                occupied.add(record.getPlanTime());
+            }
             for (LocalDateTime planTimeUtc : planTimes) {
-                NursingExecutionRecord record = NursingExecutionRecord.builder()
+                if (planTimeUtc.isBefore(eligibleStartUtc)
+                    || !planTimeUtc.isBefore(eligibleEndExclusiveUtc)
+                    || !occupied.add(planTimeUtc)) continue;
+                missing.add(NursingExecutionRecord.builder()
                     .pid(order.getPid())
                     .nursingOrderId(order.getId())
                     .planTime(planTimeUtc)
                     .isDeleted(false)
                     .modifiedBy(accountId)
                     .modifiedAt(nowUtc)
-                    .build();
-                record = recordRepo.save(record);
-                records.add(record);
+                    .build());
             }
-
-            recordMap.put(order.getId(), records);
         }
-
-        return recordMap;
+        if (missing.isEmpty()) return;
+        for (NursingExecutionRecord record : recordRepo.saveAll(missing)) {
+            recordsByOrder.computeIfAbsent(record.getNursingOrderId(), id -> new ArrayList<>())
+                .add(record);
+        }
     }
 
-    private List<LocalDateTime> getPlanTimes(
-        Boolean inIcu, ShiftSettingsPB shiftSettings, MedicationFrequencySpec freqSpec,
-        Long orderId, boolean isLongTermDuration,
-        LocalDateTime orderTimeUtc, LocalDateTime stopTimeUtc,
-        LocalDateTime queryStartTimeUtc, LocalDateTime queryStopTimeUtc
+    private List<LocalDateTime> oneTimePlanTimes(
+        LocalDateTime orderTimeUtc, MedicationFrequencySpec frequency
     ) {
-        List<LocalDateTime> exeTimes = new ArrayList<>();
+        if (frequency == null) return List.of(orderTimeUtc);
 
-        if (!inIcu) return exeTimes;
-
-        if (!queryStopTimeUtc.isAfter(orderTimeUtc)) {
-            return exeTimes;
+        // 按开立的本地日期计算，可补排下一班的时点。
+        LocalDateTime orderTimeLocal = TimeUtils.getLocalDateTimeFromUtc(orderTimeUtc, zoneId);
+        List<LocalDateTime> planTimes = new ArrayList<>();
+        for (MedicationFrequencySpec.Time time : frequency.getTimeList()) {
+            LocalDateTime planTimeLocal =
+                orderTimeLocal.withHour(time.getHour()).withMinute(time.getMinute());
+            planTimes.add(TimeUtils.getUtcFromLocalDateTime(planTimeLocal, zoneId));
         }
+        return planTimes;
+    }
 
-        if (!isLongTermDuration) {
-            // 临时
-            if (orderTimeUtc.isBefore(queryStartTimeUtc)) return exeTimes;
+    private List<LocalDateTime> longTermPlanTimes(
+        NursingOrder order, ShiftSettingsPB shiftSettings, MedicationFrequencySpec frequency,
+        LocalDateTime startUtc, LocalDateTime endExclusiveUtc
+    ) {
+        List<LocalDateTime> shiftStarts = ShiftDayResolver.listShiftDayStartsUtc(
+            shiftSettings, startUtc, endExclusiveUtc.minusNanos(1), zoneId);
+        int intervalDays = frequency == null ? 0 : frequency.getByInterval().getIntervalDays();
+        // 沿用间隔护嘱的日期判定，参考本次写入前的记录。
+        LocalDateTime lastPlanTimeUtc = intervalDays <= 0 ? null
+            : recordRepo.findLatestValidRecord(order.getId())
+                .map(NursingExecutionRecord::getPlanTime).orElse(null);
 
-            if (freqSpec == null) {
-                // 一次频次
-                exeTimes.add(orderTimeUtc);
-            } else {
-                // 多次频次
-                for (MedicationFrequencySpec.Time t : freqSpec.getTimeList()) {
-                    LocalDateTime planTimeLocal = orderTimeUtc
-                        .withHour(t.getHour()).withMinute(t.getMinute());
-                    LocalDateTime planTimeUtc =
-                        TimeUtils.getUtcFromLocalDateTime(planTimeLocal, zoneId);
-                    if (!planTimeUtc.isBefore(queryStartTimeUtc)
-                        && planTimeUtc.isBefore(queryStopTimeUtc)) {
-                        exeTimes.add(planTimeUtc);
-                    }
-                }
-            }
-        } else {
-            // 长期
-            queryStartTimeUtc = queryStartTimeUtc.isBefore(orderTimeUtc)
-                ? orderTimeUtc : queryStartTimeUtc;
-            List<LocalDateTime> shiftStartUtcList = ShiftDayResolver.listShiftDayStartsUtc(
-                shiftSettings, queryStartTimeUtc, queryStopTimeUtc.minusMinutes(1), zoneId
-            );
-
-            for (LocalDateTime shiftStartUtc : shiftStartUtcList) {
-                if (stopTimeUtc != null && shiftStartUtc.isAfter(stopTimeUtc)) break;
-
-                if (freqSpec == null) {
-                    // 一次频次
-                    LocalDateTime planTimeLocal = shiftStartUtc
-                        .withHour(orderTimeUtc.getHour())
-                        .withMinute(orderTimeUtc.getMinute());
-                    exeTimes.add(planTimeLocal);
-                } else {
-                    // 检查日期是否符合
-                    boolean dateQualified = false;
-                    if (freqSpec.getSpecTypeCase()
-                        == MedicationFrequencySpec.SpecTypeCase.BY_WEEK) {
-                        MedicationFrequencySpec.ByWeek byWeek = freqSpec.getByWeek();
-                        for (int dayOfWeek : byWeek.getDayOfWeekList()) {
-                            if (dayOfWeek == shiftStartUtc.getDayOfWeek().getValue()) {
-                                dateQualified = true;
-                                break;
-                            }
-                        }
-                    } else if (freqSpec.getSpecTypeCase()
-                        == MedicationFrequencySpec.SpecTypeCase.BY_INTERVAL) {
-                        NursingExecutionRecord lastExeRecord =
-                            recordRepo.findLatestValidRecord(orderId).orElse(null);
-                        final int intervalDays = freqSpec.getByInterval().getIntervalDays();
-                        if (lastExeRecord == null) dateQualified = true;
-                        else if (intervalDays <= 0) {
-                            dateQualified = true;
-                        } else {
-                            final long days = Duration.between(
-                                lastExeRecord.getPlanTime(), shiftStartUtc
-                            ).toDays();
-                            dateQualified = (days % (intervalDays + 1) == 0);
-                        }
-                    }
-                    if (!dateQualified) continue;
-
-                    // 添加时点
-                    exeTimes = OrderFrequencySchedule.getPlanTimesUtc(
-                        shiftStartUtc, zoneId, freqSpec);
-                }
+        List<LocalDateTime> planTimes = new ArrayList<>();
+        for (LocalDateTime shiftStartUtc : shiftStarts) {
+            if (frequency == null) {
+                LocalDateTime orderTimeUtc = order.getOrderTime();
+                planTimes.add(shiftStartUtc.withHour(orderTimeUtc.getHour())
+                    .withMinute(orderTimeUtc.getMinute()));
+            } else if (matchesShiftDay(frequency, shiftStartUtc, lastPlanTimeUtc, intervalDays)) {
+                // 隔日频次保留旧算法选中的最后一个班次日。
+                if (intervalDays > 0) planTimes.clear();
+                planTimes.addAll(OrderFrequencySchedule.getPlanTimesUtc(
+                    shiftStartUtc, zoneId, frequency));
             }
         }
-        return exeTimes;
+        return planTimes;
+    }
+
+    private static boolean matchesShiftDay(
+        MedicationFrequencySpec frequency, LocalDateTime shiftStartUtc,
+        LocalDateTime lastPlanTimeUtc, int intervalDays
+    ) {
+        return switch (frequency.getSpecTypeCase()) {
+            case BY_WEEK -> frequency.getByWeek().getDayOfWeekList()
+                .contains(shiftStartUtc.getDayOfWeek().getValue());
+            case BY_INTERVAL -> lastPlanTimeUtc == null
+                || Duration.between(lastPlanTimeUtc, shiftStartUtc).toDays()
+                    % (intervalDays + 1L) == 0;
+            case SPECTYPE_NOT_SET -> false;
+        };
     }
 
     private final String zoneId;

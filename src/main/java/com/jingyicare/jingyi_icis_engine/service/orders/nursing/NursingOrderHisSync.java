@@ -195,7 +195,7 @@ class NursingOrderHisSync {
         order.setOrderTime(trimToMinute(source.getOrderTime()));
         order.setNote(buildNote(source));
 
-        LocalDateTime stopTime = trimToMinute(getStopTime(source, nowUtc));
+        LocalDateTime stopTime = resolveStopTime(source, order.getStopTime(), nowUtc);
         order.setStopTime(stopTime);
         order.setStopBy(stopTime == null ? null : doctor);
     }
@@ -203,18 +203,7 @@ class NursingOrderHisSync {
     private boolean applyHisStop(
         MedicalOrder source, LocalDateTime nowUtc, /* OUT */ NursingOrder order
     ) {
-        LocalDateTime stopTime = getStopTime(source, nowUtc);
-        if (source.getCancelTime() == null && isCanceledStatus(source)) {
-            // 只有取消状态时保留较早的截止，避免反复同步把停止时间往后推。
-            if (source.getStopTime() != null && source.getStopTime().isBefore(stopTime)) {
-                stopTime = source.getStopTime();
-            }
-            if (order.getStopTime() != null && order.getStopTime().isBefore(stopTime)) {
-                stopTime = order.getStopTime();
-            }
-        }
-
-        stopTime = trimToMinute(stopTime);
+        LocalDateTime stopTime = resolveStopTime(source, order.getStopTime(), nowUtc);
         String doctor = StrUtils.isBlank(source.getOrderingDoctor())
             ? "" : source.getOrderingDoctor();
         if (Objects.equals(order.getStopTime(), stopTime)
@@ -236,10 +225,20 @@ class NursingOrderHisSync {
         return null;
     }
 
-    private LocalDateTime getStopTime(MedicalOrder order, LocalDateTime nowUtc) {
-        if (order.getCancelTime() != null) return order.getCancelTime();
-        if (isCanceledStatus(order)) return nowUtc;
-        return order.getStopTime();
+    private LocalDateTime resolveStopTime(
+        MedicalOrder source, LocalDateTime previousStopTime, LocalDateTime nowUtc
+    ) {
+        if (source.getCancelTime() != null) return trimToMinute(source.getCancelTime());
+
+        LocalDateTime stopTime = source.getStopTime();
+        if (isCanceledStatus(source)) {
+            // 只有取消状态时保留较早的截止，避免反复同步把停止时间往后推。
+            if (stopTime == null || nowUtc.isBefore(stopTime)) stopTime = nowUtc;
+            if (previousStopTime != null && previousStopTime.isBefore(stopTime)) {
+                stopTime = previousStopTime;
+            }
+        }
+        return trimToMinute(stopTime);
     }
 
     private boolean isCanceledStatus(MedicalOrder order) {
