@@ -40,6 +40,22 @@ public interface NursingExecutionRecordRepository extends JpaRepository<NursingE
         @Param("endExclusiveTime") LocalDateTime endExclusiveTime
     );
 
+    interface CompletionTimeRow {
+        Long getPid();
+
+        LocalDateTime getCompletedTime();
+    }
+
+    @Query("""
+        SELECT DISTINCT r.pid AS pid, r.completedTime AS completedTime
+        FROM NursingExecutionRecord r
+        WHERE r.pid IN :pids AND r.nursingOrderId IN :orderIds
+          AND r.isDeleted = false AND r.completedTime IS NOT NULL
+        """)
+    List<CompletionTimeRow> findActiveCompletionTimes(
+        @Param("pids") List<Long> pids, @Param("orderIds") List<Long> orderIds
+    );
+
     @Query("""
         select record as executionRecord,
                nursingOrder.name as orderName

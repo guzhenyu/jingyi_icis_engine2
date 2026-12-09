@@ -39,17 +39,18 @@ class NursingOrderHisSync {
     NursingOrderHisSync(
         ProtoConfig protoConfig, MedicalOrderRepository medicalOrderRepo,
         NursingOrderRepository orderRepo, MedicationFrequencyReader frequencyReader,
-        SettingsStore settingsStore
+        SettingsStore settingsStore, NursingOrderCompletionChanges completionChanges
     ) {
         this.medicalOrderRepo = medicalOrderRepo;
         this.orderRepo = orderRepo;
         this.frequencyReader = frequencyReader;
         this.settingsStore = settingsStore;
+        this.completionChanges = completionChanges;
         this.canceledStatus = protoConfig.getConfig().getMedication()
             .getOrderGroupSettings().getStatusCanceledTxt();
     }
 
-    /** 调用方已取得患者护嘱锁。 */
+    /** 调用方已取得患者护嘱锁及患者快照锁。 */
     @Transactional(propagation = Propagation.MANDATORY)
     StatusCode sync(PatientRecord patient, String actor) {
         if (!Objects.equals(patient.getAdmissionStatus(), PatientEnums.ADMISSION_STATUS_ADMITTED)) {
@@ -90,6 +91,7 @@ class NursingOrderHisSync {
         // 整批校验完成后，再修改持久化实体。
         LocalDateTime nowUtc = TimeUtils.getNowUtc();
         Map<String, NursingOrder> updates = new LinkedHashMap<>();
+        Map<String, String> previousNames = new HashMap<>();
         for (SyncCandidate candidate : ownedCandidates) {
             MedicalOrder source = candidate.source();
             String orderId = source.getOrderId();
@@ -103,6 +105,8 @@ class NursingOrderHisSync {
                         .deptId(patient.getDeptId())
                         .isDeleted(false)
                         .build();
+                } else if (order.getId() != null && !previousNames.containsKey(orderId)) {
+                    previousNames.put(orderId, order.getName());
                 }
                 applyHisOrder(source, nowUtc, order);
             } else if (!applyHisStop(source, nowUtc, order)) {
@@ -115,6 +119,12 @@ class NursingOrderHisSync {
             updates.put(orderId, order);
         }
         if (!updates.isEmpty()) orderRepo.saveAll(updates.values());
+        List<NursingOrder> renamed = previousNames.entrySet().stream()
+            .filter(entry -> !Objects.equals(
+                entry.getValue(), updates.get(entry.getKey()).getName()))
+            .map(entry -> updates.get(entry.getKey()))
+            .toList();
+        completionChanges.markOrdersChanged(renamed, nowUtc);
         return StatusCode.OK;
     }
 
@@ -268,5 +278,6 @@ class NursingOrderHisSync {
     private final NursingOrderRepository orderRepo;
     private final MedicationFrequencyReader frequencyReader;
     private final SettingsStore settingsStore;
+    private final NursingOrderCompletionChanges completionChanges;
     private final String canceledStatus;
 }

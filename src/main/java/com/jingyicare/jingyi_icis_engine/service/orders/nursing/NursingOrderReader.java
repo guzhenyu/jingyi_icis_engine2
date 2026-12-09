@@ -26,7 +26,10 @@ public class NursingOrderReader {
         LocalDateTime completedTimeUtc, String completedBy, String note
     ) {}
 
-    /** 报表和快照共用完成事实，按完成时间及执行 ID 排序。 */
+    /**
+     * Compact 报表和快照复用已登记的完成事实，按完成时间及执行 ID 排序。
+     * 读取及转换沿用调用方事务，不同步 HIS、不排程、不自行取锁。
+     */
     public List<CompletedExecution> readCompleted(
         long pid, LocalDateTime startUtc, LocalDateTime endExclusiveUtc
     ) {

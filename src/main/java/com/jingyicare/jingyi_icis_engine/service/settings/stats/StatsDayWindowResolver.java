@@ -79,17 +79,25 @@ public class StatsDayWindowResolver {
      * 以及莫斯科（1918）的跨午夜前拨，可能使时间点归属当地前两天的统计窗口。
      */
     public List<LocalDate> resolveStatisticDates(LocalDateTime utc, String deptId) {
-        if (deptId == null || deptId.isBlank()) {
-            throw new IllegalArgumentException("Department is required");
-        }
-        if (utc == null) throw new IllegalArgumentException("Time is required");
-        List<BalanceStatsShift> shifts = statsDayConfigReader.listActiveByDept(deptId);
-        return resolveStatisticDatesFromShifts(utc, shifts);
+        return resolveStatisticDates(Collections.singletonList(utc), deptId).get(utc);
     }
 
-    /** 按输入首次出现的顺序解析统计日。非空批次查询一次，空批次返回空映射。 */
+    /** 按输入首次出现的顺序解析观察或出入量统计日。非空批次查询一次配置。 */
     public Map<LocalDateTime, List<LocalDate>> resolveStatisticDates(
         List<LocalDateTime> utcs, String deptId
+    ) {
+        return resolveDates(utcs, deptId, true);
+    }
+
+    /** 仅返回监测半开窗口命中的统计日，窗口重叠时保留所有命中日期。 */
+    public Map<LocalDateTime, List<LocalDate>> resolveMonitoringDates(
+        List<LocalDateTime> utcs, String deptId
+    ) {
+        return resolveDates(utcs, deptId, false);
+    }
+
+    private Map<LocalDateTime, List<LocalDate>> resolveDates(
+        List<LocalDateTime> utcs, String deptId, boolean includeBalance
     ) {
         if (deptId == null || deptId.isBlank()) {
             throw new IllegalArgumentException("Department is required");
@@ -100,10 +108,11 @@ public class StatsDayWindowResolver {
         if (utcs.isEmpty()) return Map.of();
 
         List<BalanceStatsShift> shifts = statsDayConfigReader.listActiveByDept(deptId);
+        Map<LocalDate, StatsDayWindow> windows = new HashMap<>();
         Map<LocalDateTime, List<LocalDate>> statisticDates = new LinkedHashMap<>();
         for (LocalDateTime utc : utcs) {
             statisticDates.computeIfAbsent(utc,
-                time -> resolveStatisticDatesFromShifts(time, shifts));
+                time -> datesContaining(time, shifts, windows, includeBalance));
         }
         return statisticDates;
     }
@@ -207,17 +216,17 @@ public class StatsDayWindowResolver {
         }
     }
 
-    private List<LocalDate> resolveStatisticDatesFromShifts(
-        LocalDateTime utc, List<BalanceStatsShift> shifts
+    private List<LocalDate> datesContaining(
+        LocalDateTime utc, List<BalanceStatsShift> shifts, Map<LocalDate, StatsDayWindow> windows,
+        boolean includeBalance
     ) {
-        if (utc == null) throw new IllegalArgumentException("Time is required");
-        Objects.requireNonNull(shifts, "shifts");
-
         List<LocalDate> statisticDates = new ArrayList<>();
         for (LocalDate candidateDay : candidateDays(utc)) {
-            StatsDayWindow window = resolveDay(candidateDay, shifts);
+            StatsDayWindow window = windows.computeIfAbsent(
+                candidateDay, day -> resolveDay(day, shifts));
             if (containsUtc(utc, window.monitoringStartUtc(), window.monitoringEndUtc())
-                || containsUtc(utc, window.balanceStartUtc(), window.balanceEndUtc())
+                || (includeBalance
+                    && containsUtc(utc, window.balanceStartUtc(), window.balanceEndUtc()))
             ) {
                 statisticDates.add(candidateDay);
             }

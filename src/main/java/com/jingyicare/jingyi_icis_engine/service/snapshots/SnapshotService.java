@@ -83,7 +83,7 @@ public class SnapshotService {
         List<LocalDate> dates = statDates.stream().distinct().sorted().toList();
         if (dates.isEmpty()) return response(StatusCode.OK, List.of());
 
-        // 所有日期共用患者快照锁，并使用患者用药锁读取执行事实。
+        // 护嘱完成事实与快照共用患者快照锁；用药读取另外取得患者用药锁。
         List<String> keys = List.of(LockKeys.medicationOrderGroup(pid),
             LockKeys.patientSnapshot(pid));
         try {
@@ -127,8 +127,10 @@ public class SnapshotService {
         }
 
         Map<String, Map<LocalDateTime, List<LocalDate>>> datesByDept = new LinkedHashMap<>();
-        timesByDept.forEach((deptId, times) ->
-            datesByDept.put(deptId, windowResolver.resolveStatisticDates(times, deptId)));
+        timesByDept.forEach((deptId, times) -> datesByDept.put(deptId,
+            kind == SnapshotModule.Kind.NURSING_ORDER_COMPLETION
+                ? windowResolver.resolveMonitoringDates(times, deptId)
+                : windowResolver.resolveStatisticDates(times, deptId)));
 
         Map<Long, TreeSet<LocalDate>> datesByPatient = new TreeMap<>();
         for (Change change : points) {

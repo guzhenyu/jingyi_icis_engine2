@@ -125,18 +125,21 @@ class NursingOrderCommand {
 
     StatusCode delete(DeleteNursingOrderReq req, String actor) {
         if (req.getIdList().isEmpty()) return StatusCode.OK;
-        return locks.forOrders(req.getIdList(), () -> {
+        return locks.forOrderDeletion(req.getIdList(), () -> {
             Map<Long, NursingOrder> byId = readOrdersById(req.getIdList());
             if (byId.values().stream().anyMatch(NursingOrderEnums::isHisSynced)) {
                 return StatusCode.NURSING_ORDER_HIS_SYNCED_NOT_EDITABLE;
             }
             LocalDateTime nowUtc = TimeUtils.getNowUtc();
+            List<NursingOrder> activeOrders = byId.values().stream()
+                .filter(order -> !Boolean.TRUE.equals(order.getIsDeleted())).toList();
             byId.values().forEach(order -> {
                 order.setIsDeleted(true);
                 order.setDeletedBy(actor);
                 order.setDeletedAt(nowUtc);
             });
             orderRepo.saveAll(byId.values());
+            completionChanges.markOrdersChanged(activeOrders, nowUtc);
             return StatusCode.OK;
         }, StatusCode.OK);
     }
@@ -161,4 +164,5 @@ class NursingOrderCommand {
     private final MedicationFrequencyReader frequencyReader;
     private final PatientReader patientReader;
     private final NursingOrderRepository orderRepo;
+    private final NursingOrderCompletionChanges completionChanges;
 }

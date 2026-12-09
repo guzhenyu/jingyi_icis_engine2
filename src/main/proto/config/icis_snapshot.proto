@@ -6,7 +6,7 @@ import "config/orders/icis_medication.proto";
 
 package com.jingyicare.jingyi_icis_engine.proto.config;
 
-// next id: 16
+// next id: 19
 // lma = last_modified_at
 // sa = snapshot_at
 message PatientSnapshotPB {
@@ -32,6 +32,11 @@ message PatientSnapshotPB {
     repeated MedicationExecutionDayEntryPB medication_executions = 13;
     string medication_execution_lma_iso8601 = 14;
     string medication_execution_sa_iso8601 = 15;
+
+    // 本监测统计日内已登记完成的护嘱执行。
+    repeated NursingOrderCompletionPB nursing_order_completions = 16;
+    string nursing_order_completion_lma_iso8601 = 17;
+    string nursing_order_completion_sa_iso8601 = 18;
 }
 
 message MedicationExecutionDayEntryPB {
@@ -62,4 +67,14 @@ message MedicationRunningSpanPB {
     string start_time_iso8601 = 1;
     string end_time_iso8601 = 2;
     optional double administration_rate_ml_h = 3;
+}
+
+message NursingOrderCompletionPB {
+    int64 execution_id = 1;
+    int64 nursing_order_id = 2;
+    string nursing_order_name = 3;
+    string plan_time_iso8601 = 4;
+    string completed_time_iso8601 = 5;
+    string completed_by = 6;  // 执行人账号 ID
+    string note = 7;  // 执行备注
 }

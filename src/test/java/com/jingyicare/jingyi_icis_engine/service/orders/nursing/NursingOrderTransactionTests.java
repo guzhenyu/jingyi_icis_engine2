@@ -1,7 +1,11 @@
 package com.jingyicare.jingyi_icis_engine.service.orders.nursing;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Base64;
 import java.util.List;
@@ -16,8 +20,10 @@ import java.util.function.IntSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.AuthorityUtils;
@@ -34,9 +40,11 @@ import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingOrder;
 import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingOrderTemplate;
 import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingOrderTemplateGroup;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
+import com.jingyicare.jingyi_icis_engine.entity.snapshots.PatientSnapshot;
 import com.jingyicare.jingyi_icis_engine.entity.users.RbacDepartment;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddNursingOrdersReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DeleteNursingExeRecordReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DeleteNursingOrderReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DeleteNursingOrderTemplateGroupReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DeleteNursingOrderTemplateReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetNursingOrderDetailsReq;
@@ -57,6 +65,11 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrderViews
     .NursingExecutionRecordPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrderViews.NursingOrderGroupViewPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrderViews.NursingOrderViewPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingRecord.NursingRecordPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingScore.ScoreGroupPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.NursingOrderCompletionPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicalOrderRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationFrequencyRepository;
 import com.jingyicare.jingyi_icis_engine.repository.nursingorders.NursingExecutionRecordRepository;
@@ -64,6 +77,7 @@ import com.jingyicare.jingyi_icis_engine.repository.nursingorders.NursingOrderRe
 import com.jingyicare.jingyi_icis_engine.repository.nursingorders.NursingOrderTemplateGroupRepository;
 import com.jingyicare.jingyi_icis_engine.repository.nursingorders.NursingOrderTemplateRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
+import com.jingyicare.jingyi_icis_engine.repository.snapshots.PatientSnapshotRepository;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
@@ -72,6 +86,7 @@ import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.Medicat
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.nursing.NursingOrderTemplateMetaService;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
@@ -446,6 +461,259 @@ class NursingOrderTransactionTests extends TestsBase {
         assertThat(reader.readCompleted(pid, START, START.plusHours(1)))
             .extracting(NursingOrderReader.CompletedExecution::executionId)
             .containsExactly(first.getId(), tied.getId(), later.getId());
+    }
+
+    @Test
+    void snapshotUsesMonitoringDayAndIncludesAnAlreadyRecordedFutureCompletion() {
+        long pid = createPatient(323L).getId();
+        LocalDate day = START.toLocalDate();
+        LocalDate previousDay = day.minusDays(1);
+        LocalDateTime configurationTime = START.minusDays(2);
+        long shiftId = jdbc.queryForObject("""
+            INSERT INTO balance_stats_shifts
+                (dept_id, start_hour, mon_start_hour, effective_time, is_deleted, modified_at)
+            VALUES (?, 10, 8, ?, FALSE, ?) RETURNING id
+            """, Long.class, DEPT_ID, configurationTime, configurationTime);
+        try {
+            NursingOrder order = createOrder(pid, false);
+            NursingExecutionRecord previous = createExecution(
+                order, START.minusSeconds(1), false);
+            NursingExecutionRecord future = createExecution(order, null, false);
+            createExecution(order, START.plusHours(1), true);
+            createExecution(order, null, false);
+            createExecution(createOrder(pid, true), START.plusHours(1), false);
+
+            try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+                clock.when(TimeUtils::getNowUtc).thenReturn(START.plusMinutes(15));
+                List<PatientSnapshotPB> initial = readSnapshots(pid, previousDay, day);
+                assertThat(initial.get(0).getNursingOrderCompletionsList())
+                    .extracting(NursingOrderCompletionPB::getExecutionId)
+                    .containsExactly(previous.getId());
+                assertThat(initial.get(1).getNursingOrderCompletionsList()).isEmpty();
+                String previousPayload = storedSnapshot(pid, previousDay).getPayload();
+
+                // 09:00 属于当天的监测统计日，且在本次读取时点 08:30 之后。
+                clock.when(TimeUtils::getNowUtc).thenReturn(START.plusMinutes(30));
+                LocalDateTime completed = START.plusHours(1);
+                assertThat(completionStatus(future.getId(), iso(completed), "按计划登记"))
+                    .isEqualTo(StatusCode.OK_VALUE);
+                assertThat(storedSnapshot(pid, previousDay).getPayload())
+                    .isEqualTo(previousPayload);
+
+                List<PatientSnapshotPB> refreshed = readSnapshots(pid, previousDay, day);
+                assertThat(refreshed.get(0).getNursingOrderCompletionsList())
+                    .containsExactlyElementsOf(initial.get(0).getNursingOrderCompletionsList());
+                assertThat(refreshed.get(1).getNursingOrderCompletionsCount()).isEqualTo(1);
+                NursingOrderCompletionPB completion =
+                    refreshed.get(1).getNursingOrderCompletions(0);
+                assertThat(completion.getExecutionId()).isEqualTo(future.getId());
+                assertThat(completion.getNursingOrderId()).isEqualTo(order.getId());
+                assertThat(completion.getNursingOrderName()).isEqualTo(order.getName());
+                assertThat(TimeUtils.fromIso8601String(
+                    completion.getPlanTimeIso8601(), "UTC")).isEqualTo(future.getPlanTime());
+                assertThat(TimeUtils.fromIso8601String(
+                    completion.getCompletedTimeIso8601(), "UTC")).isEqualTo(completed);
+                assertThat(completion.getCompletedBy()).isNotBlank();
+                assertThat(completion.getNote()).isEqualTo("按计划登记");
+            }
+        } finally {
+            jdbc.update("DELETE FROM balance_stats_shifts WHERE id = ?", shiftId);
+        }
+    }
+
+    @Test
+    void completionUsesPersistedPrecisionAtMonitoringDayStart() {
+        long pid = createPatient(330L).getId();
+        LocalDate day = START.toLocalDate();
+        LocalDate previousDay = day.minusDays(1);
+        NursingExecutionRecord record = createExecution(createOrder(pid, false), null, false);
+        readSnapshots(pid, previousDay, day);
+        String previousPayload = storedSnapshot(pid, previousDay).getPayload();
+
+        String justBeforeShift = TimeUtils.toIso8601StringWithNanos(START.minusNanos(400), "UTC");
+        assertThat(completionStatus(record.getId(), justBeforeShift, "切点测试"))
+            .isEqualTo(StatusCode.OK_VALUE);
+
+        assertThat(storedSnapshot(pid, previousDay).getPayload()).isEqualTo(previousPayload);
+        assertThat(recordRepo.findById(record.getId()).orElseThrow().getCompletedTime())
+            .isEqualTo(START);
+        PatientSnapshotPB currentDay = readSnapshots(pid, day).getFirst();
+        assertThat(currentDay.getNursingOrderCompletionsList())
+            .extracting(NursingOrderCompletionPB::getExecutionId).containsExactly(record.getId());
+        assertThat(TimeUtils.fromIso8601String(
+            currentDay.getNursingOrderCompletions(0).getCompletedTimeIso8601(), "UTC"))
+            .isEqualTo(START);
+    }
+
+    @Test
+    void olderSnapshotFillsNursingCompletionsAndKeepsOtherModules() {
+        long pid = createPatient(324L).getId();
+        LocalDate day = START.toLocalDate();
+        LocalDateTime snapshotAt = START.plusDays(2);
+        NursingRecordPB nursingRecord = NursingRecordPB.newBuilder()
+            .setContent("原护理记录").build();
+        ScoreGroupPB score = ScoreGroupPB.newBuilder().setCode("gcs").build();
+        PatientSnapshotPB oldPayload;
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            clock.when(TimeUtils::getNowUtc).thenReturn(snapshotAt);
+            oldPayload = readSnapshots(pid, day).getFirst().toBuilder()
+                .clearNursingOrderCompletions()
+                .clearNursingOrderCompletionLmaIso8601()
+                .clearNursingOrderCompletionSaIso8601()
+                .addNursingRecords(nursingRecord).addScoreGroups(score).build();
+        }
+        PatientSnapshot stored = storedSnapshot(pid, day);
+        stored.setPayload(ProtoUtils.encodePatientSnapshot(oldPayload));
+        snapshotRepo.save(stored);
+        NursingExecutionRecord completion = createExecution(
+            createOrder(pid, false), START.plusHours(2), false);
+
+        PatientSnapshotPB refreshed;
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            clock.when(TimeUtils::getNowUtc).thenReturn(snapshotAt.plusSeconds(1));
+            refreshed = readSnapshots(pid, day).getFirst();
+        }
+        assertThat(refreshed.getNursingOrderCompletionsList())
+            .extracting(NursingOrderCompletionPB::getExecutionId)
+            .containsExactly(completion.getId());
+        assertThat(refreshed.getNursingOrderCompletionSaIso8601()).isNotBlank();
+        assertThat(refreshed.toBuilder().clearNursingOrderCompletions()
+            .clearNursingOrderCompletionSaIso8601().build()).isEqualTo(oldPayload);
+        assertThat(ProtoUtils.decodePatientSnapshot(storedSnapshot(pid, day).getPayload()))
+            .isEqualTo(refreshed);
+    }
+
+    @Test
+    void snapshotReflectsCrossDayChangeRevocationAndExecutionDeletion() {
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            advanceSnapshotClock(clock);
+            long pid = createPatient(325L).getId();
+            LocalDate day = START.toLocalDate();
+            LocalDate nextDay = day.plusDays(1);
+            NursingExecutionRecord record = createExecution(createOrder(pid, false), null, false);
+            readSnapshots(pid, day, nextDay);
+
+            assertThat(completionStatus(record.getId(), iso(START.plusHours(2)), "执行"))
+                .isEqualTo(StatusCode.OK_VALUE);
+            List<PatientSnapshotPB> completed = readSnapshots(pid, day, nextDay);
+            assertThat(completed.get(0).getNursingOrderCompletionsList())
+                .extracting(NursingOrderCompletionPB::getExecutionId)
+                .containsExactly(record.getId());
+            assertThat(completed.get(1).getNursingOrderCompletionsList()).isEmpty();
+
+            assertThat(completionStatus(record.getId(), iso(START.plusHours(26)), "跨日更正"))
+                .isEqualTo(StatusCode.OK_VALUE);
+            List<PatientSnapshotPB> moved = readSnapshots(pid, day, nextDay);
+            assertThat(moved.get(0).getNursingOrderCompletionsList()).isEmpty();
+            assertThat(moved.get(1).getNursingOrderCompletionsList())
+                .extracting(NursingOrderCompletionPB::getNote).containsExactly("跨日更正");
+
+            assertThat(completionStatus(record.getId(), "", "")).isEqualTo(StatusCode.OK_VALUE);
+            assertThat(readSnapshots(pid, nextDay).getFirst().getNursingOrderCompletionsList())
+                .isEmpty();
+
+            assertThat(completionStatus(record.getId(), iso(START.plusHours(26)), "重新执行"))
+                .isEqualTo(StatusCode.OK_VALUE);
+            assertThat(readSnapshots(pid, nextDay).getFirst().getNursingOrderCompletionsCount())
+                .isEqualTo(1);
+            String request = ProtoUtils.protoToJson(
+                DeleteNursingExeRecordReq.newBuilder().setId(record.getId()).build());
+            assertThat(service.deleteNursingExeRecord(request).getRt().getCode())
+                .isEqualTo(StatusCode.OK_VALUE);
+            assertThat(readSnapshots(pid, nextDay).getFirst().getNursingOrderCompletionsList())
+                .isEmpty();
+        }
+    }
+
+    @Test
+    void batchOrderDeletionInvalidatesCompletedDatesForEveryPatient() {
+        long firstPid = createPatient(326L).getId();
+        long secondPid = createPatient(327L).getId();
+        LocalDate day = START.toLocalDate();
+        LocalDate nextDay = day.plusDays(1);
+        NursingOrder firstOrder = createOrder(firstPid, false);
+        NursingOrder secondOrder = createOrder(secondPid, false);
+        createExecution(firstOrder, START.plusHours(2), false);
+        createExecution(firstOrder, START.plusHours(26), false);
+        createExecution(secondOrder, START.plusHours(2), false);
+
+        assertThat(readSnapshots(firstPid, day, nextDay))
+            .extracting(PatientSnapshotPB::getNursingOrderCompletionsCount).containsExactly(1, 1);
+        assertThat(readSnapshots(secondPid, day))
+            .extracting(PatientSnapshotPB::getNursingOrderCompletionsCount).containsExactly(1);
+
+        String request = ProtoUtils.protoToJson(DeleteNursingOrderReq.newBuilder()
+            .addId(firstOrder.getId()).addId(secondOrder.getId()).build());
+        assertThat(service.deleteNursingOrder(request).getRt().getCode())
+            .isEqualTo(StatusCode.OK_VALUE);
+        assertThat(readSnapshots(firstPid, day, nextDay))
+            .extracting(PatientSnapshotPB::getNursingOrderCompletionsCount).containsExactly(0, 0);
+        assertThat(readSnapshots(secondPid, day))
+            .extracting(PatientSnapshotPB::getNursingOrderCompletionsCount).containsExactly(0);
+    }
+
+    @Test
+    void listAndDetailHisSyncRefreshNamesInExistingCompletionSnapshots() {
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            advanceSnapshotClock(clock);
+            PatientRecord patient = createPatient(328L);
+            long pid = patient.getId();
+            LocalDate day = START.toLocalDate();
+            MedicalOrder source = medOrderRepo.save(
+                medicalOrder(patient, "his-snapshot-name", START, FREQUENCY));
+            assertThat(listStatus(pid)).isEqualTo(StatusCode.OK_VALUE);
+            NursingOrder order = orderRepo.findByPidAndIsDeletedFalse(pid).getFirst();
+            createExecution(order, START.plusHours(2), false);
+            assertThat(readSnapshots(pid, day).getFirst().getNursingOrderCompletionsList())
+                .extracting(NursingOrderCompletionPB::getNursingOrderName)
+                .containsExactly("机械深度排痰");
+
+            source.setMedicationNote("列表更新");
+            source = medOrderRepo.save(source);
+            assertThat(listStatus(pid)).isEqualTo(StatusCode.OK_VALUE);
+            assertThat(readSnapshots(pid, day).getFirst().getNursingOrderCompletionsList())
+                .extracting(NursingOrderCompletionPB::getNursingOrderName)
+                .containsExactly("机械深度排痰 - 列表更新");
+
+            source.setMedicationNote("详情更新");
+            medOrderRepo.save(source);
+            assertThat(detail(pid).getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+            assertThat(readSnapshots(pid, day).getFirst().getNursingOrderCompletionsList())
+                .extracting(NursingOrderCompletionPB::getNursingOrderName)
+                .containsExactly("机械深度排痰 - 详情更新");
+        }
+    }
+
+    @Test
+    void snapshotInvalidationFailureRollsBackCompletionAndBothDays() {
+        long pid = createPatient(329L).getId();
+        LocalDate day = START.toLocalDate();
+        LocalDate nextDay = day.plusDays(1);
+        LocalDateTime completedAt = START.plusHours(2);
+        NursingExecutionRecord record = createExecution(
+            createOrder(pid, false), completedAt, false);
+        readSnapshots(pid, day, nextDay);
+        String originalDayPayload = storedSnapshot(pid, day).getPayload();
+        String nextDayPayload = storedSnapshot(pid, nextDay).getPayload();
+
+        jdbc.execute("""
+            ALTER TABLE patient_snapshots ADD CONSTRAINT reject_nursing_order_snapshot_change
+            CHECK (pid <> %d OR statistics_date <> DATE '%s' OR last_modified_at IS NULL)
+            """.formatted(pid, nextDay));
+        try {
+            assertThatThrownBy(
+                () -> completionStatus(record.getId(), iso(START.plusHours(26)), "写入失败"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+            NursingExecutionRecord stored = recordRepo.findById(record.getId()).orElseThrow();
+            assertThat(stored.getCompletedTime()).isEqualTo(completedAt);
+            assertThat(stored.getNote()).isEqualTo("原备注");
+            assertThat(storedSnapshot(pid, day).getPayload()).isEqualTo(originalDayPayload);
+            assertThat(storedSnapshot(pid, nextDay).getPayload()).isEqualTo(nextDayPayload);
+        } finally {
+            jdbc.execute("""
+                ALTER TABLE patient_snapshots DROP CONSTRAINT reject_nursing_order_snapshot_change
+                """);
+        }
     }
 
     @Test
@@ -836,6 +1104,25 @@ class NursingOrderTransactionTests extends TestsBase {
                 .setNote(note).build())).getRt().getCode();
     }
 
+    private void advanceSnapshotClock(MockedStatic<TimeUtils> clock) {
+        AtomicInteger elapsedSeconds = new AtomicInteger();
+        LocalDateTime baseTime = START.plusDays(10);
+        // 每次读取和写入跨过秒边界，避免 LMA 与 SA 相等时的保守刷新掩盖漏标。
+        clock.when(TimeUtils::getNowUtc)
+            .thenAnswer(ignored -> baseTime.plusSeconds(elapsedSeconds.getAndIncrement()));
+    }
+
+    private List<PatientSnapshotPB> readSnapshots(long pid, LocalDate... dates) {
+        Pair<ReturnCode, List<PatientSnapshotPB>> response =
+            snapshotService.get(pid, List.of(dates), false);
+        assertThat(response.getFirst().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        return response.getSecond();
+    }
+
+    private PatientSnapshot storedSnapshot(long pid, LocalDate date) {
+        return snapshotRepo.findByPidAndStatisticsDateIn(pid, List.of(date)).getFirst();
+    }
+
     private int asAdmin(IntSupplier call) {
         login();
         try {
@@ -884,12 +1171,14 @@ class NursingOrderTransactionTests extends TestsBase {
     @Autowired private NursingOrderService service;
     @Autowired private NursingOrderTemplateMetaService templateService;
     @Autowired private NursingOrderReader reader;
+    @Autowired private SnapshotService snapshotService;
     @Autowired private LockExecutor lockExecutor;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private NursingOrderRepository orderRepo;
     @Autowired private NursingExecutionRecordRepository recordRepo;
     @Autowired private NursingOrderTemplateGroupRepository groupRepo;
     @Autowired private NursingOrderTemplateRepository templateRepo;
+    @Autowired private PatientSnapshotRepository snapshotRepo;
     @Autowired private MedicalOrderRepository medOrderRepo;
     @Autowired private MedicationFrequencyRepository frequencyRepo;
     @Autowired private MedicationFrequencyCommand frequencyCommand;

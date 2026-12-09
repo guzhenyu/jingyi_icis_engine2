@@ -451,6 +451,26 @@ class StatsDayWindowResolverTests {
     }
 
     @Test
+    void monitoringDatesOnlyHonorMonitoringOverlapGapAndExclusiveEnd() {
+        configure(ANCHOR, shift(8, 10, 12));
+        configure(ANCHOR.plusDays(1), shift(8, 8, 12));
+        configure(ANCHOR.plusDays(2), shift(8, 10, 12));
+        LocalDateTime overlap = ANCHOR.plusDays(1).plusHours(9);
+        LocalDateTime overlapEnd = overlap.plusHours(1);
+        LocalDateTime gap = overlap.plusDays(1);
+
+        Map<LocalDateTime, List<LocalDate>> dates = resolver.resolveMonitoringDates(
+            List.of(overlap, overlapEnd, gap), DEPT);
+
+        LocalDate firstDay = LocalDate.of(2026, 10, 23);
+        assertThat(dates.get(overlap)).containsExactly(firstDay, firstDay.plusDays(1));
+        assertThat(dates.get(overlapEnd)).containsExactly(firstDay.plusDays(1));
+        assertThat(dates.get(gap)).isEmpty();
+        verify(reader).listActiveByDept(DEPT);
+        verifyNoMoreInteractions(reader);
+    }
+
+    @Test
     void shouldExcludePreviousDateAtTheEndOfAnOverlap() {
         configure(ANCHOR, shift(8, 8, 12));
         configure(ANCHOR.plusDays(1), shift(6, 6, 12));

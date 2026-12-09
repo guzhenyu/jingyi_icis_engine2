@@ -116,7 +116,7 @@ public class NursingOrderService {
         if (queryStartUtc == null || queryEndExclusiveUtc == null) {
             return result.setRt(code(StatusCode.INVALID_TIME_RANGE)).build();
         }
-        return locks.forPatientWithFrequencies(req.getPid(), () -> {
+        return locks.forHisSync(req.getPid(), () -> {
             PatientRecord patient = patientReader.findById(req.getPid()).orElse(null);
             if (patient == null) return result.setRt(code(StatusCode.PATIENT_NOT_FOUND)).build();
             StatusCode syncStatus = hisSync.sync(patient, account.autoAcctId());
@@ -171,7 +171,7 @@ public class NursingOrderService {
         if (account == null) return result.setRt(code(StatusCode.ACCOUNT_NOT_FOUND)).build();
         if (req.getPid() <= 0) return result.setRt(code(StatusCode.PATIENT_NOT_FOUND)).build();
 
-        return locks.forPatientWithFrequencies(req.getPid(), () -> {
+        return locks.forHisSync(req.getPid(), () -> {
             PatientRecord patient = patientReader.findById(req.getPid()).orElse(null);
             if (patient == null) return result.setRt(code(StatusCode.PATIENT_NOT_FOUND)).build();
             StatusCode syncStatus = hisSync.sync(patient, account.autoAcctId());
