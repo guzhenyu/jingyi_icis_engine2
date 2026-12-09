@@ -13,7 +13,8 @@ import "config/orders/icis_medication.proto";
 import public "config/orders/icis_medication_views.proto";
 import "config/icis_monitoring.proto";
 import "config/icis_nursing_record.proto";
-import "config/icis_nursing_order.proto";
+import "config/orders/icis_nursing_order.proto";
+import "config/orders/icis_nursing_order_views.proto";
 import "config/icis_nursing_score.proto";
 import "config/icis_overview.proto";
 import "config/icis_patient.proto";
@@ -2891,20 +2892,13 @@ message DeleteNursingOrderTemplateReq {
  *  input: GetNursingOrderNotesReq
  *  output: GetNursingOrderNotesResp
  */
-message NursingOrderNotePB {
-    int32 id = 1;
-    string dept_id = 2;
-    string content = 3;
-    optional int32 display_order = 4;
-}
-
 message GetNursingOrderNotesReq {
     string dept_id = 1;
 }
 
 message GetNursingOrderNotesResp {
     shared.ReturnCode rt = 1;
-    repeated NursingOrderNotePB note = 2;
+    repeated config.NursingExecutionNoteTemplatePB note = 2;
 }
 
 /*
@@ -2971,7 +2965,7 @@ message GetNursingOrderDetailsReq {
 
 message GetNursingOrderDetailsResp {
     shared.ReturnCode rt = 1;
-    repeated config.NursingOrderTemplateGroupPB group = 2;
+    repeated config.NursingOrderGroupViewPB group = 2;
 }
 
 /*
@@ -2985,7 +2979,7 @@ message GetNursingOrdersReq {
 
 message GetNursingOrdersResp {
     shared.ReturnCode rt = 1;
-    repeated config.NursingOrderPB order = 2;
+    repeated config.NursingOrderViewPB order = 2;
 }
 
 /*
@@ -3001,7 +2995,7 @@ message GetNursingOrderReq {
 
 message GetNursingOrderResp {
     shared.ReturnCode rt = 1;
-    config.NursingOrderPB order = 2;
+    config.NursingOrderViewPB order = 2;
 }
 
 /*
@@ -3011,7 +3005,7 @@ message GetNursingOrderResp {
  */
 message AddNursingOrdersReq {
     int64 pid = 1;
-    repeated config.NursingOrderPB order = 2;
+    repeated config.NursingOrderIssueInputPB order = 2;
 }
 
 message AddNursingOrdersResp {

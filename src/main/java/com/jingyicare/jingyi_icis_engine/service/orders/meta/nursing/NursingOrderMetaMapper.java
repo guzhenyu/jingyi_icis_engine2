@@ -5,7 +5,8 @@ import java.util.List;
 import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingOrderNote;
 import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingOrderTemplate;
 import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingOrderTemplateGroup;
-import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.NursingOrderNotePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder
+    .NursingExecutionNoteTemplatePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderTemplateGroupPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderTemplatePB;
 
@@ -43,8 +44,11 @@ final class NursingOrderMetaMapper {
         template.setDisplayOrder(input.getDisplayOrder());
     }
 
-    static NursingOrderNotePB toNursingOrderNotePB(NursingOrderNote note) {
-        NursingOrderNotePB.Builder builder = NursingOrderNotePB.newBuilder()
+    static NursingExecutionNoteTemplatePB toNursingExecutionNoteTemplatePB(
+        NursingOrderNote note
+    ) {
+        NursingExecutionNoteTemplatePB.Builder builder = NursingExecutionNoteTemplatePB
+            .newBuilder()
             .setId(note.getId())
             .setDeptId(note.getDeptId())
             .setContent(note.getContent());

@@ -12,9 +12,11 @@ import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingExecutionRe
 import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingOrder;
 import com.jingyicare.jingyi_icis_engine.entity.nursingorders.NursingOrderTemplateGroup;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingExeRecordPB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderPB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderTemplateGroupPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderIssueInputPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrderViews
+    .NursingExecutionRecordPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrderViews.NursingOrderGroupViewPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrderViews.NursingOrderViewPB;
 import com.jingyicare.jingyi_icis_engine.service.ProtoConfig;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
@@ -27,32 +29,32 @@ class NursingOrderMapper {
         this.userQuery = userQuery;
     }
 
-    List<NursingOrderTemplateGroupPB> toNursingOrderGroupsPB(
+    List<NursingOrderGroupViewPB> toNursingOrderGroupViewsPB(
         List<NursingOrderTemplateGroup> groups,
         Map<Integer, List<NursingOrder>> groupOrderMap,
         List<NursingOrder> hisOrders,
         Map<Long, List<NursingExecutionRecord>> recordMap
     ) {
-        List<NursingOrderTemplateGroupPB> groupPbList = new ArrayList<>();
+        List<NursingOrderGroupViewPB> groupPbList = new ArrayList<>();
 
-        List<NursingOrderPB> hisOrderPbList = buildNursingOrderPbList(hisOrders, recordMap);
+        List<NursingOrderViewPB> hisOrderPbList = buildNursingOrderViews(hisOrders, recordMap);
         if (!hisOrderPbList.isEmpty()) {
-            groupPbList.add(NursingOrderTemplateGroupPB.newBuilder()
-                .setId(NursingOrderEnums.HIS_ORDER_TEMPLATE_ID)
+            groupPbList.add(NursingOrderGroupViewPB.newBuilder()
+                .setId(NursingOrderEnums.HIS_ORDER_GROUP_ID)
                 .setName(NursingOrderEnums.HIS_ORDER_GROUP_NAME)
                 .setDisplayOrder(0)
                 .addAllNursingOrder(hisOrderPbList)
                 .build());
         }
 
-        List<NursingOrderTemplateGroupPB> templateGroupPbList = new ArrayList<>();
+        List<NursingOrderGroupViewPB> templateGroupPbList = new ArrayList<>();
 
         for (NursingOrderTemplateGroup group : groups) {
             List<NursingOrder> orders = groupOrderMap.get(group.getId());
             if (orders == null) continue;
-            List<NursingOrderPB> orderPbList = buildNursingOrderPbList(orders, recordMap);
+            List<NursingOrderViewPB> orderPbList = buildNursingOrderViews(orders, recordMap);
             if (orderPbList.isEmpty()) continue;
-            templateGroupPbList.add(NursingOrderTemplateGroupPB.newBuilder()
+            templateGroupPbList.add(NursingOrderGroupViewPB.newBuilder()
                 .setId(group.getId())
                 .setName(group.getName())
                 .setDisplayOrder(group.getDisplayOrder())
@@ -61,36 +63,36 @@ class NursingOrderMapper {
         }
 
         groupPbList.addAll(templateGroupPbList.stream()
-            .sorted(Comparator.comparing(NursingOrderTemplateGroupPB::getDisplayOrder))
+            .sorted(Comparator.comparing(NursingOrderGroupViewPB::getDisplayOrder))
             .toList());
         return groupPbList;
     }
 
-    private List<NursingOrderPB> buildNursingOrderPbList(
+    private List<NursingOrderViewPB> buildNursingOrderViews(
         List<NursingOrder> orders,
         Map<Long, List<NursingExecutionRecord>> recordMap
     ) {
-        List<NursingOrderPB> orderPbList = new ArrayList<>();
+        List<NursingOrderViewPB> orderPbList = new ArrayList<>();
         for (NursingOrder order : orders) {
             if (Boolean.TRUE.equals(order.getIsDeleted())) continue;
 
-            List<NursingExeRecordPB> recordPbList = recordMap.getOrDefault(order.getId(), List.of())
-                .stream()
+            List<NursingExecutionRecordPB> recordPbList = recordMap
+                .getOrDefault(order.getId(), List.of()).stream()
                 .filter(record -> !Boolean.TRUE.equals(record.getIsDeleted()))
-                .map(this::toNursingExecutionPB)
-                .sorted(Comparator.comparing(NursingExeRecordPB::getPlanTimeIso8601))
+                .map(this::toNursingExecutionRecordPB)
+                .sorted(Comparator.comparing(NursingExecutionRecordPB::getPlanTimeIso8601))
                 .toList();
             if (recordPbList.isEmpty()) continue;
 
-            orderPbList.add(toNursingOrderPB(order, recordPbList));
+            orderPbList.add(toNursingOrderViewPB(order, recordPbList));
         }
         return orderPbList.stream()
-            .sorted(Comparator.comparing(NursingOrderPB::getOrderTimeIso8601))
+            .sorted(Comparator.comparing(NursingOrderViewPB::getOrderTimeIso8601))
             .toList();
     }
 
     static NursingOrder toNursingOrderEntity(
-        NursingOrderPB input, PatientRecord patient, String actor, LocalDateTime nowUtc,
+        NursingOrderIssueInputPB input, PatientRecord patient, String actor, LocalDateTime nowUtc,
         LocalDateTime orderTime, LocalDateTime stopTime
     ) {
         return NursingOrder.builder()
@@ -111,26 +113,31 @@ class NursingOrderMapper {
             .build();
     }
 
-    NursingOrderPB toNursingOrderPB(NursingOrder order, List<NursingExeRecordPB> records) {
+    NursingOrderViewPB toNursingOrderViewPB(
+        NursingOrder order, List<NursingExecutionRecordPB> records
+    ) {
         boolean hisSynced = NursingOrderEnums.isHisSynced(order);
-        return NursingOrderPB.newBuilder()
+        NursingOrderViewPB.Builder builder = NursingOrderViewPB.newBuilder()
             .setId(order.getId())
-            .setOrderTemplateId(order.getOrderTemplateId() == null ?
-                NursingOrderEnums.HIS_ORDER_TEMPLATE_ID : order.getOrderTemplateId())
             .setName(emptyIfNull(order.getName()))
-            .setDurationType(order.getDurationType() == null ? 0 : order.getDurationType())
+            .setDurationType(order.getDurationType() == null
+                ? NursingOrderEnums.DURATION_ONE_TIME : order.getDurationType())
             .setMedicationFreqCode(emptyIfNull(order.getMedicationFreqCode()))
             .setOrderBy(getAccountDisplayName(order.getOrderBy(), hisSynced))
             .setOrderTimeIso8601(TimeUtils.toIso8601String(order.getOrderTime(), zoneId))
             .setStopBy(getAccountDisplayName(order.getStopBy(), hisSynced))
             .setStopTimeIso8601(TimeUtils.toIso8601String(order.getStopTime(), zoneId))
             .setNote(emptyIfNull(order.getNote()))
-            .addAllExeRecord(records)
-            .build();
+            .addAllExeRecord(records);
+        Integer templateId = order.getOrderTemplateId();
+        if (!hisSynced && templateId != null && templateId > 0) {
+            builder.setOrderTemplateId(templateId);
+        }
+        return builder.build();
     }
 
-    NursingExeRecordPB toNursingExecutionPB(NursingExecutionRecord record) {
-        return NursingExeRecordPB.newBuilder()
+    NursingExecutionRecordPB toNursingExecutionRecordPB(NursingExecutionRecord record) {
+        return NursingExecutionRecordPB.newBuilder()
             .setId(record.getId())
             .setNursingOrderId(record.getNursingOrderId())
             .setPlanTimeIso8601(TimeUtils.toIso8601String(record.getPlanTime(), zoneId))

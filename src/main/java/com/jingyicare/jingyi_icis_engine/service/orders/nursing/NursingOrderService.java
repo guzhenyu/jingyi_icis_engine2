@@ -32,8 +32,9 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetNursingOrdersResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StopNursingOrderReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.UpdateNursingExeRecordReq;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingExeRecordPB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrderViews
+    .NursingExecutionRecordPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrderViews.NursingOrderViewPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisShift.ShiftSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.GenericResp;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
@@ -156,7 +157,7 @@ public class NursingOrderService {
                 }
             }
             return result.setRt(code(StatusCode.OK))
-                .addAllGroup(mapper.toNursingOrderGroupsPB(
+                .addAllGroup(mapper.toNursingOrderGroupViewsPB(
                     historical.groups(), ordersByGroup, hisOrders, recordMap))
                 .build();
         });
@@ -176,9 +177,9 @@ public class NursingOrderService {
             StatusCode syncStatus = hisSync.sync(patient, account.autoAcctId());
             if (syncStatus != StatusCode.OK) return result.setRt(code(syncStatus)).build();
 
-            List<NursingOrderPB> orders = reader.readActiveOrders(req.getPid()).stream()
-                .map(order -> mapper.toNursingOrderPB(order, List.of()))
-                .sorted(Comparator.comparing(NursingOrderPB::getOrderTimeIso8601))
+            List<NursingOrderViewPB> orders = reader.readActiveOrders(req.getPid()).stream()
+                .map(order -> mapper.toNursingOrderViewPB(order, List.of()))
+                .sorted(Comparator.comparing(NursingOrderViewPB::getOrderTimeIso8601))
                 .toList();
             return result.setRt(code(StatusCode.OK)).addAllOrder(orders).build();
         });
@@ -199,12 +200,12 @@ public class NursingOrderService {
         if (startUtc == null || endExclusiveUtc == null) {
             return result.setRt(code(StatusCode.INVALID_TIME_RANGE)).build();
         }
-        List<NursingExeRecordPB> executions = reader.readActiveExecutions(
+        List<NursingExecutionRecordPB> executions = reader.readActiveExecutions(
                 order.getId(), startUtc, endExclusiveUtc).stream()
-            .map(mapper::toNursingExecutionPB)
+            .map(mapper::toNursingExecutionRecordPB)
             .toList();
         return result.setRt(code(StatusCode.OK))
-            .setOrder(mapper.toNursingOrderPB(order, executions))
+            .setOrder(mapper.toNursingOrderViewPB(order, executions))
             .build();
     }
 

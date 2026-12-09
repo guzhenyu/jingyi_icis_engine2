@@ -29,7 +29,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisLis.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.*;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingRecord.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingScore.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisPatient.*;
@@ -620,14 +620,6 @@ public class ProtoUtils {
         // LookupRouteResp
         //    .route = 2
         fields.add(LookupRouteResp.getDescriptor().findFieldByNumber(2));
-
-        // NursingOrderPB
-        //    .duration_type = 4
-        fields.add(NursingOrderPB.getDescriptor().findFieldByNumber(4));
-
-        // NursingOrderTemplatePB
-        //    .duration_type = 4
-        fields.add(NursingOrderTemplatePB.getDescriptor().findFieldByNumber(4));
 
         // PatientShiftRecordExistsResp
         //    .exists = 2

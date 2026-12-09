@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package com.jingyicare.jingyi_icis_engine.proto.config;
+
+// 护嘱执行视图，包含已排程和已完成的执行记录。
+message NursingExecutionRecordPB {
+    int64 id = 1;  // nursing_execution_records.id
+    int64 nursing_order_id = 2;
+    string plan_time_iso8601 = 3;
+    string completed_by = 4;
+    string completed_time_iso8601 = 5;
+    string note = 6;
+}
+
+// 已开立护嘱的查询视图。
+message NursingOrderViewPB {
+    int64 id = 1;  // nursing_orders.id
+    optional int32 order_template_id = 2;  // 本地护嘱的模板 ID，HIS 护嘱省略
+    string name = 3;
+    optional int32 duration_type = 4;  // 0: 临时护嘱，1: 长期护嘱
+    string medication_freq_code = 5;
+    string order_by = 6;
+    string order_time_iso8601 = 7;
+    string stop_by = 8;
+    string stop_time_iso8601 = 9;
+    string note = 10;
+    repeated NursingExecutionRecordPB exe_record = 11;  // 无时间窗口的列表查询不返回执行记录
+}
+
+// 执行页的展示分组。HIS 展示组显式返回 id=0 和 display_order=0。
+message NursingOrderGroupViewPB {
+    optional int32 id = 1;
+    string name = 2;
+    optional int32 display_order = 3;
+    reserved 4;
+    repeated NursingOrderViewPB nursing_order = 5;
+}

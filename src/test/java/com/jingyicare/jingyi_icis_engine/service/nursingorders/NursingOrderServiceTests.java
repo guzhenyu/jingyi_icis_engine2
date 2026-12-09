@@ -21,6 +21,7 @@ import com.jingyicare.jingyi_icis_engine.entity.users.RbacDepartment;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrderViews.NursingOrderViewPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.nursingorders.*;
@@ -236,7 +237,7 @@ public class NursingOrderServiceTests extends TestsBase {
         AddNursingOrdersReq addOrderReq = AddNursingOrdersReq.newBuilder()
             .setPid(patientId)
             .addOrder(
-                NursingOrderPB.newBuilder()
+                NursingOrderIssueInputPB.newBuilder()
                     .setOrderTemplateId(templateIdG1T1QdQ1d)
                     .setName(templateG1T1.getName())
                     .setDurationType(templateG1T1.getDurationType())
@@ -246,7 +247,7 @@ public class NursingOrderServiceTests extends TestsBase {
                     .build()
             )
             .addOrder(
-                NursingOrderPB.newBuilder()
+                NursingOrderIssueInputPB.newBuilder()
                     .setOrderTemplateId(templateIdG1T2Qd24w)
                     .setName(templateG1T2.getName())
                     .setDurationType(templateG1T2.getDurationType())
@@ -256,7 +257,7 @@ public class NursingOrderServiceTests extends TestsBase {
                     .build()
             )
             .addOrder(
-                NursingOrderPB.newBuilder()
+                NursingOrderIssueInputPB.newBuilder()
                     .setOrderTemplateId(templateIdG2T1Qd)
                     .setName(templateG2T1.getName())
                     .setDurationType(templateG2T1.getDurationType())
@@ -266,7 +267,7 @@ public class NursingOrderServiceTests extends TestsBase {
                     .build()
             )
             .addOrder(
-                NursingOrderPB.newBuilder()
+                NursingOrderIssueInputPB.newBuilder()
                     .setOrderTemplateId(templateIdG2T2Qd)
                     .setName(templateG2T2.getName())
                     .setDurationType(templateG2T2.getDurationType())
@@ -276,7 +277,7 @@ public class NursingOrderServiceTests extends TestsBase {
                     .build()
             )
             .addOrder(
-                NursingOrderPB.newBuilder()
+                NursingOrderIssueInputPB.newBuilder()
                     .setOrderTemplateId(templateIdG2T3Bid)
                     .setName(templateG2T3.getName())
                     .setDurationType(templateG2T3.getDurationType())
@@ -454,7 +455,7 @@ public class NursingOrderServiceTests extends TestsBase {
         AddNursingOrdersReq addOrderReq = AddNursingOrdersReq.newBuilder()
             .setPid(patientId)
             .addOrder(
-                NursingOrderPB.newBuilder()
+                NursingOrderIssueInputPB.newBuilder()
                     .setOrderTemplateId(templateIdG2T1Qd)
                     .setName(templateG2T1.getName())
                     .setDurationType(templateG2T1.getDurationType())
@@ -555,7 +556,7 @@ public class NursingOrderServiceTests extends TestsBase {
         AddNursingOrdersReq addOrderReq = AddNursingOrdersReq.newBuilder()
             .setPid(patientId)
             .addOrder(
-                NursingOrderPB.newBuilder()
+                NursingOrderIssueInputPB.newBuilder()
                     .setOrderTemplateId(templateIdG2T1Qd)
                     .setName(templateG2T1.getName())
                     .setDurationType(templateG2T1.getDurationType())
@@ -661,8 +662,8 @@ public class NursingOrderServiceTests extends TestsBase {
         GetNursingOrdersResp getOrdersResp = orderService.getNursingOrders(ProtoUtils.protoToJson(getOrdersReq));
         assertThat(getOrdersResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
         assertThat(getOrdersResp.getOrderList()).hasSize(1);
-        NursingOrderPB orderPb = getOrdersResp.getOrder(0);
-        assertThat(orderPb.getOrderTemplateId()).isEqualTo(0);
+        NursingOrderViewPB orderPb = getOrdersResp.getOrder(0);
+        assertThat(orderPb.hasOrderTemplateId()).isFalse();
         assertThat(orderPb.getName()).isEqualTo("机械深度排痰");
         assertThat(orderPb.getDurationType()).isEqualTo(1);
         assertThat(orderPb.getOrderBy()).isEqualTo("医生A");
@@ -680,7 +681,7 @@ public class NursingOrderServiceTests extends TestsBase {
         assertThat(getDetailsResp.getGroupList()).hasSize(1);
         assertThat(getDetailsResp.getGroup(0).getName()).isEqualTo("His护嘱");
         assertThat(getDetailsResp.getGroup(0).getNursingOrderList()).hasSize(1);
-        assertThat(getDetailsResp.getGroup(0).getNursingOrder(0).getOrderTemplateId()).isEqualTo(0);
+        assertThat(getDetailsResp.getGroup(0).getNursingOrder(0).hasOrderTemplateId()).isFalse();
         assertThat(getDetailsResp.getGroup(0).getNursingOrder(0).getExeRecordList()).hasSize(1);
 
         StopNursingOrderReq stopOrderReq = StopNursingOrderReq.newBuilder()

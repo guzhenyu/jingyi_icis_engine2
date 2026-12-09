@@ -63,7 +63,7 @@ public class NursingExecutionNoteTemplateService {
 
         return response.setRt(returnCode(StatusCode.OK)).addAllNote(
             noteRepository.findByDeptIdAndIsDeletedFalseOrdered(deptId).stream()
-                .map(NursingOrderMetaMapper::toNursingOrderNotePB)
+                .map(NursingOrderMetaMapper::toNursingExecutionNoteTemplatePB)
                 .toList()).build();
     }
 

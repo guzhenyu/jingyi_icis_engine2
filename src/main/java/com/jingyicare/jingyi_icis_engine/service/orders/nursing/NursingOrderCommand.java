@@ -20,7 +20,7 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddNursingOrdersReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DeleteNursingOrderReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StopNursingOrderReq;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderIssueInputPB;
 import com.jingyicare.jingyi_icis_engine.repository.nursingorders.NursingOrderRepository;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.frequencies.MedicationFrequencyReader;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.nursing.NursingOrderTemplateReader;
@@ -40,10 +40,10 @@ class NursingOrderCommand {
             if (req.getOrderList().isEmpty()) return new Pair<>(StatusCode.OK, List.of());
 
             Set<Integer> templateIds = req.getOrderList().stream()
-                .map(NursingOrderPB::getOrderTemplateId).collect(Collectors.toSet());
+                .map(NursingOrderIssueInputPB::getOrderTemplateId).collect(Collectors.toSet());
             Set<Integer> existingTemplateIds = templateReader.findExistingTemplateIds(templateIds);
             Set<String> freqCodes = req.getOrderList().stream()
-                .map(NursingOrderPB::getMedicationFreqCode).collect(Collectors.toSet());
+                .map(NursingOrderIssueInputPB::getMedicationFreqCode).collect(Collectors.toSet());
             Set<String> supportedCodes = frequencyReader.findActiveNursingOrderCodes(freqCodes);
             List<LocalDateTime> orderTimes = req.getOrderList().stream()
                 .map(order -> TimeUtils.fromIso8601String(order.getOrderTimeIso8601(), "UTC"))
@@ -60,7 +60,7 @@ class NursingOrderCommand {
             }
 
             for (int i = 0; i < req.getOrderCount(); i++) {
-                NursingOrderPB input = req.getOrder(i);
+                NursingOrderIssueInputPB input = req.getOrder(i);
                 if (!existingTemplateIds.contains(input.getOrderTemplateId())) {
                     return issueFailure(StatusCode.NURSING_ORDER_DEPT_TEMPLATE_NOT_EXISTS);
                 }
@@ -80,7 +80,7 @@ class NursingOrderCommand {
             LocalDateTime nowUtc = TimeUtils.getNowUtc();
             List<NursingOrder> orders = new ArrayList<>(req.getOrderCount());
             for (int i = 0; i < req.getOrderCount(); i++) {
-                NursingOrderPB input = req.getOrder(i);
+                NursingOrderIssueInputPB input = req.getOrder(i);
                 LocalDateTime stopTime =
                     TimeUtils.fromIso8601String(input.getStopTimeIso8601(), "UTC");
                 LocalDateTime orderTime = orderTimes.get(i);

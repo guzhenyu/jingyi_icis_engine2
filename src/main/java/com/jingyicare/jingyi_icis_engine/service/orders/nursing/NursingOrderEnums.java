@@ -15,6 +15,6 @@ public final class NursingOrderEnums {
     public static final int DURATION_ONE_TIME = 0;
     public static final int DURATION_LONG_TERM = 1;
     public static final String SOURCE_MEDICAL_ORDERS = "medical_orders";
-    public static final int HIS_ORDER_TEMPLATE_ID = 0;
+    public static final int HIS_ORDER_GROUP_ID = 0;
     public static final String HIS_ORDER_GROUP_NAME = "His护嘱";
 }
