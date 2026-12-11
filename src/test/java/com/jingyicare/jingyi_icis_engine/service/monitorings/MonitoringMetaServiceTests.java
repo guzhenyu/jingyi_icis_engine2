@@ -1,6 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.service.monitorings;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalAnswers.delegatesTo;
@@ -47,6 +48,8 @@ import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
 import com.jingyicare.jingyi_icis_engine.entity.users.Department;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.GenericResp;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
@@ -91,6 +94,50 @@ class MonitoringMetaServiceTests extends TestsBase {
     void cleanUp() {
         cleanParams();
         monMetaService.initMonitoringParams();
+    }
+
+    @Test
+    void startupValidationAcceptsConfiguredMonitoringParamsAndBalanceGroups() {
+        assertThatCode(monMetaService::validateStartupConfig).doesNotThrowAnyException();
+    }
+
+    @Test
+    void startupValidationRejectsAnUnknownBalanceGroupParam() {
+        String missingCode = "startup-missing-balance-param";
+        Config.Builder config = protoService.getConfig().toBuilder();
+        config.getMonitoringBuilder().getBalanceGroupBuilder(0)
+            .addMonitoringParam(MonitoringGroupParamPB.newBuilder().setCode(missingCode));
+        MonMetaService configured = configuredService(config.build(), historyRepo, repository);
+
+        assertThatThrownBy(configured::validateStartupConfig)
+            .isInstanceOf(IllegalStateException.class).hasMessageContaining(missingCode);
+    }
+
+    @Test
+    void startupValidationRejectsADuplicateBalanceRoleWithADifferentName() {
+        Config.Builder config = protoService.getConfig().toBuilder();
+        MonitoringGroupPB intake = config.getMonitoring().getBalanceGroupList().stream()
+            .filter(group -> group.getBalanceRole() == MonEnums.BALANCE_TYPE_IN)
+            .findFirst().orElseThrow();
+        config.getMonitoringBuilder().addBalanceGroup(intake.toBuilder().setName("重复角色测试分组"));
+        MonMetaService configured = configuredService(config.build(), historyRepo, repository);
+
+        assertThatThrownBy(configured::validateStartupConfig)
+            .isInstanceOf(IllegalStateException.class).hasMessageContaining("重复角色测试分组");
+    }
+
+    @Test
+    void startupValidationRejectsMultiSelectionForABalanceParam() {
+        String code = "startup-multiple-intake";
+        Config.Builder config = protoService.getConfig().toBuilder();
+        config.getMonitoringBuilder().addMonitoringParam(MonitoringParamPB.newBuilder()
+            .setCode(code).setBalanceType(MonEnums.BALANCE_TYPE_IN)
+            .setValueMeta(ValueMetaPB.newBuilder().setIsMultipleSelection(true)));
+        MonMetaService configured = configuredService(config.build(), historyRepo, repository);
+
+        assertThatThrownBy(configured::validateStartupConfig)
+            .isInstanceOf(IllegalStateException.class).hasMessageContaining(code)
+            .hasMessageContaining(StatusCode.MONITORING_PARAM_MULTI_SELECTION_NOT_ALLOWED.name());
     }
 
     @Test
@@ -679,6 +726,13 @@ class MonitoringMetaServiceTests extends TestsBase {
         Config configured = protoService.getConfig().toBuilder().setMonitoring(
             protoService.getConfig().getMonitoring().toBuilder()
                 .clearMonitoringParam().addAllMonitoringParam(params)).build();
+        return configuredService(configured, historyRepository, paramRepository);
+    }
+
+    private MonMetaService configuredService(
+        Config configured, MonitoringParamHistoryRepository historyRepository,
+        MonitoringParamRepository paramRepository
+    ) {
         return new MonMetaService(configured, userQuery, new MonMetaReader(paramRepository),
             deptMonMetaReader, administrationReader, paramRepository, historyRepository,
             serviceExecutor);

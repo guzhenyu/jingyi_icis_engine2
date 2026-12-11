@@ -49,7 +49,6 @@ public class PatientTubeServiceTests extends TestsBase {
         @Autowired ConfigProtoService protoService,
         @Autowired TubeSetting tubeSetting,
         @Autowired TubeService tubeService,
-        @Autowired MonitoringConfig monitoringConfig,
         @Autowired DeptMonMetaService deptMonMetaService,
         @Autowired MonMetaService monMetaService,
         @Autowired PatientMonMetaService patientMonMetaService,
@@ -88,7 +87,6 @@ public class PatientTubeServiceTests extends TestsBase {
 
         this.tubeSetting = tubeSetting;
         this.tubeService = tubeService;
-        this.monitoringConfig = monitoringConfig;
         this.deptMonMetaService = deptMonMetaService;
         this.monMetaService = monMetaService;
         this.patientMonMetaService = patientMonMetaService;
@@ -750,9 +748,6 @@ public class PatientTubeServiceTests extends TestsBase {
         assertThat(resp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
         drainageTubeTypeId = resp.getAddedTubeTypeId();
 
-        // 新增引流管会增加对应的出入量监测配置，这里手动刷新
-        monitoringConfig.refresh();
-
         // 为每个管道添加两个属性 2*2, display order不同
         AddTubeTypeAttrReq addTubeTypeAttrReq = AddTubeTypeAttrReq.newBuilder()
             .setTubeTypeId(tubeTypeId1)
@@ -877,7 +872,6 @@ public class PatientTubeServiceTests extends TestsBase {
 
     private final TubeSetting tubeSetting;
     private final TubeService tubeService;
-    private final MonitoringConfig monitoringConfig;
     private final DeptMonMetaService deptMonMetaService;
     private final MonMetaService monMetaService;
     private final PatientMonMetaService patientMonMetaService;

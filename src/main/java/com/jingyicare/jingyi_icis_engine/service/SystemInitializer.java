@@ -16,7 +16,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisUser.DepartmentPB;
 import com.jingyicare.jingyi_icis_engine.service.certs.CertificateService;
 import com.jingyicare.jingyi_icis_engine.service.doctors.DoctorConfig;
 import com.jingyicare.jingyi_icis_engine.service.lis.LisConfig;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.MonitoringConfig;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.BgaMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.OrderMetaInitializer;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientConfig;
@@ -36,8 +36,8 @@ public class SystemInitializer {
         @Autowired DepartmentCommand departmentCommand,
         @Autowired PatientConfig patientConfig,
         @Autowired OrderMetaInitializer orderMetaInitializer,
-        @Autowired MonitoringConfig monitoringConfig,
         @Autowired MonMetaService monMetaService,
+        @Autowired BgaMetaService bgaMetaService,
         @Autowired DoctorConfig doctorConfig,
         @Autowired LisConfig lisConfig,
         @Autowired CertificateService certificateService
@@ -49,8 +49,8 @@ public class SystemInitializer {
         this.departmentCommand = departmentCommand;
         this.patientConfig = patientConfig;
         this.orderMetaInitializer = orderMetaInitializer;
-        this.monitoringConfig = monitoringConfig;
         this.monMetaService = monMetaService;
+        this.bgaMetaService = bgaMetaService;
         this.doctorConfig = doctorConfig;
         this.lisConfig = lisConfig;
         this.certificateService = certificateService;
@@ -87,12 +87,17 @@ public class SystemInitializer {
         checkConfigProto();
         userConfig.checkIntegrity();
         patientConfig.checkIntegrity();
-        monitoringConfig.checkIntegrity();
+        try {
+            monMetaService.validateStartupConfig();
+            bgaMetaService.validateStartupConfig();
+        } catch (IllegalStateException e) {
+            log.error("{}", e.getMessage());
+            LogUtils.flushAndQuit(context);
+        }
         doctorConfig.checkIntegrity();
         log.info("Checking system consistency");
 
         userConfig.refresh();
-        monitoringConfig.refresh();
         doctorConfig.refresh();
         log.info("Refreshed system");
 
@@ -116,8 +121,8 @@ public class SystemInitializer {
     private DepartmentCommand departmentCommand;
     private PatientConfig patientConfig;
     private final OrderMetaInitializer orderMetaInitializer;
-    private MonitoringConfig monitoringConfig;
     private final MonMetaService monMetaService;
+    private final BgaMetaService bgaMetaService;
     private DoctorConfig doctorConfig;
     private LisConfig lisConfig;
     private CertificateService certificateService;

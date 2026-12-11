@@ -1,6 +1,8 @@
 package com.jingyicare.jingyi_icis_engine.service.monitorings;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.ArgumentMatchers.any;
@@ -63,6 +65,21 @@ class BgaMetaServiceTests extends TestsBase {
     @AfterEach
     void cleanUp() {
         cleanData();
+    }
+
+    @Test
+    void validatesStartupCodesAgainstCanonicalMonitoringConfigWithoutRepositoryAccess() {
+        // FIRST_CODE 已写入数据库，但未声明在观察项配置中。
+        assertThatThrownBy(configuredService(List.of(FIRST_CODE))::validateStartupConfig)
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining(FIRST_CODE);
+
+        String knownCode = protoService.getConfig().getMonitoring().getMonitoringParam(0).getCode();
+        assertThatCode(configuredService(List.of(knownCode))::validateStartupConfig)
+            .doesNotThrowAnyException();
+        assertThatCode(configuredService(List.of())::validateStartupConfig)
+            .doesNotThrowAnyException();
+        verifyNoMoreInteractions(trackedRepository);
     }
 
     @Test

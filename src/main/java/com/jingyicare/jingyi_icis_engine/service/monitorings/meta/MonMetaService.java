@@ -3,6 +3,8 @@ package com.jingyicare.jingyi_icis_engine.service.monitorings.meta;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -26,6 +28,8 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetMonitoringParamResp
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetMonitoringParamsReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetMonitoringParamsResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringModalOptionPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamModalOptionsPB;
@@ -147,6 +151,59 @@ public class MonMetaService {
                 .map(override -> MonMapper.toDeptMonitoringParamPB(param, override)).toList())
             .addAllModalOption(paramModalOptionsByCode.getOrDefault(code, List.of()))
             .build();
+    }
+
+    public void validateStartupConfig() {
+        Map<String, MonitoringParamPB> paramsByCode = new HashMap<>();
+        for (MonitoringParamPB param : monitoringPb.getMonitoringParamList()) {
+            StatusCode status = validateParamValueMeta(
+                param.getBalanceType(), param.getValueMeta());
+            if (status != StatusCode.OK) {
+                throw new IllegalStateException("Invalid monitoring parameter code %s: %s"
+                    .formatted(param.getCode(), status));
+            }
+            paramsByCode.put(param.getCode(), param);
+        }
+
+        Set<Integer> missingBalanceRoles = new HashSet<>(Set.of(
+            MonEnums.BALANCE_TYPE_IN, MonEnums.BALANCE_TYPE_OUT, MonEnums.BALANCE_TYPE_NET));
+        Set<String> groupNames = new HashSet<>();
+        for (MonitoringGroupPB group : monitoringPb.getBalanceGroupList()) {
+            String groupName = group.getName();
+            if (!groupNames.add(groupName)) {
+                throw new IllegalStateException(
+                    "Duplicate group name found in MonitoringPB.balance_group: " + groupName);
+            }
+
+            int role = group.getBalanceRole();
+            if (!group.hasBalanceRole()
+                || (role != MonEnums.BALANCE_TYPE_NAN && !missingBalanceRoles.remove(role))) {
+                throw new IllegalStateException(
+                    "Missing, invalid or duplicate balance role: %s, group: %s"
+                        .formatted(role, groupName));
+            }
+
+            for (MonitoringGroupParamPB groupParam : group.getMonitoringParamList()) {
+                String code = groupParam.getCode();
+                MonitoringParamPB param = paramsByCode.get(code);
+                if (param == null) {
+                    throw new IllegalStateException(
+                        "MonitoringGroupParamPB code not found in MonitoringParamPB: " + code);
+                }
+                int type = param.getBalanceType();
+                if (type != role && (type == MonEnums.BALANCE_TYPE_IN
+                    || type == MonEnums.BALANCE_TYPE_OUT || type == MonEnums.BALANCE_TYPE_NET)) {
+                    throw new IllegalStateException(
+                        "Monitoring parameter %s has balance type %s for group role %s"
+                            .formatted(code, type, role));
+                }
+            }
+        }
+        if (!missingBalanceRoles.isEmpty()) {
+            throw new IllegalStateException(
+                "MonitoringPB.balance_group does not contain required roles: "
+                    + missingBalanceRoles);
+        }
     }
 
     public void initMonitoringParams() {

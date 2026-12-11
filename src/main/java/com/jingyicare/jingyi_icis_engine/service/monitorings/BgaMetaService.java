@@ -12,6 +12,8 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.BgaParam;
+import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.BgaParamRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
@@ -23,9 +25,20 @@ public class BgaMetaService {
         ConfigProtoService protoService,
         BgaParamRepository bgaParamRepository
     ) {
-        this.configuredCodes = new LinkedHashSet<>(
-            protoService.getConfig().getBga().getBgaParamCodeList());
+        Config config = protoService.getConfig();
+        this.configuredCodes = new LinkedHashSet<>(config.getBga().getBgaParamCodeList());
+        this.monitoringParamCodes = config.getMonitoring().getMonitoringParamList().stream()
+            .map(MonitoringParamPB::getCode).collect(Collectors.toUnmodifiableSet());
         this.bgaParamRepository = bgaParamRepository;
+    }
+
+    public void validateStartupConfig() {
+        for (String code : configuredCodes) {
+            if (!monitoringParamCodes.contains(code)) {
+                throw new IllegalStateException("BGA param code not found in monitoring params: "
+                    + code);
+            }
+        }
     }
 
     // 由 DepartmentCommand.initDept 统一持锁并提供事务。
@@ -62,5 +75,6 @@ public class BgaMetaService {
     }
 
     private final Set<String> configuredCodes;
+    private final Set<String> monitoringParamCodes;
     private final BgaParamRepository bgaParamRepository;
 }
