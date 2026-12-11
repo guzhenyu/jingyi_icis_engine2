@@ -3,6 +3,10 @@ package com.jingyicare.jingyi_icis_engine.service.monitorings;
 import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 import static com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums.*;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 
 import java.time.LocalDateTime;
 import java.util.Comparator;
@@ -14,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.AuthorityUtils;
@@ -173,6 +178,77 @@ public class PatientMonitoringServiceTests extends TestsBase {
         assertThat(getResp.getCustomTimePoint(1).getTimePointIso8601()).isEqualTo(TimeUtils.toIso8601String(LocalDateTime.of(2024, 11, 22, 0, 20), ZONE_ID));
         assertThat(getResp.getCustomTimePoint(2).getTimePointIso8601()).isEqualTo(TimeUtils.toIso8601String(LocalDateTime.of(2024, 11, 22, 0, 30), ZONE_ID));
         assertThat(getResp.getCustomTimePoint(3).getTimePointIso8601()).isEqualTo(TimeUtils.toIso8601String(LocalDateTime.of(2024, 11, 22, 0, 40), ZONE_ID));
+    }
+
+    @Test
+    void ordinaryMonitoringKeepsSeparateGraceAndHourlyApproximationRanges() {
+        SecurityContextHolder.getContext().setAuthentication(
+            new UsernamePasswordAuthenticationToken(
+                accountId, null, AuthorityUtils.createAuthorityList("ROLE_1")));
+        try {
+            String graceDept = "monitoring-asymmetric-grace";
+            initDepartments(graceDept);
+            lockExecutor.execute(List.of(LockKeys.deptSystemSettings(
+                graceDept, SettingsStore.GET_DEPT_MONITORING_SETTINGS)), () -> {
+                    settingsStore.saveDeptMonitoringSettingsPB(graceDept,
+                        DeptMonitoringSettingsPB.newBuilder()
+                            .setHeadCustomTimePointGraceMinutes(5)
+                            .setTailCustomTimePointGraceMinutes(10).build(), accountId);
+                    return null;
+                });
+
+            LocalDateTime start = TimeUtils.getUtcFromLocalDateTime(
+                LocalDateTime.of(2025, 1, 19, 8, 0), ZONE_ID);
+            LocalDateTime end = start.plusHours(1);
+            LocalDateTime readStart = start.minusMinutes(5);
+            LocalDateTime readEnd = end.plusMinutes(10);
+            PatientRecord patient = PatientTestUtils.newPatientRecord(
+                619L, ADMISSION_STATUS_ADMITTED, graceDept);
+            patient.setAdmissionTime(start.minusDays(1));
+            patient.setDischargeTime(null);
+            Long pid = patientRepo.save(patient).getId();
+
+            String code = "test_param5_in";
+            List<LocalDateTime> times = List.of(readStart.minusMinutes(1), readStart,
+                start.plusMinutes(15), readEnd.minusMinutes(1), readEnd, readEnd.plusMinutes(1));
+            List<String> isoTimes = times.stream()
+                .map(time -> TimeUtils.toIso8601String(time, ZONE_ID)).toList();
+            for (LocalDateTime time : times) {
+                addFloatValue(pid, graceDept, code, 30.0f, time);
+            }
+            AddPatientMonitoringTimePointsReq addPoints = AddPatientMonitoringTimePointsReq
+                .newBuilder().setPid(pid).setDeptId(graceDept).addAllTimePointIso8601(isoTimes)
+                .build();
+            assertThat(webApi.addPatientMonitoringTimePoints(ProtoUtils.protoToJson(addPoints))
+                .getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+
+            GetPatientMonitoringGroupsReq request = GetPatientMonitoringGroupsReq.newBuilder()
+                .setPid(pid).setDeptId(graceDept).setGroupType(MonEnums.GROUP_TYPE_MONITORING)
+                .setQueryStartIso8601(TimeUtils.toIso8601String(start, ZONE_ID))
+                .setQueryEndIso8601(TimeUtils.toIso8601String(end, ZONE_ID))
+                .setSyncDeviceData(true).build();
+            GetPatientMonitoringRecordsResp response =
+                webApi.getPatientMonitoringRecords(ProtoUtils.protoToJson(request));
+
+            assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+            assertThat(response.getCustomTimePointList())
+                .extracting(PatientMonitoringTimePointPB::getTimePointIso8601)
+                .containsExactlyElementsOf(isoTimes.subList(1, 5));
+            assertThat(response.getGroupRecordsList())
+                .flatExtracting(MonitoringGroupRecordsPB::getCodeRecordsList)
+                .singleElement().satisfies(records -> {
+                    assertThat(records.getParamCode()).isEqualTo(code);
+                    assertThat(records.getRecordValueList())
+                        .extracting(MonitoringRecordValPB::getRecordedAtIso8601)
+                        .containsExactlyElementsOf(isoTimes.subList(1, 4));
+                });
+            verify(deviceDataFetcher).fetch(eq(pid), eq(readStart), eq(readEnd),
+                eq(response.getCustomTimePointList()), anyList(), anyString());
+            verify(deviceDataFetcher).fetchHourlyApproxRecords(
+                eq(pid), eq(start), eq(end), anyList(), anyString());
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
     }
 
     @Test
@@ -583,6 +659,12 @@ public class PatientMonitoringServiceTests extends TestsBase {
     }
 
     private Long addFloatValue(Long pid, String code, Float value, LocalDateTime timePoint) {
+        return addFloatValue(pid, deptId, code, value, timePoint);
+    }
+
+    private Long addFloatValue(
+        Long pid, String deptId, String code, Float value, LocalDateTime timePoint
+    ) {
         AddPatientMonitoringRecordReq addReq = AddPatientMonitoringRecordReq.newBuilder()
             .setPid(pid).setDeptId(deptId)
             .setParamCode(code)
@@ -599,6 +681,10 @@ public class PatientMonitoringServiceTests extends TestsBase {
     }
 
     private void initDepartments() {
+        initDepartments(deptId);
+    }
+
+    private void initDepartments(String deptId) {
         // 1. 初始化科室
         RbacDepartment dept = new RbacDepartment();
         dept.setDeptId(deptId);
@@ -730,6 +816,7 @@ public class PatientMonitoringServiceTests extends TestsBase {
 
     @Autowired private LockExecutor lockExecutor;
     @Autowired private PatientNursingReportRepository nursingReportRepo;
+    @SpyBean private DeviceDataFetcher deviceDataFetcher;
 
     private PatientTestUtils patientTestUtils;
     private MedicationTestUtils medTestUtils;

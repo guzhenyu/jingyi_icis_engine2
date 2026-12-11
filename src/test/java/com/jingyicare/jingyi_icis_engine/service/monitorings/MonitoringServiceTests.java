@@ -40,7 +40,6 @@ import com.jingyicare.jingyi_icis_engine.utils.*;
 
 public class MonitoringServiceTests extends TestsBase {
     public MonitoringServiceTests(
-        @Autowired MonitoringConfig monitoringConfig,
         @Autowired PatientMonMetaService patientMonMetaService,
         @Autowired DeptMonMetaService deptMonMetaService,
         @Autowired MonMetaService monMetaService,
@@ -56,7 +55,6 @@ public class MonitoringServiceTests extends TestsBase {
         this.deptId3 = "10010";
         this.deptId4 = "10011";
         this.patientId = 501L;
-        this.monitoringConfig = monitoringConfig;
         this.patientMonMetaService = patientMonMetaService;
         this.deptMonMetaService = deptMonMetaService;
         this.monMetaService = monMetaService;
@@ -876,7 +874,6 @@ public class MonitoringServiceTests extends TestsBase {
     private final String deptId4;
     private final Long patientId;
 
-    private final MonitoringConfig monitoringConfig;
     private final PatientMonMetaService patientMonMetaService;
     private final DeptMonMetaService deptMonMetaService;
     private final MonMetaService monMetaService;

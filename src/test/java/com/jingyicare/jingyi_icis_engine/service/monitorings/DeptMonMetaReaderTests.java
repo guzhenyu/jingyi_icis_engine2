@@ -32,7 +32,7 @@ import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 
 @Transactional
-class MonitoringConfigTests extends TestsBase {
+class DeptMonMetaReaderTests extends TestsBase {
     @BeforeEach
     void prepareGroups() {
         params.saveAll(List.of(

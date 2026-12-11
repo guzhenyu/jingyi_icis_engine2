@@ -33,6 +33,7 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaRea
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceDisplayRangeResolver;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceRecordsQueryPlan;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordsQueryRange;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.*;
@@ -41,7 +42,6 @@ import com.jingyicare.jingyi_icis_engine.service.settings.SettingService;
 import com.jingyicare.jingyi_icis_engine.service.settings.ShiftDayResolver;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
-import com.jingyicare.jingyi_icis_engine.service.shifts.*;
 import com.jingyicare.jingyi_icis_engine.service.tubes.*;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.utils.*;
@@ -51,14 +51,12 @@ import com.jingyicare.jingyi_icis_engine.utils.*;
 public class PatientMonitoringService {
     public PatientMonitoringService(
         @Autowired ConfigProtoService protoService,
-        @Autowired ConfigShiftUtils shiftUtils,
         @Autowired UserQuery userQuery,
         @Autowired PatientReader patientReader,
         @Autowired PatientDrainageReader patientDrainageReader,
         BalanceDisplayRangeResolver balanceDisplayRangeResolver,
         StatsDayWindowResolver statsDayWindowResolver,
         @Autowired MedicationIntakeService medMonitoringService,
-        @Autowired MonitoringConfig monitoringConfig,
         @Autowired DeptMonMetaReader deptMonMetaReader,
         @Autowired PatientMonMetaService patientMonMetaService,
         @Autowired SettingService settingService,
@@ -75,14 +73,12 @@ public class PatientMonitoringService {
     ) {
         this.ZONE_ID = protoService.getConfig().getZoneId();
         this.protoService = protoService;
-        this.shiftUtils = shiftUtils;
         this.userQuery = userQuery;
         this.patientReader = patientReader;
         this.patientDrainageReader = patientDrainageReader;
         this.balanceDisplayRangeResolver = balanceDisplayRangeResolver;
         this.statsDayWindowResolver = statsDayWindowResolver;
         this.medMonitoringService = medMonitoringService;
-        this.monitoringConfig = monitoringConfig;
         this.deptMonMetaReader = deptMonMetaReader;
         this.patientMonMetaService = patientMonMetaService;
         this.settingService = settingService;
@@ -248,9 +244,7 @@ public class PatientMonitoringService {
         GetMonitoringRecordsResult recordsResult;
         BalanceRecordsQueryPlan balancePlan = query.balancePlan();
         if (balancePlan == null) {
-            recordsResult = getMonitoringRecordsWithMedicationLock(
-                pid, deptId, query.groupType(), startTime, endTime, query.syncDeviceData(),
-                query.statsGroups(), accountId);
+            recordsResult = getObservationRecordsWithMedicationLock(query);
         } else {
             recordsResult = getBalanceRecordsWithMedicationLock(
                 pid, deptId, balancePlan, query.syncDeviceData(), query.statsGroups(), accountId);
@@ -299,31 +293,18 @@ public class PatientMonitoringService {
     }
 
     // 调用方已在外层事务取得患者用药锁和观察记录锁。
-    public GetMonitoringRecordsResult getMonitoringRecordsWithMedicationLock(
-        Long pid, String deptId, int groupType, LocalDateTime startTime, LocalDateTime endTime,
-        boolean syncDeviceData, List<MonitoringGroupBetaPB> groupBetaList, String accountId
+    private GetMonitoringRecordsResult getObservationRecordsWithMedicationLock(
+        PreparedMonitoringRecordsQuery query
     ) {
+        MonitoringRecordsQueryRange range = MonitoringRecordsQueryRange.withCustomTimePointGrace(
+            query.startTime(), query.endTime(),
+            settingService.getDeptMonitoringSettings(query.deptId()));
         GetMonitoringRecordsResult result = new GetMonitoringRecordsResult();
-
-        // 获取isBalanceGroups
-        final boolean isBalanceGroups = groupType == MonEnums.GROUP_TYPE_BALANCE;
-        result.isBalanceGroups = isBalanceGroups;
-
-        // 获取 recordsQueryStartUtc 和 recordsQueryEndUtc
-        Pair<LocalDateTime, LocalDateTime> queryUtcTimeRange = monitoringConfig.normalizePmrQueryTimeRange(
-            groupType, deptId, startTime, endTime
-        );
-        LocalDateTime recordsQueryStartUtc = queryUtcTimeRange.getFirst();
-        LocalDateTime recordsQueryEndUtc = queryUtcTimeRange.getSecond();
-        result.recordsQueryStartUtc = recordsQueryStartUtc;
-        result.recordsQueryEndUtc = recordsQueryEndUtc;
-        if (isBalanceGroups) {
-            result.balanceStatTimeUtcHistory = shiftUtils.getBalanceStatTimeUtcHistory(deptId);
-        }
-
-        result.groupBetaList = groupBetaList;
-        return readMonitoringRecords(pid, deptId, startTime, endTime, syncDeviceData, accountId,
-            result);
+        result.recordsQueryStartUtc = range.readStartUtc();
+        result.recordsQueryEndUtc = range.readEndUtc();
+        result.groupBetaList = query.statsGroups();
+        return readMonitoringRecords(query.pid(), query.deptId(), range.requestStartUtc(),
+            range.requestEndUtc(), query.syncDeviceData(), query.accountId(), result);
     }
 
     // 调用方已取得患者用药锁和观察记录锁，按计划的读取区间补写入量和同步设备。
@@ -343,7 +324,7 @@ public class PatientMonitoringService {
 
     // 调用方须先读取患者分组和科室参数，再读写观察项记录，保持锁顺序。
     private GetMonitoringRecordsResult readMonitoringRecords(
-        Long pid, String deptId, LocalDateTime startTime, LocalDateTime endTime,
+        Long pid, String deptId, LocalDateTime requestStartUtc, LocalDateTime requestEndUtc,
         boolean syncDeviceData, String accountId, GetMonitoringRecordsResult result
     ) {
         LocalDateTime recordsQueryStartUtc = result.recordsQueryStartUtc;
@@ -383,7 +364,7 @@ public class PatientMonitoringService {
             if (!isBalanceGroups) {
                 Pair<StatusCode, List<PatientMonitoringRecord>> hourlyApproxResultPair =
                     deviceDataFetcher.fetchHourlyApproxRecords(
-                        pid, startTime, endTime, groupBetaList, accountId
+                        pid, requestStartUtc, requestEndUtc, groupBetaList, accountId
                     );
                 if (hourlyApproxResultPair.getFirst() != StatusCode.OK) {
                     log.error("Failed to fetch hourly approx device data: {}", hourlyApproxResultPair.getFirst());
@@ -1127,14 +1108,12 @@ public class PatientMonitoringService {
     private final String ZONE_ID;
 
     private final ConfigProtoService protoService;
-    private final ConfigShiftUtils shiftUtils;
     private final UserQuery userQuery;
     private final PatientReader patientReader;
     private final PatientDrainageReader patientDrainageReader;
     private final BalanceDisplayRangeResolver balanceDisplayRangeResolver;
     private final StatsDayWindowResolver statsDayWindowResolver;
     private final MedicationIntakeService medMonitoringService;
-    private final MonitoringConfig monitoringConfig;
     private final DeptMonMetaReader deptMonMetaReader;
     private final PatientMonMetaService patientMonMetaService;
     private final SettingService settingService;
