@@ -11,6 +11,8 @@ import java.util.Optional;
 import org.assertj.core.groups.Tuple;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.AuthorityUtils;
@@ -181,6 +183,53 @@ class PatientBalanceDisplayTests extends TestsBase {
         assertThat(assertDailyOutput(pid, DAY, 40)).isEqualTo(cutoverTotalId);
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {6, 10})
+    void switchesFromPreviousNightToMorningAndAllDayAfterStatsCutover(int cutoverHour) {
+        String deptId = "page-balance-shift-switch-" + cutoverHour;
+        LocalDate previousDay = DAY.minusDays(1);
+        LocalDate nextDay = DAY.plusDays(1);
+        long pid = seedPatient(deptId, 620L + cutoverHour);
+        saveStatsShift(deptId, previousDay, 8);
+        saveStatsShift(deptId, DAY, cutoverHour);
+
+        LocalDateTime atPreviousNight = at(previousDay, 23, 0);
+        LocalDateTime atNextMorning = at(nextDay, 7, 0);
+        addOutput(pid, deptId, FIXED_OUTPUT, 20, atPreviousNight);
+        addOutput(pid, deptId, FIXED_OUTPUT, 30, at(6, 0));
+        addOutput(pid, deptId, FIXED_OUTPUT, 40, at(7, 0));
+        addOutput(pid, deptId, FIXED_OUTPUT, 50, at(8, 0));
+        addOutput(pid, deptId, FIXED_OUTPUT, 60, at(9, 0));
+        addOutput(pid, deptId, FIXED_OUTPUT, 70, at(10, 0));
+        addOutput(pid, deptId, FIXED_OUTPUT, 80, at(16, 0));
+        addOutput(pid, deptId, FIXED_OUTPUT, 90, atNextMorning);
+        addOutput(pid, deptId, FIXED_OUTPUT, 100, at(nextDay, 8, 0));
+
+        // 页面按所选日期的全天请求行配置，按所选班次请求记录。
+        String previousLayout = balanceRequest(pid, deptId, at(previousDay, 8, 0), at(8, 0));
+        int nightGroupId = outputGroup(webApi.getPatientMonitoringGroups(previousLayout)).getId();
+        assertFixedPageOutput(balanceRequest(pid, deptId, at(previousDay, 22, 0), at(8, 0)),
+            nightGroupId, tuple(iso(atPreviousNight), 20f), tuple(iso(at(6, 0)), 30f),
+            tuple(iso(at(7, 0)), 40f), tuple("", 90f));
+        long previousDailyId = assertDailyOutput(pid, previousDay, 90);
+
+        String dayLayout = balanceRequest(pid, deptId, at(8, 0), at(nextDay, 8, 0));
+        int dayGroupId = outputGroup(webApi.getPatientMonitoringGroups(dayLayout)).getId();
+        assertFixedPageOutput(balanceRequest(pid, deptId, at(8, 0), at(16, 0)), dayGroupId,
+            tuple(iso(at(8, 0)), 50f), tuple(iso(at(9, 0)), 60f), tuple(iso(at(10, 0)), 70f),
+            tuple("", 180f));
+        float cutoverTotal = cutoverHour == 6 ? 330 : 340;
+        long cutoverDailyId = assertDailyOutput(pid, DAY, cutoverTotal);
+
+        assertFixedPageOutput(dayLayout, dayGroupId, tuple(iso(at(8, 0)), 50f),
+            tuple(iso(at(9, 0)), 60f), tuple(iso(at(10, 0)), 70f), tuple(iso(at(16, 0)), 80f),
+            tuple(iso(atNextMorning), 90f), tuple("", 350f));
+        assertHourlyOutput(pid, at(8, 0), at(10, 0), tuple(at(8, 0), 50f),
+            tuple(at(9, 0), 60f));
+        assertThat(assertDailyOutput(pid, previousDay, 90)).isEqualTo(previousDailyId);
+        assertThat(assertDailyOutput(pid, DAY, cutoverTotal)).isEqualTo(cutoverDailyId);
+    }
+
     private long seedPatient(String deptId, long patientId) {
         SecurityContextHolder.getContext().setAuthentication(
             new UsernamePasswordAuthenticationToken(
@@ -261,6 +310,10 @@ class PatientBalanceDisplayTests extends TestsBase {
     ) {
         String request = balanceRequest(pid, deptId, startUtc, endUtc);
         int groupId = outputGroup(webApi.getPatientMonitoringGroups(request)).getId();
+        assertFixedPageOutput(request, groupId, expected);
+    }
+
+    private void assertFixedPageOutput(String request, int groupId, Tuple... expected) {
         MonitoringCodeRecordsPB row = pageOutput(request, groupId).stream()
             .filter(record -> record.getParamCode().equals(FIXED_OUTPUT))
             .findFirst().orElseThrow();

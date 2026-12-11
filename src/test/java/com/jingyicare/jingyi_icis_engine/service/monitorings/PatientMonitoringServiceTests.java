@@ -3,12 +3,17 @@ package com.jingyicare.jingyi_icis_engine.service.monitorings;
 import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
 import static com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums.*;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
@@ -202,6 +207,7 @@ public class PatientMonitoringServiceTests extends TestsBase {
             LocalDateTime end = start.plusHours(1);
             LocalDateTime readStart = start.minusMinutes(5);
             LocalDateTime readEnd = end.plusMinutes(10);
+            LocalDateTime preciseRecordTime = readStart.plusMinutes(2);
             PatientRecord patient = PatientTestUtils.newPatientRecord(
                 619L, ADMISSION_STATUS_ADMITTED, graceDept);
             patient.setAdmissionTime(start.minusDays(1));
@@ -216,39 +222,89 @@ public class PatientMonitoringServiceTests extends TestsBase {
             for (LocalDateTime time : times) {
                 addFloatValue(pid, graceDept, code, 30.0f, time);
             }
+            String preciseRecordTimeIso = TimeUtils.toIso8601String(preciseRecordTime, ZONE_ID);
+            List<String> pointTimes = new ArrayList<>(isoTimes);
+            pointTimes.add(2, preciseRecordTimeIso);
             AddPatientMonitoringTimePointsReq addPoints = AddPatientMonitoringTimePointsReq
-                .newBuilder().setPid(pid).setDeptId(graceDept).addAllTimePointIso8601(isoTimes)
+                .newBuilder().setPid(pid).setDeptId(graceDept).addAllTimePointIso8601(pointTimes)
                 .build();
             assertThat(webApi.addPatientMonitoringTimePoints(ProtoUtils.protoToJson(addPoints))
                 .getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+
+            PatientMonitoringRecord precise = deviceRecord(
+                pid, graceDept, code, preciseRecordTime, 42f);
+            PatientMonitoringRecord hourly = deviceRecord(pid, graceDept, code, start, 51f);
+            doReturn(new Pair<>(StatusCode.OK, List.of(precise))).when(deviceDataFetcher)
+                .fetch(eq(pid), any(), any(), any(), any(), any());
+            doReturn(new Pair<>(StatusCode.OK, List.of(hourly))).when(deviceDataFetcher)
+                .fetchHourlyApproxRecords(eq(pid), any(), any(), any(), any());
 
             GetPatientMonitoringGroupsReq request = GetPatientMonitoringGroupsReq.newBuilder()
                 .setPid(pid).setDeptId(graceDept).setGroupType(MonEnums.GROUP_TYPE_MONITORING)
                 .setQueryStartIso8601(TimeUtils.toIso8601String(start, ZONE_ID))
                 .setQueryEndIso8601(TimeUtils.toIso8601String(end, ZONE_ID))
-                .setSyncDeviceData(true).build();
-            GetPatientMonitoringRecordsResp response =
+                .setSyncDeviceData(false).build();
+            GetPatientMonitoringRecordsResp opened =
                 webApi.getPatientMonitoringRecords(ProtoUtils.protoToJson(request));
 
-            assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
-            assertThat(response.getCustomTimePointList())
+            assertThat(opened.getCustomTimePointList())
                 .extracting(PatientMonitoringTimePointPB::getTimePointIso8601)
-                .containsExactlyElementsOf(isoTimes.subList(1, 5));
-            assertThat(response.getGroupRecordsList())
-                .flatExtracting(MonitoringGroupRecordsPB::getCodeRecordsList)
-                .singleElement().satisfies(records -> {
-                    assertThat(records.getParamCode()).isEqualTo(code);
-                    assertThat(records.getRecordValueList())
-                        .extracting(MonitoringRecordValPB::getRecordedAtIso8601)
-                        .containsExactlyElementsOf(isoTimes.subList(1, 4));
-                });
+                .containsExactlyElementsOf(pointTimes.subList(1, 6));
+            assertThat(observationValues(opened, code))
+                .extracting(MonitoringRecordValPB::getRecordedAtIso8601)
+                .containsExactlyElementsOf(isoTimes.subList(1, 4));
+            verifyNoInteractions(deviceDataFetcher);
+
+            GetPatientMonitoringRecordsResp refreshed = webApi.getPatientMonitoringRecords(
+                ProtoUtils.protoToJson(request.toBuilder().setSyncDeviceData(true).build()));
+
+            assertThat(refreshed.getCustomTimePointList())
+                .containsExactlyElementsOf(opened.getCustomTimePointList());
+            assertThat(observationValues(refreshed, code))
+                .extracting(MonitoringRecordValPB::getRecordedAtIso8601,
+                    value -> value.getValue().getFloatVal())
+                .containsExactly(tuple(isoTimes.get(1), 30f), tuple(preciseRecordTimeIso, 42f),
+                    tuple(TimeUtils.toIso8601String(start, ZONE_ID), 51f),
+                    tuple(isoTimes.get(2), 30f), tuple(isoTimes.get(3), 30f));
             verify(deviceDataFetcher).fetch(eq(pid), eq(readStart), eq(readEnd),
-                eq(response.getCustomTimePointList()), anyList(), anyString());
+                eq(opened.getCustomTimePointList()), anyList(), anyString());
             verify(deviceDataFetcher).fetchHourlyApproxRecords(
                 eq(pid), eq(start), eq(end), anyList(), anyString());
+            for (PatientMonitoringRecord expected : List.of(precise, hourly)) {
+                assertThat(patientMonitoringRecordRepo
+                    .findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
+                        pid, code, expected.getEffectiveTime()))
+                    .hasValueSatisfying(record -> {
+                        assertThat(record.getParamValue()).isEqualTo(expected.getParamValue());
+                        assertThat(record.getSource()).isEqualTo(expected.getSource());
+                    });
+            }
         } finally {
             SecurityContextHolder.clearContext();
         }
+    }
+
+    private List<MonitoringRecordValPB> observationValues(
+        GetPatientMonitoringRecordsResp response, String code
+    ) {
+        assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        List<MonitoringCodeRecordsPB> records = response.getGroupRecordsList().stream()
+            .flatMap(group -> group.getCodeRecordsList().stream()).toList();
+        assertThat(records).extracting(MonitoringCodeRecordsPB::getParamCode)
+            .containsExactly(code);
+        return records.getFirst().getRecordValueList();
+    }
+
+    private PatientMonitoringRecord deviceRecord(
+        long pid, String deptId, String code, LocalDateTime time, float value
+    ) {
+        MonitoringValuePB monitoring = MonitoringValuePB.newBuilder()
+            .setValue(GenericValuePB.newBuilder().setFloatVal(value)).build();
+        return PatientMonitoringRecord.builder().pid(pid).deptId(deptId)
+            .monitoringParamCode(code).effectiveTime(time).source("device")
+            .paramValue(ProtoUtils.encodeMonitoringValue(monitoring))
+            .paramValueStr(Float.toString(value)).modifiedBy(accountId)
+            .modifiedAt(TimeUtils.getNowUtc()).build();
     }
 
     @Test

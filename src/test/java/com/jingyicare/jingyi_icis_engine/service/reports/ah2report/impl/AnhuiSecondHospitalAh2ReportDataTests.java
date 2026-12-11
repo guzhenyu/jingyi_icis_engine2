@@ -7,6 +7,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -220,6 +221,54 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
     }
 
     @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void gapStaysInTheReportAndReprintingPreviousDayPreservesLaterStatistics() {
+        String deptId = "ah2-gap-stats-tests";
+        LocalDate previous = LocalDate.of(2025, 8, 5);
+        LocalDate date = previous.plusDays(1);
+        LocalDateTime previousStart = at(previous, 8);
+        LocalDateTime previousEnd = at(date, 8);
+        LocalDateTime gapTime = at(date, 9);
+        LocalDateTime newStart = at(date, 10);
+        LocalDateTime newEnd = at(date.plusDays(1), 10);
+        seedHourlyOutputMetadata();
+        long pid = seedPatient(deptId, previousStart);
+        shifts.saveAll(List.of(shift(deptId, previous, 8, 12), shift(deptId, date, 10, 12)));
+        saveOutput(pid, deptId, at(previous, 9), 10);
+        saveOutput(pid, deptId, at(date, 7), 20);
+        saveOutput(pid, deptId, gapTime, 35);
+        saveMonitoringValue(pid, deptId, MP_TEMPERATURE, gapTime, 37);
+        saveOutput(pid, deptId, newStart, 50);
+        saveOutput(pid, deptId, at(date, 11), 60);
+
+        List<Ah2PageData.RowBlock> rows = reportRows(pid, deptId, previousEnd, newEnd);
+        assertThat(rows).filteredOn(row -> row.wrappedLinesByParam.containsKey(AH2P_TEMPERATURE))
+            .extracting(row -> row.timestamp).containsExactly(gapTime);
+        assertSummary(rows, newEnd, Consts.REPORT_TEMPLATE_AH2_FULL_DAY_SUMMARY, 110);
+        assertAccumulatedOutput(rows, at(date, 11), 50);
+        assertDailyOutput(pid, previous, 30);
+        long newDailyId = assertDailyOutput(pid, date, 110);
+        long newHourlyId = assertHourlyOutput(pid, newStart, 50);
+        assertThat(hourlyOutput(pid, gapTime)).isEmpty();
+
+        LocalDateTime newRecordTime = at(date, 12);
+        saveOutput(pid, deptId, at(previous, 11), 5);
+        saveOutput(pid, deptId, newRecordTime, 70);
+        lockExecutor.execute(List.of(LockKeys.patientNursingReport(pid)), () -> {
+            reportRepo.updateLatestDataTimeForDays(pid,
+                List.of(at(previous, 0), at(date, 0)), TimeUtils.getNowUtc());
+            return null;
+        });
+
+        List<Ah2PageData.RowBlock> reprinted = reportRows(pid, deptId, previousStart, previousEnd);
+        assertSummary(reprinted, previousEnd, Consts.REPORT_TEMPLATE_AH2_FULL_DAY_SUMMARY, 35);
+        assertDailyOutput(pid, previous, 35);
+        assertThat(assertDailyOutput(pid, date, 110)).isEqualTo(newDailyId);
+        assertThat(assertHourlyOutput(pid, newStart, 50)).isEqualTo(newHourlyId);
+        assertThat(hourlyOutput(pid, newRecordTime)).isEmpty();
+    }
+
+    @Test
     void rebuildsOnlyOldOrMismatchedCachesContainingMedicationVolumes() {
         for (String code : List.of(AH2P_MEDICATION_ML, AH2P_NASOGASTRIC_ML)) {
             Ah2PageDataPB old = Ah2PageDataPB.newBuilder().addRowBlocks(
@@ -282,11 +331,18 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
     }
 
     private void saveOutput(long pid, String deptId, LocalDateTime utc, float ml) {
+        saveMonitoringValue(pid, deptId, "test_param3_out", utc, ml);
+    }
+
+    private void saveMonitoringValue(
+        long pid, String deptId, String code, LocalDateTime utc, float number
+    ) {
         MonitoringValuePB value = MonitoringValuePB.newBuilder()
-            .setValue(GenericValuePB.newBuilder().setFloatVal(ml)).build();
+            .setValue(GenericValuePB.newBuilder().setFloatVal(number)).build();
         records.save(PatientMonitoringRecord.builder().pid(pid).deptId(deptId)
-            .monitoringParamCode("test_param3_out").effectiveTime(utc)
-            .paramValue(ProtoUtils.encodeMonitoringValue(value)).paramValueStr(Float.toString(ml))
+            .monitoringParamCode(code).effectiveTime(utc)
+            .paramValue(ProtoUtils.encodeMonitoringValue(value))
+            .paramValueStr(Float.toString(number))
             .source("manual").modifiedBy("ah2-test-account").modifiedAt(utc).build());
     }
 
@@ -296,7 +352,8 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
         Ah2PdfContext ctx = new Ah2PdfContext();
         ctx.tblCommon = TableCommonPB.newBuilder().setBodyRows(50).build();
         ctx.tblTxtStyle = TextStylePB.getDefaultInstance();
-        ctx.colMetaMap = Map.of(AH2P_ACCUMULATED_OUTPUT, ParamColMetaPB.getDefaultInstance());
+        ctx.colMetaMap = Map.of(AH2P_ACCUMULATED_OUTPUT, ParamColMetaPB.getDefaultInstance(),
+            AH2P_TEMPERATURE, ParamColMetaPB.getDefaultInstance());
         Pair<ReturnCode, List<Ah2PageData>> result = reportData.collectPageData(
             ctx, pid, deptId, start, end, "ah2-test-account");
         assertThat(result.getFirst().getCode()).as("%s", result.getFirst().getMsg())
@@ -321,12 +378,25 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
                 row.wrappedLinesByParam.get(AH2P_ACCUMULATED_OUTPUT).getFirst())).isEqualTo(ml));
     }
 
-    private void assertDailyOutput(long pid, LocalDate date, float ml) {
+    private long assertDailyOutput(long pid, LocalDate date, float ml) {
         PatientMonitoringRecordStatsDaily stats = dailyStats
             .findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
                 pid, MonEnums.DAILY_TOTAL_OUTPUT_CODE, at(date, 0)).orElseThrow();
         assertThat(ProtoUtils.decodeGenericValue(stats.getParamValue()).getFloatVal())
             .isEqualTo(ml);
+        return stats.getId();
+    }
+
+    private long assertHourlyOutput(long pid, LocalDateTime utc, float ml) {
+        PatientMonitoringRecord record = hourlyOutput(pid, utc).orElseThrow();
+        MonitoringValuePB value = ProtoUtils.decodeMonitoringValue(record.getParamValue());
+        assertThat(value.getValue().getFloatVal()).isEqualTo(ml);
+        return record.getId();
+    }
+
+    private Optional<PatientMonitoringRecord> hourlyOutput(long pid, LocalDateTime utc) {
+        return records.findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
+            pid, MonEnums.NET_HOURLY_OUT_CODE, utc);
     }
 
     private Ah2PageDataPB readCache(long pid, LocalDate date) {

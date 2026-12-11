@@ -1,7 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.service.reports.jfkdatasources;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -14,14 +14,17 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
+import org.assertj.core.groups.Tuple;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ResourceLoader;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -87,77 +90,105 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
         SecurityContextHolder.clearContext();
     }
 
-    @Test
-    void printingPreviousDayRecomputesItWithoutOverwritingCutoverDay(@TempDir Path temp)
-        throws IOException {
+    @ParameterizedTest
+    @ValueSource(ints = {6, 10})
+    void printingPreviousDayRecomputesItWithoutOverwritingCutoverDay(
+        int cutoverHour, @TempDir Path temp
+    ) throws IOException {
         SecurityContextHolder.getContext().setAuthentication(
             new UsernamePasswordAuthenticationToken(
                 "admin", null, AuthorityUtils.createAuthorityList("ROLE_1")));
-        long pid = seedPatientWithCutover();
-        String tubeCode = insertTube(pid, at(CUTOVER_DAY, 10));
+        PatientRecord patient = seedPatientWithCutover(cutoverHour);
+        long pid = patient.getId();
+        String tubeCode = insertTube(patient, at(CUTOVER_DAY, 10));
         LocalDateTime previousOutputTime = at(PREVIOUS_DAY, 9);
-        LocalDateTime previousDayEnd = at(CUTOVER_DAY, 8);
+        LocalDateTime previousLast = at(CUTOVER_DAY, 7);
+        LocalDateTime previousEnd = at(CUTOVER_DAY, 8);
+        LocalDateTime cutoverStart = at(CUTOVER_DAY, cutoverHour);
         LocalDateTime cutoverTubeOutputTime = at(CUTOVER_DAY, 12);
-        recordOutput(pid, FIXED_OUTPUT, 25, previousOutputTime);
-        recordOutput(pid, FIXED_OUTPUT, 40, previousDayEnd);
-        recordOutput(pid, FIXED_OUTPUT, 15, cutoverTubeOutputTime);
-        recordOutput(pid, tubeCode, 80, cutoverTubeOutputTime);
+        LocalDateTime cutoverLast = at(CUTOVER_DAY.plusDays(1), cutoverHour - 1);
+        LocalDateTime cutoverEnd = at(CUTOVER_DAY.plusDays(1), cutoverHour);
+        recordOutput(patient, FIXED_OUTPUT, 25, previousOutputTime);
+        recordOutput(patient, FIXED_OUTPUT, 31, previousLast);
+        recordOutput(patient, FIXED_OUTPUT, 40, previousEnd);
+        recordOutput(patient, FIXED_OUTPUT, 22, cutoverStart);
+        recordOutput(patient, FIXED_OUTPUT, 15, cutoverTubeOutputTime);
+        recordOutput(patient, tubeCode, 80, cutoverTubeOutputTime);
+        recordOutput(patient, FIXED_OUTPUT, 17, cutoverLast);
+        recordOutput(patient, FIXED_OUTPUT, 149, cutoverEnd);
+
+        boolean overlaps = cutoverHour == 6;
+        int cutoverFixedTotal = overlaps ? 125 : 54;
+        int previousTotal = overlaps ? 78 : 56;
 
         CompactReportService reports = compactReports(temp);
         Path cutoverPdf = temp.resolve("cutover.pdf");
-        printDay(reports, pid, CUTOVER_DAY, cutoverPdf);
-        assertThat(pdfText(cutoverPdf)).contains(TUBE_NAME);
-        assertThat(hourlyOutput(pid, previousOutputTime)).isEmpty();
+        printDay(reports, patient, CUTOVER_DAY, cutoverPdf);
+        assertThat(pdfText(cutoverPdf))
+            .contains(TUBE_NAME, "80", Integer.toString(cutoverFixedTotal));
+        assertThat(hourlyOutput(pid, previousOutputTime, cutoverStart)).isEmpty();
         assertThat(dailyOutput(pid, PREVIOUS_DAY)).isEmpty();
 
-        PatientMonitoringRecord cutoverBoundary = assertHourlyOutput(pid, previousDayEnd, 40);
-        PatientMonitoringRecord cutoverNoon = assertHourlyOutput(pid, cutoverTubeOutputTime, 95);
-        PatientMonitoringRecordStatsDaily cutoverTotal = assertDailyOutput(pid, CUTOVER_DAY, 135);
+        List<Tuple> expectedCutover = new ArrayList<>(List.of(tuple(cutoverStart, 22f),
+            tuple(cutoverTubeOutputTime, 95f), tuple(cutoverLast, 17f)));
+        if (overlaps) {
+            expectedCutover.addAll(List.of(tuple(previousLast, 31f), tuple(previousEnd, 40f)));
+        }
+        List<PatientMonitoringRecord> cutoverHours =
+            hourlyOutput(pid, cutoverStart, cutoverEnd.plusHours(1));
+        assertHourlyValues(cutoverHours, expectedCutover);
+        PatientMonitoringRecordStatsDaily cutoverTotal =
+            assertDailyOutput(pid, CUTOVER_DAY, cutoverFixedTotal + 80);
 
         Path previousPdf = temp.resolve("previous.pdf");
-        printDay(reports, pid, PREVIOUS_DAY, previousPdf);
-        assertThat(pdfText(previousPdf)).contains("25").doesNotContain(TUBE_NAME);
-        assertHourlyOutput(pid, previousOutputTime, 25);
-        assertDailyOutput(pid, PREVIOUS_DAY, 25);
-        assertAll(
-            () -> assertThat(assertHourlyOutput(pid, previousDayEnd, 40).getId())
-                .isEqualTo(cutoverBoundary.getId()),
-            () -> assertThat(assertHourlyOutput(pid, cutoverTubeOutputTime, 95).getId())
-                .isEqualTo(cutoverNoon.getId()),
-            () -> assertThat(assertDailyOutput(pid, CUTOVER_DAY, 135).getId())
-                .isEqualTo(cutoverTotal.getId()));
+        printDay(reports, patient, PREVIOUS_DAY, previousPdf);
+        assertThat(pdfText(previousPdf)).contains(Integer.toString(previousTotal))
+            .doesNotContain(TUBE_NAME);
+        List<Tuple> expectedPrevious = new ArrayList<>(List.of(tuple(previousOutputTime, 25f),
+            tuple(previousLast, 31f)));
+        if (overlaps) expectedPrevious.add(tuple(cutoverStart, 22f));
+        assertHourlyValues(hourlyOutput(pid, at(PREVIOUS_DAY, 8), previousEnd), expectedPrevious);
+        assertDailyOutput(pid, PREVIOUS_DAY, previousTotal);
+        if (!overlaps) assertThat(hourlyOutput(pid, previousEnd, cutoverStart)).isEmpty();
+        assertThat(hourlyOutput(pid, cutoverStart, cutoverEnd.plusHours(1)))
+            .containsExactlyInAnyOrderElementsOf(cutoverHours);
+        assertThat(assertDailyOutput(pid, CUTOVER_DAY, cutoverFixedTotal + 80))
+            .isEqualTo(cutoverTotal);
     }
 
-    private long seedPatientWithCutover() {
-        departments.save(new RbacDepartment(DEPT_ID, DEPT_ID));
-        lockExecutor.execute(List.of(LockKeys.deptMonitoringGroup(DEPT_ID)), () -> {
-            deptMonMetaService.initDept(DEPT_ID);
+    private PatientRecord seedPatientWithCutover(int cutoverHour) {
+        String deptId = DEPT_ID + "-" + cutoverHour;
+        departments.save(new RbacDepartment(deptId, deptId));
+        lockExecutor.execute(List.of(LockKeys.deptMonitoringGroup(deptId)), () -> {
+            deptMonMetaService.initDept(deptId);
             return null;
         });
-        shifts.saveAll(List.of(shift(PREVIOUS_DAY, 8), shift(CUTOVER_DAY, 6)));
+        shifts.saveAll(List.of(shift(deptId, PREVIOUS_DAY, 8),
+            shift(deptId, CUTOVER_DAY, cutoverHour)));
         PatientRecord patient = PatientTestUtils.newPatientRecord(
-            608L, PatientEnums.ADMISSION_STATUS_ADMITTED, DEPT_ID);
+            cutoverHour == 6 ? 608L : 628L, PatientEnums.ADMISSION_STATUS_ADMITTED, deptId);
         patient.setAdmissionTime(at(PREVIOUS_DAY.minusDays(1), 0));
         patient.setDischargeTime(null);
-        return patients.save(patient).getId();
+        return patients.save(patient);
     }
 
-    private BalanceStatsShift shift(LocalDate day, int startHour) {
+    private BalanceStatsShift shift(String deptId, LocalDate day, int startHour) {
         LocalDateTime effectiveTime = at(day, 0);
-        return BalanceStatsShift.builder().deptId(DEPT_ID)
+        return BalanceStatsShift.builder().deptId(deptId)
             .startHour(startHour).monStartHour(8).halfDayShiftHours(12)
             .effectiveTime(effectiveTime).isDeleted(false).modifiedAt(effectiveTime).build();
     }
 
-    private String insertTube(long pid, LocalDateTime insertedAt) {
+    private String insertTube(PatientRecord patient, LocalDateTime insertedAt) {
         String drainageType = config.getTube().getDrainageTubeType();
-        AddTubeTypeReq typeRequest = AddTubeTypeReq.newBuilder().setDepartmentId(DEPT_ID)
+        AddTubeTypeReq typeRequest = AddTubeTypeReq.newBuilder()
+            .setDepartmentId(patient.getDeptId())
             .setTubeType(TubeTypePB.newBuilder().setType(drainageType).setName(TUBE_NAME)
                 .setDisplayOrder(1))
             .build();
         AddTubeTypeResp type = tubeService.addTubeType(ProtoUtils.protoToJson(typeRequest));
         assertThat(type.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
-        NewPatientTubeReq insert = NewPatientTubeReq.newBuilder().setPid(pid)
+        NewPatientTubeReq insert = NewPatientTubeReq.newBuilder().setPid(patient.getId())
             .setTubeTypeId(type.getAddedTubeTypeId()).setTubeName(TUBE_NAME)
             .setInsertedAtIso8601(TimeUtils.toIso8601String(insertedAt, "UTC"))
             .build();
@@ -166,9 +197,9 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
         return TubeSetting.getMonitoringParamCode(drainageType, TUBE_NAME);
     }
 
-    private void recordOutput(long pid, String code, float value, LocalDateTime utc) {
+    private void recordOutput(PatientRecord patient, String code, float value, LocalDateTime utc) {
         AddPatientMonitoringRecordReq request = AddPatientMonitoringRecordReq.newBuilder()
-            .setPid(pid).setDeptId(DEPT_ID).setParamCode(code)
+            .setPid(patient.getId()).setDeptId(patient.getDeptId()).setParamCode(code)
             .setRecordedAtIso8601(TimeUtils.toIso8601String(utc, "UTC"))
             .setValue(GenericValuePB.newBuilder().setFloatVal(value)).build();
         assertThat(patientMonitoringService
@@ -222,8 +253,11 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
             .setValMeta(JfkValMetaPB.newBuilder().setValType(JfkValTypePB.STRINGS_VALUE)).build();
     }
 
-    private void printDay(CompactReportService reports, long pid, LocalDate day, Path output) {
-        MonitoringReportRequest request = MonitoringReportRequest.builder().pid(pid).deptId(DEPT_ID)
+    private void printDay(
+        CompactReportService reports, PatientRecord patient, LocalDate day, Path output
+    ) {
+        MonitoringReportRequest request = MonitoringReportRequest.builder()
+            .pid(patient.getId()).deptId(patient.getDeptId())
             .groupType(MonEnums.GROUP_TYPE_BALANCE).balanceReport(true)
             .shiftStartTime(day.atTime(8, 0)).queryStartUtc(at(day, 8))
             .queryEndUtc(at(day.plusDays(1), 8).minusMinutes(1)).reportPath(output.toString())
@@ -238,17 +272,17 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
         }
     }
 
-    private List<PatientMonitoringRecord> hourlyOutput(long pid, LocalDateTime time) {
+    private List<PatientMonitoringRecord> hourlyOutput(
+        long pid, LocalDateTime start, LocalDateTime end
+    ) {
         return records.findByPidAndParamCodeAndEffectiveTimeRange(
-            pid, MonEnums.NET_HOURLY_OUT_CODE, time, time.plusMinutes(1));
+            pid, MonEnums.NET_HOURLY_OUT_CODE, start, end);
     }
 
-    private PatientMonitoringRecord assertHourlyOutput(long pid, LocalDateTime time, float value) {
-        List<PatientMonitoringRecord> rows = hourlyOutput(pid, time);
-        assertThat(rows).singleElement().satisfies(row -> assertThat(
-            ProtoUtils.decodeMonitoringValue(row.getParamValue()).getValue().getFloatVal())
-            .isEqualTo(value));
-        return rows.getFirst();
+    private void assertHourlyValues(List<PatientMonitoringRecord> rows, List<Tuple> expected) {
+        assertThat(rows).extracting(PatientMonitoringRecord::getEffectiveTime,
+            row -> ProtoUtils.decodeMonitoringValue(row.getParamValue()).getValue().getFloatVal())
+            .containsExactlyInAnyOrderElementsOf(expected);
     }
 
     private List<PatientMonitoringRecordStatsDaily> dailyOutput(long pid, LocalDate day) {
