@@ -40,7 +40,7 @@ import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.JfkPdfUtils;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.PdfFontSet;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
-import com.jingyicare.jingyi_icis_engine.service.tubes.PatientTubeImpl;
+import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
@@ -58,7 +58,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
         DeptMonMetaReader deptMonMetaReader,
         PatientMonitoringService patientMonitoringService,
         BalanceCalculator balanceCalculator,
-        PatientTubeImpl patientTubeImpl,
+        PatientDrainageReader patientDrainageReader,
         UserQuery userQuery,
         ReportProperties reportProperties,
         ResourceLoader resourceLoader,
@@ -69,7 +69,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
         this.deptMonMetaReader = deptMonMetaReader;
         this.patientMonitoringService = patientMonitoringService;
         this.balanceCalculator = balanceCalculator;
-        this.patientTubeImpl = patientTubeImpl;
+        this.patientDrainageReader = patientDrainageReader;
         this.userQuery = userQuery;
         this.reportProperties = reportProperties;
         this.resourceLoader = resourceLoader;
@@ -159,7 +159,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
         }
 
         Map<String, MonitoringParamPB> paramMap = deptMonMetaReader.getMonitoringParams(deptId);
-        List<String> tubeParamCodes = patientTubeImpl.getMonitoringParamCodes(
+        List<String> tubeParamCodes = patientDrainageReader.listParamCodes(
             pid, window.balanceStartUtc(), window.balanceEndUtc());
         List<String> expandedParamCodes = expandDrainageTubeParamCodes(paramCodes, tubeParamCodes);
         List<String> validParamCodes = validParamCodes(tableId, deptId, expandedParamCodes, paramMap);
@@ -493,7 +493,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
     private final DeptMonMetaReader deptMonMetaReader;
     private final PatientMonitoringService patientMonitoringService;
     private final BalanceCalculator balanceCalculator;
-    private final PatientTubeImpl patientTubeImpl;
+    private final PatientDrainageReader patientDrainageReader;
     private final UserQuery userQuery;
     private final ReportProperties reportProperties;
     private final ResourceLoader resourceLoader;

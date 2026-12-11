@@ -68,7 +68,7 @@ import com.jingyicare.jingyi_icis_engine.service.settings.SettingService;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
 import com.jingyicare.jingyi_icis_engine.service.shifts.ConfigShiftUtils;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
-import com.jingyicare.jingyi_icis_engine.service.tubes.PatientTubeImpl;
+import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
@@ -109,7 +109,7 @@ class NursingRecordServiceLockTests extends TestsBase {
             mock(MedicationIntakeReportReader.class), mock(MonitoringConfig.class),
             mock(DeptMonMetaReader.class), mock(PatientMonMetaService.class),
             mock(PatientMonitoringService.class), mock(BalanceCalculator.class),
-            mock(ConfigShiftUtils.class), mock(PatientTubeImpl.class), mock(LisService.class),
+            mock(ConfigShiftUtils.class), mock(PatientDrainageReader.class), mock(LisService.class),
             invalidation, settings, records, patientRepo,
             mock(PatientMonitoringRecordRepository.class), executor, readerJdbc,
             recordReader, snapshots);

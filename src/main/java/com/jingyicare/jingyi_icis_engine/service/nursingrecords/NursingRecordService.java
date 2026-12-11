@@ -55,7 +55,7 @@ import com.jingyicare.jingyi_icis_engine.service.shifts.*;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService.Change;
-import com.jingyicare.jingyi_icis_engine.service.tubes.*;
+import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader;
 import com.jingyicare.jingyi_icis_engine.service.users.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
@@ -73,7 +73,7 @@ public class NursingRecordService {
         @Autowired PatientMonitoringService patientMonitoringService,
         @Autowired BalanceCalculator balanceCalculator,
         @Autowired ConfigShiftUtils shiftUtils,
-        @Autowired PatientTubeImpl patientTubeImpl,
+        @Autowired PatientDrainageReader patientDrainageReader,
         @Autowired LisService lisService,
         @Autowired PatientNursingReportInvalidationService pnrUtils,
         @Autowired SettingService settingService,
@@ -98,7 +98,7 @@ public class NursingRecordService {
         this.patientMonitoringService = patientMonitoringService;
         this.balanceCalculator = balanceCalculator;
         this.shiftUtils = shiftUtils;
-        this.patientTubeImpl = patientTubeImpl;
+        this.patientDrainageReader = patientDrainageReader;
         this.lisService = lisService;
         this.pnrUtils = pnrUtils;
         this.settingService = settingService;
@@ -600,7 +600,7 @@ public class NursingRecordService {
     ) {
         Pair<LocalDateTime, LocalDateTime> queryRange = monitoringConfig.normalizePmrQueryTimeRange(
             MonEnums.GROUP_TYPE_BALANCE, deptId, startUtc, endUtc);
-        List<String> tubeParamCodes = patientTubeImpl.getMonitoringParamCodes(
+        List<String> tubeParamCodes = patientDrainageReader.listParamCodes(
             pid, queryRange.getFirst(), queryRange.getSecond());
         List<MonitoringGroupBetaPB> groups = patientMonMetaService.listPatientMonitoringGroups(
             pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, accountId);
@@ -935,7 +935,7 @@ public class NursingRecordService {
     private final PatientMonitoringService patientMonitoringService;
     private final BalanceCalculator balanceCalculator;
     private final ConfigShiftUtils shiftUtils;
-    private final PatientTubeImpl patientTubeImpl;
+    private final PatientDrainageReader patientDrainageReader;
     private final LisService lisService;
     private final PatientNursingReportInvalidationService pnrUtils;
     private final SettingService settingService;

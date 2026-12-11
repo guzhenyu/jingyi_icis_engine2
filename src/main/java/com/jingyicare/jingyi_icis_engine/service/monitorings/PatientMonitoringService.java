@@ -51,7 +51,7 @@ public class PatientMonitoringService {
         @Autowired ConfigShiftUtils shiftUtils,
         @Autowired UserQuery userQuery,
         @Autowired PatientReader patientReader,
-        @Autowired PatientTubeImpl patientTubeImpl,
+        @Autowired PatientDrainageReader patientDrainageReader,
         @Autowired MedicationIntakeService medMonitoringService,
         @Autowired MonitoringConfig monitoringConfig,
         @Autowired DeptMonMetaReader deptMonMetaReader,
@@ -73,7 +73,7 @@ public class PatientMonitoringService {
         this.shiftUtils = shiftUtils;
         this.userQuery = userQuery;
         this.patientReader = patientReader;
-        this.patientTubeImpl = patientTubeImpl;
+        this.patientDrainageReader = patientDrainageReader;
         this.medMonitoringService = medMonitoringService;
         this.monitoringConfig = monitoringConfig;
         this.deptMonMetaReader = deptMonMetaReader;
@@ -178,7 +178,7 @@ public class PatientMonitoringService {
             groupType, deptId, startTime, endTime
         );
         List<String> tubeParamCodes = groupType == MonEnums.GROUP_TYPE_BALANCE ?
-            patientTubeImpl.getMonitoringParamCodes(
+            patientDrainageReader.listParamCodes(
                 pid, queryUtcTimeRange.getFirst(), queryUtcTimeRange.getSecond()
             ) : Collections.emptyList();
         List<MonitoringGroupBetaPB> groupBetaList = patientMonMetaService
@@ -1050,7 +1050,7 @@ public class PatientMonitoringService {
     private final ConfigShiftUtils shiftUtils;
     private final UserQuery userQuery;
     private final PatientReader patientReader;
-    private final PatientTubeImpl patientTubeImpl;
+    private final PatientDrainageReader patientDrainageReader;
     private final MedicationIntakeService medMonitoringService;
     private final MonitoringConfig monitoringConfig;
     private final DeptMonMetaReader deptMonMetaReader;

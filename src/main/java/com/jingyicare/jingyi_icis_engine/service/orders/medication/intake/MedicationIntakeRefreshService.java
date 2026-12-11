@@ -26,7 +26,7 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMeta
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
-import com.jingyicare.jingyi_icis_engine.service.tubes.PatientTubeImpl;
+import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader;
 import com.jingyicare.jingyi_icis_engine.utils.MonitoringRecordUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
@@ -41,7 +41,7 @@ public class MedicationIntakeRefreshService {
         PatientMonMetaService patientMonMetaService,
         PatientMonitoringService patMonService,
         MonitoringRecordUtils monRecUtils,
-        PatientTubeImpl patientTubeImpl,
+        PatientDrainageReader patientDrainageReader,
         AdministrationReader administrationReader
     ) {
         this.intakeService = intakeService;
@@ -49,7 +49,7 @@ public class MedicationIntakeRefreshService {
         this.patientMonMetaService = patientMonMetaService;
         this.patMonService = patMonService;
         this.monRecUtils = monRecUtils;
-        this.patientTubeImpl = patientTubeImpl;
+        this.patientDrainageReader = patientDrainageReader;
         this.administrationReader = administrationReader;
     }
 
@@ -132,7 +132,7 @@ public class MedicationIntakeRefreshService {
                 queryEndUtc = day.balanceEndUtc();
             }
         }
-        List<String> tubeParamCodes = patientTubeImpl.getMonitoringParamCodes(
+        List<String> tubeParamCodes = patientDrainageReader.listParamCodes(
             pid, queryStartUtc, queryEndUtc);
         List<MonitoringGroupBetaPB> groups = patientMonMetaService.listPatientMonitoringGroups(
             pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, plan.accountId());
@@ -192,6 +192,6 @@ public class MedicationIntakeRefreshService {
     private final PatientMonMetaService patientMonMetaService;
     private final PatientMonitoringService patMonService;
     private final MonitoringRecordUtils monRecUtils;
-    private final PatientTubeImpl patientTubeImpl;
+    private final PatientDrainageReader patientDrainageReader;
     private final AdministrationReader administrationReader;
 }

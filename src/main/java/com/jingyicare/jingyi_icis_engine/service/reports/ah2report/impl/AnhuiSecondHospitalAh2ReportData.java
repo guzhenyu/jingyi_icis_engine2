@@ -55,7 +55,8 @@ import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.shifts.*;
-import com.jingyicare.jingyi_icis_engine.service.tubes.*;
+import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader;
+import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader.DrainageParam;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
 import static com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2ReportCodes.*;
@@ -76,7 +77,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         @Autowired BalanceCalculator balanceCalculator,
         @Autowired MedicationIntakeReportReader intakeReports,
         SettingsStore settingsStore,
-        @Autowired PatientTubeImpl patientTubeImpl,
+        @Autowired PatientDrainageReader patientDrainageReader,
         @Autowired PatientNursingReportInvalidationService pnrUtils,
         @Autowired Ah2NursingReportCacheService ah2ReportCacheService,
         LockExecutor lockExecutor,
@@ -117,7 +118,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         this.patientMonitoringService = patientMonitoringService;
         this.balanceCalculator = balanceCalculator;
         this.intakeReports = intakeReports;
-        this.patientTubeImpl = patientTubeImpl;
+        this.patientDrainageReader = patientDrainageReader;
         this.pnrUtils = pnrUtils;
         this.ah2ReportCacheService = ah2ReportCacheService;
         this.lockExecutor = lockExecutor;
@@ -620,7 +621,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         Pair<LocalDateTime, LocalDateTime> queryUtcTimeRange =
             monitoringConfig.normalizePmrQueryTimeRange(
                 MonEnums.GROUP_TYPE_BALANCE, deptId, shiftStartUtc, shiftEndUtc);
-        List<String> tubeParamCodes = patientTubeImpl.getMonitoringParamCodes(
+        List<String> tubeParamCodes = patientDrainageReader.listParamCodes(
             pid, queryUtcTimeRange.getFirst(), queryUtcTimeRange.getSecond());
         List<MonitoringGroupBetaPB> groupBetaList = patientMonMetaService
             .listPatientMonitoringGroups(
@@ -872,8 +873,12 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         List<Pair<LocalDateTime, GenericValuePB>> hourlyOutputList = new ArrayList<>();
         List<Pair<LocalDateTime, GenericValuePB>> urineOutputList = new ArrayList<>();
         // 提取引流管数据
-        Map<String, String> tubeCodeNameMap = patientTubeImpl.getMonitoringParamCodeNames(
-            pid, shiftStartUtc, shiftEndUtc);  // 引流管 编码-名称 映射
+        Map<String, String> tubeCodeNameMap = new HashMap<>();
+        List<DrainageParam> drainageParams =
+            patientDrainageReader.listParams(pid, shiftStartUtc, shiftEndUtc);
+        for (DrainageParam param : drainageParams) {
+            tubeCodeNameMap.put(param.paramCode(), param.tubeName());
+        }
 
         for (PatientMonitoringRecord pmr : mpRecords) {
             String paramCode = pmr.getMonitoringParamCode();
@@ -2178,7 +2183,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     private final PatientMonitoringService patientMonitoringService;
     private final BalanceCalculator balanceCalculator;
     private final MedicationIntakeReportReader intakeReports;
-    private final PatientTubeImpl patientTubeImpl;
+    private final PatientDrainageReader patientDrainageReader;
     private final PatientNursingReportInvalidationService pnrUtils;
     private final Ah2NursingReportCacheService ah2ReportCacheService;
     private final LockExecutor lockExecutor;

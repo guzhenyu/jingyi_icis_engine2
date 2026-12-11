@@ -55,7 +55,7 @@ import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.JfkPdfUtils;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.shifts.ConfigShiftUtils;
-import com.jingyicare.jingyi_icis_engine.service.tubes.PatientTubeImpl;
+import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
 import static com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2ReportCodes.*;
@@ -73,7 +73,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         @Autowired PatientMonitoringService patientMonitoringService,
         @Autowired BalanceCalculator balanceCalculator,
         LockExecutor lockExecutor,
-        @Autowired PatientTubeImpl patientTubeImpl,
+        @Autowired PatientDrainageReader patientDrainageReader,
         @Autowired PatientMonitoringRecordRepository pmrRepo,
         @Autowired NursingRecordRepository nrRepo,
         @Autowired PatientShiftRecordRepository psrRepo,
@@ -104,7 +104,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         this.patientMonitoringService = patientMonitoringService;
         this.balanceCalculator = balanceCalculator;
         this.lockExecutor = lockExecutor;
-        this.patientTubeImpl = patientTubeImpl;
+        this.patientDrainageReader = patientDrainageReader;
         this.pmrRepo = pmrRepo;
         this.nrRepo = nrRepo;
         this.psrRepo = psrRepo;
@@ -652,7 +652,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         Pair<LocalDateTime, LocalDateTime> queryUtcTimeRange = monitoringConfig.normalizePmrQueryTimeRange(
             MonEnums.GROUP_TYPE_BALANCE, deptId, shiftStartUtc, dataEndUtc
         );
-        List<String> tubeParamCodes = patientTubeImpl.getMonitoringParamCodes(
+        List<String> tubeParamCodes = patientDrainageReader.listParamCodes(
             pid, queryUtcTimeRange.getFirst(), queryUtcTimeRange.getSecond()
         );
         List<MonitoringGroupBetaPB> groupBetaList = patientMonMetaService
@@ -1720,7 +1720,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     private final PatientMonitoringService patientMonitoringService;
     private final BalanceCalculator balanceCalculator;
     private final LockExecutor lockExecutor;
-    private final PatientTubeImpl patientTubeImpl;
+    private final PatientDrainageReader patientDrainageReader;
     private final PatientMonitoringRecordRepository pmrRepo;
     private final NursingRecordRepository nrRepo;
     private final PatientShiftRecordRepository psrRepo;

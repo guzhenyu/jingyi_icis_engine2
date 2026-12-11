@@ -59,7 +59,7 @@ import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayConfigReader;
-import com.jingyicare.jingyi_icis_engine.service.tubes.PatientTubeImpl;
+import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
@@ -137,7 +137,8 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
         assertThat(output.get("hour2")).containsExactly(List.of(""), List.of("50"), List.of("150"));
         assertThat(output.get("hour24")).hasSize(3);
 
-        verify(ctx.patientTubeImpl).getMonitoringParamCodes(10001L, balanceStart, balanceStart.plusHours(24));
+        verify(ctx.patientDrainageReader).listParamCodes(
+            10001L, balanceStart, balanceStart.plusHours(24));
         verify(ctx.patientMonitoringService).getMonitoringRecordsWithMedicationLock(
             eq(10001L), eq("patient-dept"), eq(1), eq(balanceStart), eq(balanceStart.plusHours(24)),
             eq(false), eq(List.of()), eq("42")
@@ -214,7 +215,8 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
         List<String> tubeParamCodes = List.of("drain_tube_a", "drain_tube_b");
         ctx.withShift(7);
         ctx.withParams();
-        when(ctx.patientTubeImpl.getMonitoringParamCodes(10001L, balanceStart, balanceStart.plusHours(24)))
+        when(ctx.patientDrainageReader.listParamCodes(
+            10001L, balanceStart, balanceStart.plusHours(24)))
             .thenReturn(tubeParamCodes);
         ctx.withBalanceRecords(List.of(
             codeRecords("urine_output", recordVal("10", balanceStart), recordVal("20", null)),
@@ -427,7 +429,8 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
         private final DeptMonMetaReader deptMonMetaReader = mock(DeptMonMetaReader.class);
         private final PatientMonitoringService patientMonitoringService = mock(PatientMonitoringService.class);
         private final BalanceCalculator balanceCalculator = mock(BalanceCalculator.class);
-        private final PatientTubeImpl patientTubeImpl = mock(PatientTubeImpl.class);
+        private final PatientDrainageReader patientDrainageReader =
+            mock(PatientDrainageReader.class);
         private final UserQuery userQuery = mock(UserQuery.class);
         private final LockExecutor lockExecutor = mock(LockExecutor.class);
 
@@ -443,7 +446,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
                 newStatsDayWindowResolver(statsDayConfigReader, zoneId));
             when(userQuery.getCurrentAccount())
                 .thenReturn(new CurrentAccount("nurse", "42", "护士"));
-            when(patientTubeImpl.getMonitoringParamCodes(any(), any(), any())).thenReturn(List.of());
+            when(patientDrainageReader.listParamCodes(any(), any(), any())).thenReturn(List.of());
             when(patientMonMetaService.listPatientMonitoringGroups(
                 any(), any(), anyInt(), any(), any())).thenReturn(List.of());
         }
@@ -455,7 +458,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
                 deptMonMetaReader,
                 patientMonitoringService,
                 balanceCalculator,
-                patientTubeImpl,
+                patientDrainageReader,
                 userQuery,
                 new ReportProperties(),
                 new DefaultResourceLoader(),

@@ -39,7 +39,7 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonMapper;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
-import com.jingyicare.jingyi_icis_engine.service.tubes.PatientTubeImpl;
+import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ReturnCodeUtils;
@@ -56,7 +56,7 @@ public class PatientMonMetaService {
         PatientMonitoringGroupRepository patientGroupRepository,
         PatientMonitoringGroupParamRepository patientGroupParamRepository,
         UserQuery userQuery,
-        PatientTubeImpl patientTubeImpl,
+        PatientDrainageReader patientDrainageReader,
         MonEnums monEnums,
         LockExecutor lockExecutor,
         @Value("${monitoring.enable_drainage:true}") boolean enableDrainage,
@@ -68,7 +68,7 @@ public class PatientMonMetaService {
         this.patientGroupRepository = patientGroupRepository;
         this.patientGroupParamRepository = patientGroupParamRepository;
         this.userQuery = userQuery;
-        this.patientTubeImpl = patientTubeImpl;
+        this.patientDrainageReader = patientDrainageReader;
         this.monEnums = monEnums;
         this.lockExecutor = lockExecutor;
         this.statusCodeMsgList = config.getText().getStatusCodeMsgList();
@@ -111,7 +111,7 @@ public class PatientMonMetaService {
         if (groupType == MonEnums.GROUP_TYPE_BALANCE) {
             LocalDateTime start = TimeUtils.fromIso8601String(req.getQueryStartIso8601(), "UTC");
             LocalDateTime end = TimeUtils.fromIso8601String(req.getQueryEndIso8601(), "UTC");
-            tubeParamCodes = patientTubeImpl.getMonitoringParamCodes(pid, start, end);
+            tubeParamCodes = patientDrainageReader.listParamCodes(pid, start, end);
         }
         return resp.setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgList, StatusCode.OK))
             .addAllMonitoringGroup(listPatientMonitoringGroups(
@@ -370,7 +370,7 @@ public class PatientMonMetaService {
     private final PatientMonitoringGroupRepository patientGroupRepository;
     private final PatientMonitoringGroupParamRepository patientGroupParamRepository;
     private final UserQuery userQuery;
-    private final PatientTubeImpl patientTubeImpl;
+    private final PatientDrainageReader patientDrainageReader;
     private final MonEnums monEnums;
     private final LockExecutor lockExecutor;
     private final List<String> statusCodeMsgList;

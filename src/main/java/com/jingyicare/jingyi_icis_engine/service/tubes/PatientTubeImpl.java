@@ -27,18 +27,14 @@ public class PatientTubeImpl {
     public PatientTubeImpl(
         @Autowired UserQuery userQuery,
         @Autowired TubeSetting tubeSetting,
-        @Autowired TubeTypeRepository tubeTypeRepo,
         @Autowired TubeTypeAttributeRepository tubeTypeAttrRepo,
         @Autowired TubeTypeStatusRepository tubeTypeStatusRepo,
         @Autowired PatientTubeRecordRepository ptRecordRepo,
         @Autowired PatientTubeAttrRepository ptAttrRepo,
         @Autowired PatientTubeStatusRecordRepository ptStatusRecordRepo
     ) {
-        this.DRAINAGE_TUBE_TYPE = tubeSetting.getDrainageTubeType();
-
         this.userQuery = userQuery;
         this.tubeSetting = tubeSetting;
-        this.tubeTypeRepo = tubeTypeRepo;
         this.tubeTypeAttrRepo = tubeTypeAttrRepo;
         this.tubeTypeStatusRepo = tubeTypeStatusRepo;
         this.ptRecordRepo = ptRecordRepo;
@@ -529,78 +525,8 @@ public class PatientTubeImpl {
         return statusRecords;
     }
 
-    public List<String> getMonitoringParamCodes(
-        Long patientId, LocalDateTime queryStart, LocalDateTime queryEnd
-    ) {
-        Map<String, String> codeNameMap = getMonitoringParamCodeNames(patientId, queryStart, queryEnd);
-        List<String> codes = new ArrayList<>(codeNameMap.keySet());
-
-        return codes.stream().distinct().sorted().toList();
-    }
-
-    @Transactional
-    public Map<String/*drainage tube code*/, String/*drainage tube name*/> getMonitoringParamCodeNames(
-        Long patientId, LocalDateTime queryStart, LocalDateTime queryEnd
-    ) {
-        if (queryStart == null) {
-            queryStart = TimeUtils.getLocalTime(1900, 1, 1);
-        }
-        if (queryEnd == null) {
-            queryEnd = TimeUtils.getLocalTime(9999, 1, 1);
-        }
-
-        // 找出时间范围内的插管记录
-        List<PatientTubeRecord> records = ptRecordRepo.findByPidAndDateRange(
-            patientId, queryStart, queryEnd
-        );
-        List<Integer> tubeTypeIds = records.stream()
-            .map(PatientTubeRecord::getTubeTypeId)
-            .collect(Collectors.toList());
-        Map<Integer, TubeType> tubeTypeMap = tubeTypeRepo.findByIdInAndIsDeletedFalse(tubeTypeIds)
-            .stream()
-            .collect(Collectors.toMap(TubeType::getId, tubeType -> tubeType));
-
-        // 根据rootId找出对应的插管记录
-        List<Long> rootRecordIds = records.stream()
-            .filter(record -> record.getRootTubeRecordId() != null &&
-                !record.getId().equals(record.getRootTubeRecordId())
-            )
-            .map(PatientTubeRecord::getRootTubeRecordId)
-            .toList();
-        Map<Long, PatientTubeRecord> rootRecordMap = ptRecordRepo.findByIdInAndIsDeletedFalse(rootRecordIds)
-            .stream()
-            .collect(Collectors.toMap(PatientTubeRecord::getId, record -> record));
-
-        // 找出对应的监测参数
-        Map<String, String> codeNameMap = new HashMap<>();
-        for (PatientTubeRecord record : records) {
-            TubeType tubeType = tubeTypeMap.get(record.getTubeTypeId());
-            if (tubeType == null) {
-                log.warn("Tube type not found for tubeTypeId: {}", record.getTubeTypeId());
-                continue;
-            }
-
-            if (!tubeType.getType().equals(DRAINAGE_TUBE_TYPE)) {
-                continue;
-            }
-
-            // 找出根管道名称
-            String tubeName = record.getTubeName();
-            PatientTubeRecord rootRecord = rootRecordMap.get(record.getRootTubeRecordId());
-            if (rootRecord != null) {
-                tubeName = rootRecord.getTubeName();
-            }
-            codeNameMap.put(tubeSetting.getMonitoringParamCode(DRAINAGE_TUBE_TYPE, tubeName), tubeName);
-        }
-
-        return codeNameMap;
-    }
-
-    private final String DRAINAGE_TUBE_TYPE;
-
     private final UserQuery userQuery;  // 用户服务
     private final TubeSetting tubeSetting;  // 管道设置
-    private final TubeTypeRepository tubeTypeRepo;  // 管道类型仓库
     private final TubeTypeAttributeRepository tubeTypeAttrRepo;  // 管道类型属性仓库
     private final TubeTypeStatusRepository tubeTypeStatusRepo;  // 管道类型状态仓库
     private final PatientTubeRecordRepository ptRecordRepo;  // 病人插管记录仓库

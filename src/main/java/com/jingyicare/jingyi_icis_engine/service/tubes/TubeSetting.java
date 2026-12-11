@@ -354,10 +354,6 @@ public class TubeSetting {
         return;
     }
 
-    public String getDrainageTubeType() {
-        return DRAINAGE_TUBE_TYPE;
-    }
-
     public void updateMonitoringParam(String tubeType, String tubeName) {
         updateMonitoringParam(tubeType, tubeName, null);
     }
