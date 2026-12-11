@@ -478,18 +478,26 @@ public class ReportService {
                 .build();
         }
 
-        // 检查报表时间的合法性
-        Pair<StatusCode, LocalDateTime> shiftStartPair = getLocalShiftStart(
-            req.getQueryStartIso8601(), req.getQueryEndIso8601(), patientShift);
-        if (shiftStartPair.getFirst() != StatusCode.OK) {
-            return GetMonitoringReportResp.newBuilder()
-                .setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgs, shiftStartPair.getFirst()))
-                .build();
+        final boolean isBalanceReport = groupType == MonEnums.GROUP_TYPE_BALANCE;
+        LocalDateTime shiftStartTime;
+        if (isBalanceReport && "standard".equals(MONITORING_REPORT_VERSION)) {
+            if (!queryStartUtc.isBefore(queryEndUtc)) {
+                return GetMonitoringReportResp.newBuilder().setRt(ReturnCodeUtils.getReturnCode(
+                    statusCodeMsgs, StatusCode.INVALID_TIME_RANGE)).build();
+            }
+            // 标准平衡单按所选当地日期命名，生成器负责校验该日统计窗口。
+            shiftStartTime = TimeUtils.getLocalDateTimeFromUtc(queryStartUtc, ZONE_ID);
+        } else {
+            Pair<StatusCode, LocalDateTime> shiftStartPair = getLocalShiftStart(
+                req.getQueryStartIso8601(), req.getQueryEndIso8601(), patientShift);
+            if (shiftStartPair.getFirst() != StatusCode.OK) {
+                return GetMonitoringReportResp.newBuilder().setRt(ReturnCodeUtils.getReturnCode(
+                    statusCodeMsgs, shiftStartPair.getFirst())).build();
+            }
+            shiftStartTime = shiftStartPair.getSecond();
         }
-        final LocalDateTime shiftStartTime = shiftStartPair.getSecond();
 
         // 生成报表路径 ./reports/yyyymm/{$pid}_${patient_name}_{$yyyymmdd}_(monitoring|balance)_report.pdf
-        final Boolean isBalanceReport = groupType == MonEnums.GROUP_TYPE_BALANCE;
         Pair<StatusCode, Pair<String, String>> reportPaths = getReportPath(
             shiftStartTime, patientShift.patient, isBalanceReport ? "balance" : "monitoring");
         if (reportPaths.getFirst() != StatusCode.OK) {

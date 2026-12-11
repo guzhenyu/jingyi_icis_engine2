@@ -291,6 +291,32 @@ public class MonitoringRecordUtils {
 
         List<PatientMonitoringRecordStatsDaily> existing =
             dailyStatsRepo.findByPidAndParamCodeAndTimeBetween(pid, paramCode, startTime, endTime);
+        saveDailyStatsChanges(existing, modifiedBy, pid, deptId, paramCode, valueMeta, dailyMap);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void saveDailyStatsForDates(
+        LocalDateTime startTime, LocalDateTime endTime, String modifiedBy,
+        Long pid, String deptId, String paramCode, ValueMetaPB valueMeta,
+        Map<LocalDateTime, Float> dailyMap, Set<LocalDateTime> dates
+    ) {
+        if (dates.isEmpty() || !validateDailyStatsParams(
+            startTime, endTime, modifiedBy, pid, deptId, paramCode, valueMeta, dailyMap)) return;
+        if (!dates.containsAll(dailyMap.keySet())) {
+            throw new IllegalArgumentException("Daily totals include an unselected date");
+        }
+        List<PatientMonitoringRecordStatsDaily> existing = dailyStatsRepo
+            .findByPidAndParamCodeAndTimeBetween(pid, paramCode, startTime, endTime).stream()
+            .filter(row -> dates.contains(row.getEffectiveTime()))
+            .toList();
+        saveDailyStatsChanges(existing, modifiedBy, pid, deptId, paramCode, valueMeta, dailyMap);
+    }
+
+    private void saveDailyStatsChanges(
+        List<PatientMonitoringRecordStatsDaily> existing, String modifiedBy,
+        Long pid, String deptId, String paramCode, ValueMetaPB valueMeta,
+        Map<LocalDateTime, Float> dailyMap
+    ) {
         RecordChanges<PatientMonitoringRecordStatsDaily> changes = planDailyStatsChanges(
             existing, modifiedBy, pid, deptId, paramCode, valueMeta, dailyMap);
         if (!changes.removals().isEmpty()) {

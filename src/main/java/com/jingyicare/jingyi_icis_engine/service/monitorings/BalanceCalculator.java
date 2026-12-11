@@ -564,7 +564,7 @@ public class BalanceCalculator {
     // 由调用方持患者观察记录锁，保存小时和日汇总。
     @Transactional(propagation = Propagation.MANDATORY)
     public void storeGroupRecordsStats(GetGroupRecordsListArgs args) {
-        storeQueryGroupRecordsStats(args, List.of());
+        storeQueryGroupRecordsStats(args, List.of(), StatsWriteMode.LEGACY_QUERY);
     }
 
     // 报表已选定一个统计日，小时汇总只写该窗口，日汇总只写该日。
@@ -575,13 +575,19 @@ public class BalanceCalculator {
             || !day.balanceEndUtc().equals(args.endTime)) {
             throw new IllegalArgumentException("Balance records must cover the selected stats day");
         }
-        storeQueryGroupRecordsStats(args, List.of(day));
+        storeQueryGroupRecordsStats(args, List.of(day), StatsWriteMode.RESOLVED_QUERY);
+    }
+
+    // 页面可命中多个统计日，也可以只重算空档内的小时汇总。
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void storeGroupRecordsStats(GetGroupRecordsListArgs args, List<StatsDayWindow> days) {
+        storeQueryGroupRecordsStats(args, days, StatsWriteMode.RESOLVED_QUERY);
     }
 
     private void storeQueryGroupRecordsStats(
-        GetGroupRecordsListArgs args, List<StatsDayWindow> days
+        GetGroupRecordsListArgs args, List<StatsDayWindow> days, StatsWriteMode mode
     ) {
-        if (storeGroupRecordsStats(args, false, days)) {
+        if (storeGroupRecordsStats(args, days, mode)) {
             pnrUtils.updateLatestDataTime(
                 args.pid, args.deptId, args.startTime, args.endTime, TimeUtils.getNowUtc());
         }
@@ -592,11 +598,11 @@ public class BalanceCalculator {
     public void rebuildGroupRecordsStats(
         GetGroupRecordsListArgs args, List<StatsDayWindow> days
     ) {
-        storeGroupRecordsStats(args, true, days);
+        storeGroupRecordsStats(args, days, StatsWriteMode.MEDICATION_REBUILD);
     }
 
     private boolean storeGroupRecordsStats(
-        GetGroupRecordsListArgs args, boolean transactionalWrites, List<StatsDayWindow> days
+        GetGroupRecordsListArgs args, List<StatsDayWindow> days, StatsWriteMode mode
     ) {
         List<PatientMonitoringRecord> recordList = args.recordList == null ? new ArrayList<>() : args.recordList;
         Map<String /*param_code*/, List<PatientMonitoringRecord>> recordsMap =
@@ -639,7 +645,7 @@ public class BalanceCalculator {
                 .build();
 
             // 存储小时合计值
-            boolean hourlySumUpdated = transactionalWrites
+            boolean hourlySumUpdated = mode == StatsWriteMode.MEDICATION_REBUILD
                 ? monitoringRecordUtils.saveBalanceSumRecordsInTransaction(
                     args.startTime, args.endTime, args.modifiedBy, args.pid, args.deptId,
                     hourlySumCode, hourlySumValueMeta, sumAtValMap)
@@ -650,7 +656,7 @@ public class BalanceCalculator {
 
             // 存储对应的日平衡量
             sumDailyBalanceStats(
-                args, hourlySumCode, hourlySumValueMeta, sumAtValMap, transactionalWrites, days);
+                args, hourlySumCode, hourlySumValueMeta, sumAtValMap, mode, days);
         }
         return sumRecordsUpdated;
     }
@@ -665,7 +671,7 @@ public class BalanceCalculator {
 
     private void sumDailyBalanceStats(
         GetGroupRecordsListArgs args, String hourlySumCode, ValueMetaPB hourlySumValueMeta,
-        Map<LocalDateTime, GenericValuePB> sumAtValMap, boolean transactionalWrites,
+        Map<LocalDateTime, GenericValuePB> sumAtValMap, StatsWriteMode mode,
         List<StatsDayWindow> days
     ) {
         // 从args中提取关键参数
@@ -687,9 +693,9 @@ public class BalanceCalculator {
             deptMonMetaReader.getMonitoringParam(deptId, dailySumCode);
         if (dailySumParam == null) return;
         ValueMetaPB dailySumValueMeta = dailySumParam.getValueMeta();
-        if (transactionalWrites || !days.isEmpty()) {
-            saveResolvedDailyStats(args, days, dailySumCode, dailySumValueMeta,
-                hourlySumValueMeta, sumAtValMap, transactionalWrites);
+        if (mode != StatsWriteMode.LEGACY_QUERY) {
+            saveResolvedDailyStats(args, days, dailySumCode, dailySumValueMeta, hourlySumValueMeta,
+                sumAtValMap, mode == StatsWriteMode.MEDICATION_REBUILD);
             return;
         }
 
@@ -772,6 +778,7 @@ public class BalanceCalculator {
             float dailyTotal = 0;
             Collection<GenericValuePB> dayValues =
                 hourlyTotals.subMap(startUtc, true, endUtc, false).values();
+            if (!transactionalWrites && dayValues.isEmpty()) continue;
             for (GenericValuePB value : dayValues) {
                 dailyTotal += ValueMetaUtils.convertToFloat(value, hourlyValueMeta);
             }
@@ -789,10 +796,16 @@ public class BalanceCalculator {
                 startDayUtc, endDayExclusive, args.modifiedBy,
                 args.pid, args.deptId, dailySumCode, dailyValueMeta, dailyTotals);
         } else {
-            monitoringRecordUtils.saveDailyStats(
+            Set<LocalDateTime> selectedDays = days.stream().map(StatsDayWindow::dayMidnightUtc)
+                .collect(Collectors.toSet());
+            monitoringRecordUtils.saveDailyStatsForDates(
                 startDayUtc, endDayExclusive, args.modifiedBy,
-                args.pid, args.deptId, dailySumCode, dailyValueMeta, dailyTotals);
+                args.pid, args.deptId, dailySumCode, dailyValueMeta, dailyTotals, selectedDays);
         }
+    }
+
+    private enum StatsWriteMode {
+        LEGACY_QUERY, RESOLVED_QUERY, MEDICATION_REBUILD
     }
 
     public List<BalanceGroupSummaryPB> summarizeBalanceGroups(GetGroupRecordsListArgs args) {

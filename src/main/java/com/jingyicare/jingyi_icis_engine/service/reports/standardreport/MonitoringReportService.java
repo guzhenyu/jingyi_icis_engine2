@@ -2,6 +2,7 @@ package com.jingyicare.jingyi_icis_engine.service.reports.standardreport;
 
 import java.awt.geom.AffineTransform;
 import java.io.*;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.*;
 
@@ -31,6 +32,7 @@ import com.jingyicare.jingyi_icis_engine.repository.users.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
 @Service
@@ -90,7 +92,6 @@ public class MonitoringReportService {
         chartGridsY = rulersY;
         chartGridsWidth = chartWidth - chartGridsLeftMargin - chartPaddingHorizontal;
         chartGridsHeight = rulerLength;
-        chartGridWidth = chartGridsWidth / HOURS_PER_DAY;
         chartGridHeight = chartGridsHeight / rulerMajorScales;
         chartGraphSignFontSize = chart.getGraphSignFontSize();
 
@@ -103,7 +104,6 @@ public class MonitoringReportService {
             chartHeight - reportTemplate.getFooter().getHeight();
 
         // report.metric_grids.grid specs
-        metricGridWidth = chartGridWidth;
         metricGridHeight = metricGrids.getGridHeight();
         metricGridPaddingHorizontal = metricGrids.getGridPaddingHorizontal();
         metricGridFontSize = metricGrids.getFontSize();
@@ -129,6 +129,26 @@ public class MonitoringReportService {
         GetPatientMonitoringGroupsResp groupsResp,
         GetPatientMonitoringRecordsResp recordsResp
     ) {
+        return generateReport(reportPath, shiftStartTime, isBalanceReport, patientRecord,
+            groupsResp, recordsResp, null);
+    }
+
+    public Pair<StatusCode, Integer> generateBalanceReport(
+        String reportPath, StatsDayWindow day, PatientRecord patientRecord,
+        GetPatientMonitoringGroupsResp groupsResp, GetPatientMonitoringRecordsResp recordsResp
+    ) {
+        LocalDateTime startLocal = TimeUtils.getLocalDateTimeFromUtc(
+            day.balanceStartUtc(), ZONE_ID);
+        return generateReport(reportPath, startLocal, true, patientRecord,
+            groupsResp, recordsResp, day);
+    }
+
+    private Pair<StatusCode, Integer> generateReport(
+        String reportPath, LocalDateTime shiftStartTime,
+        Boolean isBalanceReport, PatientRecord patientRecord,
+        GetPatientMonitoringGroupsResp groupsResp, GetPatientMonitoringRecordsResp recordsResp,
+        StatsDayWindow balanceDay
+    ) {
         ReportContext ctx = null;
         try (PDDocument doc = new PDDocument()) {
             Department dept = deptRepo.findByDeptIdAndIsDeletedFalse(patientRecord.getDeptId()).orElse(null);
@@ -138,7 +158,7 @@ public class MonitoringReportService {
             }
 
             ctx = initDoc(reportPath, shiftStartTime, isBalanceReport,
-                patientRecord, dept, groupsResp, recordsResp, doc
+                patientRecord, dept, groupsResp, recordsResp, balanceDay, doc
             );
             initPdPage(ctx);
             drawHeader(ctx);
@@ -160,6 +180,7 @@ public class MonitoringReportService {
         Department dept,
         GetPatientMonitoringGroupsResp groupsResp,
         GetPatientMonitoringRecordsResp recordsResp,
+        StatsDayWindow balanceDay,
         PDDocument doc
     ) throws IOException {
         ReportContext ctx = new ReportContext();
@@ -168,6 +189,16 @@ public class MonitoringReportService {
         ctx.pdfPath = reportPath;
         ctx.shiftStartTime = shiftStartTime;
         ctx.isBalanceReport = isBalanceReport;
+        ctx.balanceDay = balanceDay;
+        ctx.hourCount = HOURS_PER_DAY;
+        if (balanceDay != null) {
+            Duration duration = Duration.between(balanceDay.balanceStartUtc(),
+                balanceDay.balanceEndUtc());
+            int hours = Math.toIntExact(duration.toHours());
+            // 夏令时调整后，最后不足一小时的区间也保留一列。
+            ctx.hourCount = duration.equals(Duration.ofHours(hours)) ? hours : hours + 1;
+        }
+        ctx.hourWidth = chartGridsWidth / ctx.hourCount;
         ctx.patientRecord = patientRecord;
         ctx.dept = dept;
         ctx.groups = groupsResp.getMonitoringGroupList();
@@ -309,8 +340,8 @@ public class MonitoringReportService {
 
         // Draw chart grids.
         setLineStyle(ctx, lineStyleDotted);
-        for (int i = 0; i <= HOURS_PER_DAY; ++i) {
-            final float lineX = chartGridsX + i * chartGridWidth;
+        for (int i = 0; i <= ctx.hourCount; ++i) {
+            final float lineX = chartGridsX + i * ctx.hourWidth;
             ctx.stream.moveTo(lineX, chartGridsY);
             ctx.stream.lineTo(lineX, chartGridsY + chartGridsHeight);
             ctx.stream.stroke();
@@ -505,7 +536,7 @@ public class MonitoringReportService {
             float strWidth = 0;
             for (int i = 0; i < cellStr.length(); ++i) {
                 strWidth += getStringWidthInPoints(ctx, cellStr.substring(i, i + 1), metricGridFontSize);
-                if (strWidth > metricGridWidth - 2 * metricGridPaddingHorizontal) {
+                if (strWidth > ctx.hourWidth - 2 * metricGridPaddingHorizontal) {
                     lineStartCharIndices.add(i);
                     strWidth = 0;
                 }
@@ -564,14 +595,21 @@ public class MonitoringReportService {
         final float rowHeight = metricGridHeight;
         final float rowY = ctx.metricGridsTopY - rowHeight;
         final float textOffsetY = (rowHeight - metricGridFontSize) / 2;
-        for (int i = 0; i < HOURS_PER_DAY; ++i) {
+        for (int i = 0; i < ctx.hourCount; ++i) {
             ctx.stream.beginText();
             ctx.stream.setFont(ctx.font, metricGridFontSize);
             ctx.stream.newLineAtOffset(
-                chartGridsX + i * chartGridWidth + metricGridPaddingHorizontal,
+                chartGridsX + i * ctx.hourWidth + metricGridPaddingHorizontal,
                 rowY + textOffsetY);
-            int hour = (ctx.shiftStartTime.getHour() + i) % 24;
-            ctx.stream.showText(String.format("%02d", hour) + ":00");
+            if (ctx.balanceDay == null) {
+                int hour = (ctx.shiftStartTime.getHour() + i) % HOURS_PER_DAY;
+                ctx.stream.showText(String.format("%02d:00", hour));
+            } else {
+                LocalDateTime hourLocal = TimeUtils.getLocalDateTimeFromUtc(
+                    ctx.balanceDay.balanceStartUtc().plusHours(i), ZONE_ID);
+                ctx.stream.showText(String.format("%02d:%02d", hourLocal.getHour(),
+                    hourLocal.getMinute()));
+            }
             ctx.stream.endText();
         }
         setLineStyle(ctx, lineStyleThick);
@@ -633,8 +671,8 @@ public class MonitoringReportService {
         }
 
         // 画垂直线（3/3 - 单元格分割线）
-        for (int i = 0; i < HOURS_PER_DAY; ++i) {
-            final float lineX = chartGridsX + i * chartGridWidth;
+        for (int i = 0; i < ctx.hourCount; ++i) {
+            final float lineX = chartGridsX + i * ctx.hourWidth;
             ctx.stream.moveTo(lineX, ctx.metricGridsTopY);
             ctx.stream.lineTo(lineX, ctx.metricGridsRowY);
             ctx.stream.stroke();
@@ -661,16 +699,8 @@ public class MonitoringReportService {
         float prevGraphSignY = -1;
 
         for (MonitoringRecordValPB record : records) {
-            // 检查时间是否合法
-            LocalDateTime  recordTime = TimeUtils.fromIso8601String(
-                record.getRecordedAtIso8601(), ZONE_ID);
-            if (recordTime == null ||
-                recordTime.getMinute() != 0 ||
-                recordTime.getSecond() != 0
-            ) continue;
-
-            final int hourIndex = (int) java.time.Duration.between(ctx.shiftStartTime, recordTime).toHours();
-            if (hourIndex < 0 || hourIndex >= HOURS_PER_DAY - 1) continue;
+            final int hourIndex = getRecordHour(ctx, record.getRecordedAtIso8601());
+            if (hourIndex < 0) continue;
 
             // 找到单元格内容
             String cellStr = record.getValueStr();
@@ -678,7 +708,7 @@ public class MonitoringReportService {
             if (StrUtils.isBlank(cellStr)) continue;
 
             // 填充单元格
-            final float offsetX = chartGridsX + hourIndex * chartGridWidth;
+            final float offsetX = chartGridsX + hourIndex * ctx.hourWidth;
             float offsetY = ctx.metricGridsRowTopY -
                 (rowHeight - lineStartCharIndices.size() * metricGridFontSize) / 2
                 - metricGridFontSize;
@@ -728,6 +758,22 @@ public class MonitoringReportService {
         }
     }
 
+    private int getRecordHour(ReportContext ctx, String recordedAtIso8601) {
+        if (ctx.balanceDay != null) {
+            LocalDateTime timeUtc = TimeUtils.fromIso8601String(recordedAtIso8601, "UTC");
+            LocalDateTime startUtc = ctx.balanceDay.balanceStartUtc();
+            if (timeUtc == null || timeUtc.isBefore(startUtc)
+                || !timeUtc.isBefore(ctx.balanceDay.balanceEndUtc())) return -1;
+            int hour = (int) Duration.between(startUtc, timeUtc).toHours();
+            return startUtc.plusHours(hour).equals(timeUtc) ? hour : -1;
+        }
+
+        LocalDateTime time = TimeUtils.fromIso8601String(recordedAtIso8601, ZONE_ID);
+        if (time == null || time.getMinute() != 0 || time.getSecond() != 0) return -1;
+        int hour = (int) Duration.between(ctx.shiftStartTime, time).toHours();
+        return hour < 0 || hour >= HOURS_PER_DAY - 1 ? -1 : hour;
+    }
+
     private void setLineStyle(ReportContext ctx, LineStylePB style) throws IOException {
         ctx.stream.setLineWidth(style.getWidth());
         ctx.stream.setStrokingColor(style.getGrayValue());
@@ -748,6 +794,8 @@ public class MonitoringReportService {
     }
 
     private List<MonitoringRecordValPB> getSignatureRecords(ReportContext ctx) {
+        if (ctx.balanceDay != null) return getBalanceSignatureRecords(ctx);
+
         LocalDateTime shiftStartUtc = TimeUtils.getUtcFromLocalDateTime(ctx.shiftStartTime, ZONE_ID);
         List<PatientShiftRecord> shiftRecords = shiftRecordRepo.findByPidAndShiftStartBetweenAndIsDeletedFalse(
             ctx.patientRecord.getId(), shiftStartUtc, shiftStartUtc.plusDays(1)
@@ -765,16 +813,34 @@ public class MonitoringReportService {
         for (int i = 0; i < HOURS_PER_DAY; ++i) {
             LocalDateTime time = ctx.shiftStartTime.plusHours(i);
             LocalDateTime timeUtc = TimeUtils.getUtcFromLocalDateTime(time, ZONE_ID);
-            String nurseName = signatureMap.get(timeUtc);
-            if (nurseName == null) nurseName = "";
-            records.add(
-                MonitoringRecordValPB.newBuilder()
-                    .setRecordedAtIso8601(TimeUtils.toIso8601String(timeUtc, ZONE_ID))
-                    .setValueStr(nurseName)
-                    .build()
-            );
+            records.add(toSignatureRecord(timeUtc, signatureMap.get(timeUtc)));
         }
         return records;
+    }
+
+    private List<MonitoringRecordValPB> getBalanceSignatureRecords(ReportContext ctx) {
+        LocalDateTime startUtc = ctx.balanceDay.balanceStartUtc();
+        List<PatientShiftRecord> shifts = shiftRecordRepo.findByPidAndOverlappingTimeRange(
+            ctx.patientRecord.getId(), startUtc, ctx.balanceDay.balanceEndUtc());
+        List<MonitoringRecordValPB> records = new ArrayList<>();
+        for (int i = 0; i < ctx.hourCount; i++) {
+            LocalDateTime timeUtc = startUtc.plusHours(i);
+            String nurseName = shifts.stream()
+                .filter(shift -> !timeUtc.isBefore(shift.getShiftStart())
+                    && timeUtc.isBefore(shift.getShiftEnd()))
+                .map(PatientShiftRecord::getShiftNurseName)
+                .filter(Objects::nonNull)
+                .findFirst().orElse("");
+            records.add(toSignatureRecord(timeUtc, nurseName));
+        }
+        return records;
+    }
+
+    private MonitoringRecordValPB toSignatureRecord(LocalDateTime timeUtc, String nurseName) {
+        return MonitoringRecordValPB.newBuilder()
+            .setRecordedAtIso8601(TimeUtils.toIso8601String(timeUtc, ZONE_ID))
+            .setValueStr(Objects.requireNonNullElse(nurseName, ""))
+            .build();
     }
 
     private String getAttrStr(ReportContext ctx, String attrName) {
@@ -821,6 +887,9 @@ public class MonitoringReportService {
         public String pdfPath;
         public LocalDateTime shiftStartTime;
         public Boolean isBalanceReport;
+        public StatsDayWindow balanceDay;
+        public int hourCount;
+        public float hourWidth;
 
         public PatientRecord patientRecord;
         public Department dept;
@@ -887,7 +956,6 @@ public class MonitoringReportService {
     private final float chartGridsY;
     private final float chartGridsWidth;
     private final float chartGridsHeight;
-    private final float chartGridWidth;
     private final float chartGridHeight;
     private final int chartGraphSignFontSize;
 
@@ -899,7 +967,6 @@ public class MonitoringReportService {
     private final float metricGridsHeight;
 
     // report.metric_grids.grid specs
-    private final float metricGridWidth;
     private final float metricGridHeight;
     private final float metricGridPaddingHorizontal;
     private final int metricGridFontSize;

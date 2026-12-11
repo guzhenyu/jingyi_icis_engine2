@@ -32,6 +32,7 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceDisplayRangeResolver;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceRecordsQueryPlan;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.*;
@@ -39,6 +40,7 @@ import com.jingyicare.jingyi_icis_engine.service.reports.common.PatientNursingRe
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingService;
 import com.jingyicare.jingyi_icis_engine.service.settings.ShiftDayResolver;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
 import com.jingyicare.jingyi_icis_engine.service.shifts.*;
 import com.jingyicare.jingyi_icis_engine.service.tubes.*;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
@@ -54,6 +56,7 @@ public class PatientMonitoringService {
         @Autowired PatientReader patientReader,
         @Autowired PatientDrainageReader patientDrainageReader,
         BalanceDisplayRangeResolver balanceDisplayRangeResolver,
+        StatsDayWindowResolver statsDayWindowResolver,
         @Autowired MedicationIntakeService medMonitoringService,
         @Autowired MonitoringConfig monitoringConfig,
         @Autowired DeptMonMetaReader deptMonMetaReader,
@@ -77,6 +80,7 @@ public class PatientMonitoringService {
         this.patientReader = patientReader;
         this.patientDrainageReader = patientDrainageReader;
         this.balanceDisplayRangeResolver = balanceDisplayRangeResolver;
+        this.statsDayWindowResolver = statsDayWindowResolver;
         this.medMonitoringService = medMonitoringService;
         this.monitoringConfig = monitoringConfig;
         this.deptMonMetaReader = deptMonMetaReader;
@@ -119,7 +123,7 @@ public class PatientMonitoringService {
 
     public GetPatientMonitoringRecordsResp getPatientMonitoringRecords(String requestJson) {
         Pair<StatusCode, PreparedMonitoringRecordsQuery> prepared =
-            prepareMonitoringRecordsQuery(requestJson, true);
+            prepareMonitoringRecordsQuery(requestJson);
         if (prepared.getFirst() != StatusCode.OK) {
             return GetPatientMonitoringRecordsResp.newBuilder()
                 .setRt(protoService.getReturnCode(prepared.getFirst()))
@@ -139,11 +143,17 @@ public class PatientMonitoringService {
     public Pair<StatusCode, PreparedMonitoringRecordsQuery> prepareMonitoringRecordsQuery(
         String requestJson
     ) {
-        return prepareMonitoringRecordsQuery(requestJson, false);
+        return prepareMonitoringRecordsQuery(requestJson, null);
+    }
+
+    public Pair<StatusCode, PreparedMonitoringRecordsQuery> prepareBalanceRecordsForStatsDay(
+        String requestJson, StatsDayWindow day
+    ) {
+        return prepareMonitoringRecordsQuery(requestJson, Objects.requireNonNull(day));
     }
 
     private Pair<StatusCode, PreparedMonitoringRecordsQuery> prepareMonitoringRecordsQuery(
-        String requestJson, boolean useBalanceDisplayRange
+        String requestJson, StatsDayWindow reportDay
     ) {
         GetPatientMonitoringGroupsReq req;
         try {
@@ -165,6 +175,9 @@ public class PatientMonitoringService {
         final Long pid = req.getPid();
         final String deptId = req.getDeptId();
         final int groupType = req.getGroupType();
+        if (reportDay != null && groupType != MonEnums.GROUP_TYPE_BALANCE) {
+            return new Pair<>(StatusCode.INVALID_PARAM_VALUE, null);
+        }
         final boolean syncDeviceData = req.getSyncDeviceData();
 
         // 解析时间范围
@@ -183,33 +196,45 @@ public class PatientMonitoringService {
             return new Pair<>(StatusCode.PATIENT_DEPT_MISMATCH, null);
         }
 
-        Pair<LocalDateTime, LocalDateTime> queryUtcTimeRange = monitoringConfig.normalizePmrQueryTimeRange(
-            groupType, deptId, startTime, endTime
-        );
-        List<String> tubeParamCodes = groupType == MonEnums.GROUP_TYPE_BALANCE ?
-            patientDrainageReader.listParamCodes(
-                pid, queryUtcTimeRange.getFirst(), queryUtcTimeRange.getSecond()
-            ) : Collections.emptyList();
-        List<MonitoringGroupBetaPB> displayGroups;
-        List<MonitoringGroupBetaPB> statsGroups;
-        if (useBalanceDisplayRange && groupType == MonEnums.GROUP_TYPE_BALANCE) {
-            Pair<LocalDateTime, LocalDateTime> displayRange =
-                balanceDisplayRangeResolver.resolve(deptId, startTime, endTime);
-            List<String> displayTubeParamCodes = patientDrainageReader.listParamCodes(
-                pid, displayRange.getFirst(), displayRange.getSecond());
-            PatientMonMetaService.BalanceGroups groups = patientMonMetaService
-                .listPatientBalanceGroups(
-                    pid, deptId, displayTubeParamCodes, tubeParamCodes, account.autoAcctId());
-            displayGroups = groups.displayGroups();
-            statsGroups = groups.statsGroups();
-        } else {
-            statsGroups = patientMonMetaService.listPatientMonitoringGroups(
-                pid, deptId, groupType, tubeParamCodes, account.autoAcctId());
-            displayGroups = statsGroups;
+        if (groupType != MonEnums.GROUP_TYPE_BALANCE) {
+            List<MonitoringGroupBetaPB> groups = patientMonMetaService.listPatientMonitoringGroups(
+                pid, deptId, groupType, List.of(), account.autoAcctId());
+            return new Pair<>(StatusCode.OK, new PreparedMonitoringRecordsQuery(
+                pid, deptId, groupType, startTime, endTime, syncDeviceData, groups, groups,
+                account.autoAcctId(), null));
         }
+
+        if (reportDay != null) {
+            BalanceRecordsQueryPlan plan = BalanceRecordsQueryPlan.forStatsDay(reportDay);
+            List<String> tubeCodes = patientDrainageReader.listParamCodes(
+                pid, plan.readStartUtc(), plan.readEndUtc());
+            List<MonitoringGroupBetaPB> groups = patientMonMetaService.listPatientMonitoringGroups(
+                pid, deptId, groupType, tubeCodes, account.autoAcctId());
+            return new Pair<>(StatusCode.OK, new PreparedMonitoringRecordsQuery(
+                pid, deptId, groupType, plan.readStartUtc(), plan.readEndUtc(), syncDeviceData,
+                groups, groups, account.autoAcctId(), plan));
+        }
+
+        List<StatsDayWindow> days;
+        try {
+            days = statsDayWindowResolver.resolveBalanceWindowsOverlapping(
+                deptId, startTime, endTime);
+        } catch (IllegalArgumentException e) {
+            log.warn("Failed to resolve balance statistics days for department {}", deptId, e);
+            return new Pair<>(StatusCode.INVALID_PARAM_VALUE, null);
+        }
+        BalanceRecordsQueryPlan plan = BalanceRecordsQueryPlan.forDisplay(startTime, endTime, days);
+        List<String> statsTubeCodes = patientDrainageReader.listParamCodes(
+            pid, plan.readStartUtc(), plan.readEndUtc());
+        Pair<LocalDateTime, LocalDateTime> displayRange =
+            balanceDisplayRangeResolver.resolve(deptId, startTime, endTime);
+        List<String> displayTubeCodes = patientDrainageReader.listParamCodes(
+            pid, displayRange.getFirst(), displayRange.getSecond());
+        PatientMonMetaService.BalanceGroups groups = patientMonMetaService.listPatientBalanceGroups(
+            pid, deptId, displayTubeCodes, statsTubeCodes, account.autoAcctId());
         return new Pair<>(StatusCode.OK, new PreparedMonitoringRecordsQuery(
-            pid, deptId, groupType, startTime, endTime, syncDeviceData, statsGroups, displayGroups,
-            account.autoAcctId()));
+            pid, deptId, groupType, startTime, endTime, syncDeviceData, groups.statsGroups(),
+            groups.displayGroups(), account.autoAcctId(), plan));
     }
 
     public GetPatientMonitoringRecordsResp collectMonitoringRecordsWithMedicationLock(
@@ -220,9 +245,21 @@ public class PatientMonitoringService {
         LocalDateTime startTime = query.startTime();
         LocalDateTime endTime = query.endTime();
         String accountId = query.accountId();
-        GetMonitoringRecordsResult recordsResult = getMonitoringRecordsWithMedicationLock(
-            pid, deptId, query.groupType(), startTime, endTime, query.syncDeviceData(),
-            query.statsGroups(), accountId);
+        GetMonitoringRecordsResult recordsResult;
+        BalanceRecordsQueryPlan balancePlan = query.balancePlan();
+        if (balancePlan == null) {
+            recordsResult = getMonitoringRecordsWithMedicationLock(
+                pid, deptId, query.groupType(), startTime, endTime, query.syncDeviceData(),
+                query.statsGroups(), accountId);
+        } else {
+            GetMonitoringRecordsResult result = new GetMonitoringRecordsResult();
+            result.isBalanceGroups = true;
+            result.recordsQueryStartUtc = balancePlan.readStartUtc();
+            result.recordsQueryEndUtc = balancePlan.readEndUtc();
+            result.groupBetaList = query.statsGroups();
+            recordsResult = readMonitoringRecords(
+                pid, deptId, startTime, endTime, query.syncDeviceData(), accountId, result);
+        }
         if (recordsResult.statusCode != StatusCode.OK) {
             log.error("Failed to get monitoring records: {}", recordsResult.statusCode);
             return GetPatientMonitoringRecordsResp.newBuilder()
@@ -242,9 +279,8 @@ public class PatientMonitoringService {
             accountId
         );
         List<MonitoringGroupRecordsPB> groupRecordsList = null;
-        if (recordsResult.isBalanceGroups) {  // 平衡组s
-            // 存储小时汇总数据，统计对应的天数据
-            balanceCalculator.storeGroupRecordsStats(args);
+        if (balancePlan != null) {
+            balanceCalculator.storeGroupRecordsStats(args, balancePlan.statsDays());
             // 将观察项记录集重新限制在[startTime, endTime)之内
             List<PatientMonitoringRecord> recordList = recordsResult.recordList.stream()
                 .filter(record -> !record.getEffectiveTime().isBefore(startTime) &&
@@ -290,11 +326,20 @@ public class PatientMonitoringService {
             result.balanceStatTimeUtcHistory = shiftUtils.getBalanceStatTimeUtcHistory(deptId);
         }
 
-        // 调用方须先读取患者分组和科室参数，再读写观察项记录，保持锁顺序以避免死锁。
         result.groupBetaList = groupBetaList;
+        return readMonitoringRecords(pid, deptId, startTime, endTime, syncDeviceData, accountId,
+            result);
+    }
 
-        /////////////////////////////////////////////
-        // 获取 recordList
+    // 调用方须先读取患者分组和科室参数，再读写观察项记录，保持锁顺序。
+    private GetMonitoringRecordsResult readMonitoringRecords(
+        Long pid, String deptId, LocalDateTime startTime, LocalDateTime endTime,
+        boolean syncDeviceData, String accountId, GetMonitoringRecordsResult result
+    ) {
+        LocalDateTime recordsQueryStartUtc = result.recordsQueryStartUtc;
+        LocalDateTime recordsQueryEndUtc = result.recordsQueryEndUtc;
+        boolean isBalanceGroups = result.isBalanceGroups;
+        List<MonitoringGroupBetaPB> groupBetaList = result.groupBetaList;
         List<PatientMonitoringTimePointPB> customTimePoints = isBalanceGroups ? new ArrayList<>() : timePointRepository
             .findByPidAndTimePointBetweenAndIsDeletedFalse(pid, recordsQueryStartUtc, recordsQueryEndUtc)
             .stream()
@@ -1060,7 +1105,8 @@ public class PatientMonitoringService {
         boolean syncDeviceData,
         List<MonitoringGroupBetaPB> statsGroups,
         List<MonitoringGroupBetaPB> displayGroups,
-        String accountId
+        String accountId,
+        BalanceRecordsQueryPlan balancePlan
     ) {
         public PreparedMonitoringRecordsQuery {
             statsGroups = List.copyOf(statsGroups);
@@ -1076,6 +1122,7 @@ public class PatientMonitoringService {
     private final PatientReader patientReader;
     private final PatientDrainageReader patientDrainageReader;
     private final BalanceDisplayRangeResolver balanceDisplayRangeResolver;
+    private final StatsDayWindowResolver statsDayWindowResolver;
     private final MedicationIntakeService medMonitoringService;
     private final MonitoringConfig monitoringConfig;
     private final DeptMonMetaReader deptMonMetaReader;

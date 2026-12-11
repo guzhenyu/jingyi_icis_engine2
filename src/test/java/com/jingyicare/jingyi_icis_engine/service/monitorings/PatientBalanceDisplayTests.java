@@ -6,7 +6,9 @@ import static org.assertj.core.api.Assertions.tuple;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
+import org.assertj.core.groups.Tuple;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,6 +27,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.DeptMonitor
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringCodeRecordsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringRecordValPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisTube.TubeTypePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
@@ -54,20 +57,8 @@ class PatientBalanceDisplayTests extends TestsBase {
 
     @Test
     void pageHidesTubeRemovedBeforeClinicalDayWithoutDroppingItsStoredOutput() {
-        SecurityContextHolder.getContext().setAuthentication(
-            new UsernamePasswordAuthenticationToken(
-                "admin", null, AuthorityUtils.createAuthorityList("ROLE_1")));
-        departments.save(new RbacDepartment(DEPT_ID, DEPT_ID));
-        lockExecutor.execute(List.of(LockKeys.deptMonitoringGroup(DEPT_ID)), () -> {
-            deptMonMetaService.initDept(DEPT_ID);
-            return null;
-        });
-        shifts.save(BalanceStatsShift.builder().deptId(DEPT_ID).startHour(7).monStartHour(7)
-            .effectiveTime(at(0, 0)).isDeleted(false).modifiedAt(at(0, 0)).build());
-        PatientRecord patient = PatientTestUtils.newPatientRecord(
-            607L, PatientEnums.ADMISSION_STATUS_ADMITTED, DEPT_ID);
-        patient.setAdmissionTime(at(0, 0).minusDays(1));
-        long pid = patients.save(patient).getId();
+        long pid = seedPatient(DEPT_ID, 607L);
+        saveStatsShift(DEPT_ID, DAY, 7);
         String tubeCode = seedRemovedTube(pid);
 
         // 管道行不出现在页面，07:20 的量和 09:00 的补录仍计入日统计。
@@ -101,6 +92,117 @@ class PatientBalanceDisplayTests extends TestsBase {
             .getParamList()).extracting(MonitoringParamPB::getCode).contains(tubeCode);
     }
 
+    @Test
+    void pageRecomputesBothOverlappingDaysAndKeepsTheAdjacentDayUnchanged() {
+        String deptId = "page-balance-overlap";
+        LocalDate previousDay = DAY.minusDays(1);
+        LocalDate nextDay = DAY.plusDays(1);
+        long pid = seedPatient(deptId, 610L);
+        saveStatsShift(deptId, previousDay, 8);
+        saveStatsShift(deptId, DAY, 6);
+
+        LocalDateTime previousStart = at(previousDay, 8, 0);
+        LocalDateTime beforeOverlap = at(5, 59);
+        LocalDateTime overlapStart = at(6, 0);
+        LocalDateTime duringOverlap = at(7, 0);
+        LocalDateTime overlapEnd = at(8, 0);
+        LocalDateTime beforeNextDay = at(nextDay, 5, 59);
+        LocalDateTime nextStart = at(nextDay, 6, 0);
+        addOutput(pid, deptId, FIXED_OUTPUT, 10, previousStart);
+        addOutput(pid, deptId, FIXED_OUTPUT, 20, beforeOverlap);
+        addOutput(pid, deptId, FIXED_OUTPUT, 30, overlapStart);
+        addOutput(pid, deptId, FIXED_OUTPUT, 40, duringOverlap);
+        addOutput(pid, deptId, FIXED_OUTPUT, 50, overlapEnd);
+        addOutput(pid, deptId, FIXED_OUTPUT, 60, beforeNextDay);
+        addOutput(pid, deptId, FIXED_OUTPUT, 70, nextStart);
+        assertFixedPageOutput(pid, deptId, nextStart, at(nextDay, 7, 0),
+            tuple(iso(nextStart), 70f), tuple("", 70f));
+        long nextTotalId = assertDailyOutput(pid, nextDay, 70);
+        LocalDateTime nextNewOutput = at(nextDay, 9, 0);
+        addOutput(pid, deptId, FIXED_OUTPUT, 7, nextNewOutput);
+
+        assertFixedPageOutput(pid, deptId, overlapStart, overlapEnd,
+            tuple(iso(overlapStart), 30f), tuple(iso(duringOverlap), 40f), tuple("", 70f));
+        assertHourlyOutput(pid, previousStart, nextStart, tuple(previousStart, 10f),
+            tuple(beforeOverlap, 20f), tuple(overlapStart, 30f), tuple(duringOverlap, 40f),
+            tuple(overlapEnd, 50f), tuple(beforeNextDay, 60f));
+        long overlapHourlyId = hourlyOutputAt(pid, overlapStart).orElseThrow().getId();
+        assertDailyOutput(pid, previousDay, 100);
+        long cutoverTotalId = assertDailyOutput(pid, DAY, 180);
+        assertThat(hourlyOutputAt(pid, nextNewOutput)).isEmpty();
+        assertThat(assertDailyOutput(pid, nextDay, 70)).isEqualTo(nextTotalId);
+
+        // 查询在当日切点结束时，不重算当日新录的出量。
+        LocalDateTime afterOverlap = at(11, 0);
+        addOutput(pid, deptId, FIXED_OUTPUT, 5, afterOverlap);
+        assertFixedPageOutput(pid, deptId, at(5, 0), overlapStart,
+            tuple(iso(beforeOverlap), 20f), tuple("", 20f));
+        assertThat(hourlyOutputAt(pid, overlapStart).orElseThrow().getId())
+            .isEqualTo(overlapHourlyId);
+        assertThat(hourlyOutputAt(pid, afterOverlap)).isEmpty();
+        assertThat(assertDailyOutput(pid, DAY, 180)).isEqualTo(cutoverTotalId);
+    }
+
+    @Test
+    void pageReturnsGapRecordsAndWritesHourlyWithoutRecomputingEitherDay() {
+        String deptId = "page-balance-gap";
+        LocalDate previousDay = DAY.minusDays(1);
+        long pid = seedPatient(deptId, 611L);
+        saveStatsShift(deptId, previousDay, 8);
+        saveStatsShift(deptId, DAY, 10);
+
+        LocalDateTime previousOutput = at(previousDay, 9, 0);
+        LocalDateTime gapStart = at(8, 0);
+        LocalDateTime gapOutput = at(9, 0);
+        LocalDateTime gapEnd = at(10, 0);
+        addOutput(pid, deptId, FIXED_OUTPUT, 11, previousOutput);
+        addOutput(pid, deptId, FIXED_OUTPUT, 40, gapEnd);
+        assertFixedPageOutput(pid, deptId, at(previousDay, 8, 0), at(previousDay, 10, 0),
+            tuple(iso(previousOutput), 11f), tuple("", 11f));
+        assertFixedPageOutput(pid, deptId, gapEnd, at(11, 0),
+            tuple(iso(gapEnd), 40f), tuple("", 40f));
+        long previousTotalId = assertDailyOutput(pid, previousDay, 11);
+        long cutoverTotalId = assertDailyOutput(pid, DAY, 40);
+
+        // 两侧追加记录后，空档查询不能顺带改写相邻统计日。
+        LocalDateTime previousNewOutput = at(previousDay, 12, 0);
+        LocalDateTime cutoverNewOutput = at(11, 0);
+        addOutput(pid, deptId, FIXED_OUTPUT, 12, previousNewOutput);
+        addOutput(pid, deptId, FIXED_OUTPUT, 41, cutoverNewOutput);
+        addOutput(pid, deptId, FIXED_OUTPUT, 20, gapStart);
+        addOutput(pid, deptId, FIXED_OUTPUT, 30, gapOutput);
+
+        assertFixedPageOutput(pid, deptId, gapStart, gapEnd,
+            tuple(iso(gapStart), 20f), tuple(iso(gapOutput), 30f), tuple("", 50f));
+        assertHourlyOutput(pid, gapStart, gapEnd, tuple(gapStart, 20f), tuple(gapOutput, 30f));
+        assertThat(hourlyOutputAt(pid, previousNewOutput)).isEmpty();
+        assertThat(hourlyOutputAt(pid, cutoverNewOutput)).isEmpty();
+        assertThat(assertDailyOutput(pid, previousDay, 11)).isEqualTo(previousTotalId);
+        assertThat(assertDailyOutput(pid, DAY, 40)).isEqualTo(cutoverTotalId);
+    }
+
+    private long seedPatient(String deptId, long patientId) {
+        SecurityContextHolder.getContext().setAuthentication(
+            new UsernamePasswordAuthenticationToken(
+                "admin", null, AuthorityUtils.createAuthorityList("ROLE_1")));
+        departments.save(new RbacDepartment(deptId, deptId));
+        lockExecutor.execute(List.of(LockKeys.deptMonitoringGroup(deptId)), () -> {
+            deptMonMetaService.initDept(deptId);
+            return null;
+        });
+        PatientRecord patient = PatientTestUtils.newPatientRecord(
+            patientId, PatientEnums.ADMISSION_STATUS_ADMITTED, deptId);
+        patient.setAdmissionTime(at(DAY.minusDays(1), 0, 0));
+        return patients.save(patient).getId();
+    }
+
+    private void saveStatsShift(String deptId, LocalDate day, int startHour) {
+        LocalDateTime effectiveTime = at(day, 0, 0);
+        shifts.save(BalanceStatsShift.builder().deptId(deptId)
+            .startHour(startHour).monStartHour(startHour).effectiveTime(effectiveTime)
+            .isDeleted(false).modifiedAt(effectiveTime).build());
+    }
+
     private String seedRemovedTube(long pid) {
         String drainageType = config.getTube().getDrainageTubeType();
         AddTubeTypeReq addType = AddTubeTypeReq.newBuilder().setDepartmentId(DEPT_ID)
@@ -123,8 +225,12 @@ class PatientBalanceDisplayTests extends TestsBase {
     }
 
     private void addOutput(long pid, String code, float value, LocalDateTime utc) {
+        addOutput(pid, DEPT_ID, code, value, utc);
+    }
+
+    private void addOutput(long pid, String deptId, String code, float value, LocalDateTime utc) {
         AddPatientMonitoringRecordReq request = AddPatientMonitoringRecordReq.newBuilder()
-            .setPid(pid).setDeptId(DEPT_ID).setParamCode(code).setRecordedAtIso8601(iso(utc))
+            .setPid(pid).setDeptId(deptId).setParamCode(code).setRecordedAtIso8601(iso(utc))
             .setValue(GenericValuePB.newBuilder().setFloatVal(value)).build();
         assertThat(webApi.addPatientMonitoringRecord(ProtoUtils.protoToJson(request))
             .getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
@@ -138,11 +244,7 @@ class PatientBalanceDisplayTests extends TestsBase {
     }
 
     private void assertDisplayedOutput(String request, int groupId, String tubeCode, float total) {
-        GetPatientMonitoringRecordsResp response = webApi.getPatientMonitoringRecords(request);
-        assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
-        List<MonitoringCodeRecordsPB> output = response.getGroupRecordsList().stream()
-            .filter(group -> group.getDeptMonitoringGroupId() == groupId)
-            .findFirst().orElseThrow().getCodeRecordsList();
+        List<MonitoringCodeRecordsPB> output = pageOutput(request, groupId);
         assertThat(output).extracting(MonitoringCodeRecordsPB::getParamCode)
             .contains(FIXED_OUTPUT).doesNotContain(tubeCode);
         MonitoringCodeRecordsPB summary = output.stream()
@@ -154,31 +256,77 @@ class PatientBalanceDisplayTests extends TestsBase {
                 .isEqualTo(total));
     }
 
+    private void assertFixedPageOutput(
+        long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc, Tuple... expected
+    ) {
+        String request = balanceRequest(pid, deptId, startUtc, endUtc);
+        int groupId = outputGroup(webApi.getPatientMonitoringGroups(request)).getId();
+        MonitoringCodeRecordsPB row = pageOutput(request, groupId).stream()
+            .filter(record -> record.getParamCode().equals(FIXED_OUTPUT))
+            .findFirst().orElseThrow();
+        assertThat(row.getRecordValueList()).extracting(MonitoringRecordValPB::getRecordedAtIso8601,
+            record -> record.getValue().getFloatVal()).containsExactly(expected);
+    }
+
+    private List<MonitoringCodeRecordsPB> pageOutput(String request, int groupId) {
+        GetPatientMonitoringRecordsResp response = webApi.getPatientMonitoringRecords(request);
+        assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        return response.getGroupRecordsList().stream()
+            .filter(group -> group.getDeptMonitoringGroupId() == groupId)
+            .findFirst().orElseThrow().getCodeRecordsList();
+    }
+
     private void assertStoredOutput(long pid) {
+        assertHourlyOutput(pid, at(7, 0), at(DAY.plusDays(1), 7, 0),
+            tuple(at(7, 20), 20f), tuple(at(9, 0), 120f), tuple(at(23, 0), 30f));
+        assertDailyOutput(pid, DAY, 170);
+    }
+
+    private void assertHourlyOutput(
+        long pid, LocalDateTime startUtc, LocalDateTime endUtc, Tuple... expected
+    ) {
         List<PatientMonitoringRecord> hourly = records.findByPidAndParamCodeAndEffectiveTimeRange(
-            pid, MonEnums.NET_HOURLY_OUT_CODE, at(7, 0), at(7, 0).plusDays(1));
+            pid, MonEnums.NET_HOURLY_OUT_CODE, startUtc, endUtc);
         assertThat(hourly).extracting(PatientMonitoringRecord::getEffectiveTime,
             record -> ProtoUtils.decodeMonitoringValue(record.getParamValue())
-                .getValue().getFloatVal()).containsExactlyInAnyOrder(
-            tuple(at(7, 20), 20f), tuple(at(9, 0), 120f), tuple(at(23, 0), 30f));
+                .getValue().getFloatVal()).containsExactlyInAnyOrder(expected);
+    }
+
+    private Optional<PatientMonitoringRecord> hourlyOutputAt(long pid, LocalDateTime utc) {
+        return records.findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
+            pid, MonEnums.NET_HOURLY_OUT_CODE, utc);
+    }
+
+    private long assertDailyOutput(long pid, LocalDate date, float total) {
         PatientMonitoringRecordStatsDaily day = dailyStats
             .findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
-                pid, MonEnums.DAILY_TOTAL_OUTPUT_CODE, at(0, 0)).orElseThrow();
+                pid, MonEnums.DAILY_TOTAL_OUTPUT_CODE, at(date, 0, 0)).orElseThrow();
         assertThat(ProtoUtils.decodeGenericValue(day.getParamValue()).getFloatVal())
-            .isEqualTo(170f);
+            .isEqualTo(total);
+        return day.getId();
     }
 
     private String balanceRequest(long pid, int startHour, int endHour) {
         LocalDateTime endUtc = at(endHour, 0);
-        if (endHour <= startHour) endUtc = endUtc.plusDays(1);
+        if (endHour <= startHour) endUtc = at(DAY.plusDays(1), endHour, 0);
+        return balanceRequest(pid, DEPT_ID, at(startHour, 0), endUtc);
+    }
+
+    private String balanceRequest(
+        long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc
+    ) {
         return ProtoUtils.protoToJson(GetPatientMonitoringGroupsReq.newBuilder().setPid(pid)
-            .setDeptId(DEPT_ID).setGroupType(MonEnums.GROUP_TYPE_BALANCE)
-            .setQueryStartIso8601(iso(at(startHour, 0))).setQueryEndIso8601(iso(endUtc))
+            .setDeptId(deptId).setGroupType(MonEnums.GROUP_TYPE_BALANCE)
+            .setQueryStartIso8601(iso(startUtc)).setQueryEndIso8601(iso(endUtc))
             .build());
     }
 
     private LocalDateTime at(int hour, int minute) {
-        return TimeUtils.getUtcFromLocalDateTime(DAY.atTime(hour, minute), config.getZoneId());
+        return at(DAY, hour, minute);
+    }
+
+    private LocalDateTime at(LocalDate date, int hour, int minute) {
+        return TimeUtils.getUtcFromLocalDateTime(date.atTime(hour, minute), config.getZoneId());
     }
 
     private String iso(LocalDateTime utc) {
