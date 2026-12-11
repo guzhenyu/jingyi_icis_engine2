@@ -16,6 +16,7 @@ import org.springframework.stereotype.Component;
 
 import lombok.extern.slf4j.Slf4j;
 
+import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkDataSourcePB;
@@ -171,34 +172,16 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
 
         // 布局准备完成后，由外层在用药锁事务内读取记录并写入汇总。
         return new PreparedBalance(pid, () -> {
-            PatientMonitoringService.GetMonitoringRecordsResult recordsResult =
-                patientMonitoringService.getMonitoringRecordsWithMedicationLock(
-                    pid, deptId, MonEnums.GROUP_TYPE_BALANCE,
-                    window.balanceStartUtc(), window.balanceEndUtc(),
-                    false, groupBetaList, account.autoAcctId()
-                );
-            if (recordsResult.statusCode != StatusCode.OK) {
-                return error(recordsResult.statusCode, "pid: " + pid + ", tableId: " + tableId);
-            }
-
+            List<PatientMonitoringRecord> records = patientMonitoringService
+                .getBalanceRecordsForStatsDayWithMedicationLock(
+                    pid, deptId, window, account.autoAcctId());
             BalanceCalculator.GetGroupRecordsListArgs args =
-                new BalanceCalculator.GetGroupRecordsListArgs(
-                    pid, deptId,
-                    recordsResult.recordsQueryStartUtc,
-                    recordsResult.recordsQueryEndUtc,
-                    recordsResult.balanceStatTimeUtcHistory,
-                    paramMap,
-                    recordsResult.groupBetaList,
-                    recordsResult.recordList,
-                    account.autoAcctId());
-            balanceCalculator.storeGroupRecordsStats(args);
-
-            args.recordList = recordsResult.recordList.stream()
-                .filter(record -> !record.getEffectiveTime().isBefore(window.balanceStartUtc())
-                    && record.getEffectiveTime().isBefore(window.balanceEndUtc()))
-                .toList();
-            args.startTime = window.balanceStartUtc();
-            args.endTime = window.balanceEndUtc();
+                BalanceCalculator.GetGroupRecordsListArgs.builder()
+                    .pid(pid).deptId(deptId)
+                    .startTime(window.balanceStartUtc()).endTime(window.balanceEndUtc())
+                    .paramMap(paramMap).groupBetaList(groupBetaList).recordList(records)
+                    .modifiedBy(account.autoAcctId()).build();
+            balanceCalculator.storeGroupRecordsStats(args, window);
 
             Map<String, MonitoringCodeRecordsPB> codeRecordsByCode =
                 indexCodeRecords(balanceCalculator.getGroupRecordsList(args));

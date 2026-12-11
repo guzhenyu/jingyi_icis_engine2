@@ -272,16 +272,6 @@ public class PatientMonitoringService {
         Long pid, String deptId, int groupType, LocalDateTime startTime, LocalDateTime endTime,
         boolean syncDeviceData, List<MonitoringGroupBetaPB> groupBetaList, String accountId
     ) {
-        return getMonitoringRecords(pid, deptId, groupType, startTime, endTime,
-            syncDeviceData, groupBetaList, accountId,
-            medMonitoringService::getPatientMedMonitoringRecords);
-    }
-
-    private GetMonitoringRecordsResult getMonitoringRecords(
-        Long pid, String deptId, int groupType, LocalDateTime startTime, LocalDateTime endTime,
-        boolean syncDeviceData, List<MonitoringGroupBetaPB> groupBetaList, String accountId,
-        MedicationIntakeWriter intakeWriter
-    ) {
         GetMonitoringRecordsResult result = new GetMonitoringRecordsResult();
 
         // 获取isBalanceGroups
@@ -318,10 +308,8 @@ public class PatientMonitoringService {
             .toList();
         result.customTimePoints = customTimePoints;
 
-        // 在患者用药锁下计算并补写入量，再读取观察项记录。
-        intakeWriter.write(pid, deptId, recordsQueryStartUtc, recordsQueryEndUtc, accountId);
-        result.recordList = recordRepository
-            .findByPidAndEffectiveTimeRange(pid, recordsQueryStartUtc, recordsQueryEndUtc);
+        result.recordList = readRecordsWithMedicationIntake(
+            pid, deptId, recordsQueryStartUtc, recordsQueryEndUtc, accountId);
 
         // 获取设备相关的观察项记录
         if (syncDeviceData) {
@@ -354,6 +342,23 @@ public class PatientMonitoringService {
         }
 
         return result;
+    }
+
+    // 调用方已取得患者用药锁和观察记录锁，按统计日的半开区间补写入量并读取记录。
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<PatientMonitoringRecord> getBalanceRecordsForStatsDayWithMedicationLock(
+        Long pid, String deptId, StatsDayWindow day, String accountId
+    ) {
+        return readRecordsWithMedicationIntake(
+            pid, deptId, day.balanceStartUtc(), day.balanceEndUtc(), accountId);
+    }
+
+    private List<PatientMonitoringRecord> readRecordsWithMedicationIntake(
+        Long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc, String accountId
+    ) {
+        medMonitoringService.getPatientMedMonitoringRecords(
+            pid, deptId, startUtc, endUtc, accountId);
+        return recordRepository.findByPidAndEffectiveTimeRange(pid, startUtc, endUtc);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
@@ -1044,13 +1049,6 @@ public class PatientMonitoringService {
         if (valueMeta == null) return "";
         GenericValuePB genericValue = ValueMetaUtils.convertFloatTo(value, valueMeta);
         return ValueMetaUtils.extractAndFormatParamValue(genericValue, valueMeta) + valueMeta.getUnit();
-    }
-
-    @FunctionalInterface
-    private interface MedicationIntakeWriter {
-        void write(
-            Long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc, String accountId
-        );
     }
 
     public record PreparedMonitoringRecordsQuery(

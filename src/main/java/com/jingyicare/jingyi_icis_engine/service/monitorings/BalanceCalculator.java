@@ -564,7 +564,24 @@ public class BalanceCalculator {
     // 由调用方持患者观察记录锁，保存小时和日汇总。
     @Transactional(propagation = Propagation.MANDATORY)
     public void storeGroupRecordsStats(GetGroupRecordsListArgs args) {
-        if (storeGroupRecordsStats(args, false, List.of())) {
+        storeQueryGroupRecordsStats(args, List.of());
+    }
+
+    // 报表已选定一个统计日，小时汇总只写该窗口，日汇总只写该日。
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void storeGroupRecordsStats(GetGroupRecordsListArgs args, StatsDayWindow day) {
+        if (day.dayMidnightUtc() == null
+            || !day.balanceStartUtc().equals(args.startTime)
+            || !day.balanceEndUtc().equals(args.endTime)) {
+            throw new IllegalArgumentException("Balance records must cover the selected stats day");
+        }
+        storeQueryGroupRecordsStats(args, List.of(day));
+    }
+
+    private void storeQueryGroupRecordsStats(
+        GetGroupRecordsListArgs args, List<StatsDayWindow> days
+    ) {
+        if (storeGroupRecordsStats(args, false, days)) {
             pnrUtils.updateLatestDataTime(
                 args.pid, args.deptId, args.startTime, args.endTime, TimeUtils.getNowUtc());
         }
@@ -670,9 +687,9 @@ public class BalanceCalculator {
             deptMonMetaReader.getMonitoringParam(deptId, dailySumCode);
         if (dailySumParam == null) return;
         ValueMetaPB dailySumValueMeta = dailySumParam.getValueMeta();
-        if (transactionalWrites) {
-            saveResolvedDailyStats(
-                args, days, dailySumCode, dailySumValueMeta, hourlySumValueMeta, sumAtValMap);
+        if (transactionalWrites || !days.isEmpty()) {
+            saveResolvedDailyStats(args, days, dailySumCode, dailySumValueMeta,
+                hourlySumValueMeta, sumAtValMap, transactionalWrites);
             return;
         }
 
@@ -742,7 +759,7 @@ public class BalanceCalculator {
     private void saveResolvedDailyStats(
         GetGroupRecordsListArgs args, List<StatsDayWindow> days, String dailySumCode,
         ValueMetaPB dailyValueMeta, ValueMetaPB hourlyValueMeta,
-        Map<LocalDateTime, GenericValuePB> sumAtValMap
+        Map<LocalDateTime, GenericValuePB> sumAtValMap, boolean transactionalWrites
     ) {
         if (days.isEmpty()) return;
         NavigableMap<LocalDateTime, GenericValuePB> hourlyTotals = new TreeMap<>(sumAtValMap);
@@ -766,9 +783,16 @@ public class BalanceCalculator {
             TimeUtils.getLocalDateTimeFromUtc(lastDayMidnightUtc, ZONE_ID).toLocalDate();
         LocalDateTime endDayExclusive = TimeUtils.getDayMidnightUtc(
             lastDay.plusDays(1), ZoneId.of(ZONE_ID));
-        monitoringRecordUtils.saveDailyStatsInTransaction(
-            days.getFirst().dayMidnightUtc(), endDayExclusive, args.modifiedBy,
-            args.pid, args.deptId, dailySumCode, dailyValueMeta, dailyTotals);
+        LocalDateTime startDayUtc = days.getFirst().dayMidnightUtc();
+        if (transactionalWrites) {
+            monitoringRecordUtils.saveDailyStatsInTransaction(
+                startDayUtc, endDayExclusive, args.modifiedBy,
+                args.pid, args.deptId, dailySumCode, dailyValueMeta, dailyTotals);
+        } else {
+            monitoringRecordUtils.saveDailyStats(
+                startDayUtc, endDayExclusive, args.modifiedBy,
+                args.pid, args.deptId, dailySumCode, dailyValueMeta, dailyTotals);
+        }
     }
 
     public List<BalanceGroupSummaryPB> summarizeBalanceGroups(GetGroupRecordsListArgs args) {
