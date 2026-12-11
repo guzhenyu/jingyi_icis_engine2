@@ -631,7 +631,7 @@ public class WebApiService {
 
     public GetPatientMonitoringGroupsResp getPatientMonitoringGroups(String reqJson) {
         GetPatientMonitoringGroupsResp resp =
-            patientMonMetaService.getPatientMonitoringGroups(reqJson);
+            patientMonMetaService.getPatientMonitoringGroupsForDisplay(reqJson);
         resp = metricService.recordApiMetrics(resp, GetPatientMonitoringGroupsResp::getRt);
         return resp;
     }

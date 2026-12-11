@@ -103,7 +103,7 @@ class PatientMonitoringGroupInitializationTests extends TestsBase {
             .getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertCurrentBindingsAndCustomParam();
         GetPatientMonitoringGroupsResp response =
-            service.getPatientMonitoringGroups(queryRequest(DEPT));
+            service.getPatientMonitoringGroupsForNursingReport(queryRequest(DEPT));
         assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertThat(response.getMonitoringGroupList()).hasSize(1);
         assertThat(response.getMonitoringGroup(0).getParamList())
@@ -165,7 +165,7 @@ class PatientMonitoringGroupInitializationTests extends TestsBase {
         assertThat(patientGroups.findByDeptMonitoringGroupIdAndPidAndIsDeletedFalse(
             currentGroup.getId(), pid)).isEmpty();
         GetPatientMonitoringGroupsResp response =
-            service.getPatientMonitoringGroups(queryRequest(DEPT));
+            service.getPatientMonitoringGroupsForNursingReport(queryRequest(DEPT));
         assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertThat(response.getMonitoringGroupList()).hasSize(1);
         assertThat(response.getMonitoringGroup(0).getId()).isEqualTo(monitoringGroup.getId());
@@ -191,7 +191,7 @@ class PatientMonitoringGroupInitializationTests extends TestsBase {
         assertThat(patientParams.findByPatientMonitoringGroupIdInAndIsDeletedFalse(newIds))
             .isEmpty();
         GetPatientMonitoringGroupsResp response =
-            service.getPatientMonitoringGroups(queryRequest(DEPT));
+            service.getPatientMonitoringGroupsForNursingReport(queryRequest(DEPT));
         assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertThat(response.getMonitoringGroup(0).getParamList())
             .extracting(MonitoringParamPB::getCode).containsExactly(DEFAULT_CODE);
@@ -229,7 +229,8 @@ class PatientMonitoringGroupInitializationTests extends TestsBase {
                 authenticate();
                 try {
                     return switch (operation) {
-                        case GET_GROUPS -> service.getPatientMonitoringGroups(queryRequest(DEPT))
+                        case GET_GROUPS -> service
+                            .getPatientMonitoringGroupsForNursingReport(queryRequest(DEPT))
                             .getRt().getCode();
                         case GET_RECORDS -> recordService
                             .getPatientMonitoringRecords(queryRequest(DEPT)).getRt().getCode();
@@ -290,7 +291,7 @@ class PatientMonitoringGroupInitializationTests extends TestsBase {
                 ready.countDown();
                 try {
                     await(start);
-                    return service.getPatientMonitoringGroups(queryRequest(DEPT));
+                    return service.getPatientMonitoringGroupsForNursingReport(queryRequest(DEPT));
                 } finally {
                     SecurityContextHolder.clearContext();
                 }

@@ -695,7 +695,7 @@ public class PatientTubeServiceTests extends TestsBase {
             .build();
         String patientMonitoringReqJson = ProtoUtils.protoToJson(patientMonitoringReq);
         GetPatientMonitoringGroupsResp monitoringResp = patientMonMetaService
-            .getPatientMonitoringGroups(patientMonitoringReqJson);
+            .getPatientMonitoringGroupsForNursingReport(patientMonitoringReqJson);
         assertThat(monitoringResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
 
         // 确认引流管存在

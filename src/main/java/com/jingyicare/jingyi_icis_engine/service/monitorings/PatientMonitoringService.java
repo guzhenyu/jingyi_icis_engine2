@@ -31,6 +31,7 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceDisplayRangeResolver;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.*;
@@ -52,6 +53,7 @@ public class PatientMonitoringService {
         @Autowired UserQuery userQuery,
         @Autowired PatientReader patientReader,
         @Autowired PatientDrainageReader patientDrainageReader,
+        BalanceDisplayRangeResolver balanceDisplayRangeResolver,
         @Autowired MedicationIntakeService medMonitoringService,
         @Autowired MonitoringConfig monitoringConfig,
         @Autowired DeptMonMetaReader deptMonMetaReader,
@@ -74,6 +76,7 @@ public class PatientMonitoringService {
         this.userQuery = userQuery;
         this.patientReader = patientReader;
         this.patientDrainageReader = patientDrainageReader;
+        this.balanceDisplayRangeResolver = balanceDisplayRangeResolver;
         this.medMonitoringService = medMonitoringService;
         this.monitoringConfig = monitoringConfig;
         this.deptMonMetaReader = deptMonMetaReader;
@@ -116,7 +119,7 @@ public class PatientMonitoringService {
 
     public GetPatientMonitoringRecordsResp getPatientMonitoringRecords(String requestJson) {
         Pair<StatusCode, PreparedMonitoringRecordsQuery> prepared =
-            prepareMonitoringRecordsQuery(requestJson);
+            prepareMonitoringRecordsQuery(requestJson, true);
         if (prepared.getFirst() != StatusCode.OK) {
             return GetPatientMonitoringRecordsResp.newBuilder()
                 .setRt(protoService.getReturnCode(prepared.getFirst()))
@@ -135,6 +138,12 @@ public class PatientMonitoringService {
     // 事务外准备布局，记录处理可以在调用方的业务事务中执行。
     public Pair<StatusCode, PreparedMonitoringRecordsQuery> prepareMonitoringRecordsQuery(
         String requestJson
+    ) {
+        return prepareMonitoringRecordsQuery(requestJson, false);
+    }
+
+    private Pair<StatusCode, PreparedMonitoringRecordsQuery> prepareMonitoringRecordsQuery(
+        String requestJson, boolean useBalanceDisplayRange
     ) {
         GetPatientMonitoringGroupsReq req;
         try {
@@ -181,11 +190,25 @@ public class PatientMonitoringService {
             patientDrainageReader.listParamCodes(
                 pid, queryUtcTimeRange.getFirst(), queryUtcTimeRange.getSecond()
             ) : Collections.emptyList();
-        List<MonitoringGroupBetaPB> groupBetaList = patientMonMetaService
-            .listPatientMonitoringGroups(
+        List<MonitoringGroupBetaPB> displayGroups;
+        List<MonitoringGroupBetaPB> statsGroups;
+        if (useBalanceDisplayRange && groupType == MonEnums.GROUP_TYPE_BALANCE) {
+            Pair<LocalDateTime, LocalDateTime> displayRange =
+                balanceDisplayRangeResolver.resolve(deptId, startTime, endTime);
+            List<String> displayTubeParamCodes = patientDrainageReader.listParamCodes(
+                pid, displayRange.getFirst(), displayRange.getSecond());
+            PatientMonMetaService.BalanceGroups groups = patientMonMetaService
+                .listPatientBalanceGroups(
+                    pid, deptId, displayTubeParamCodes, tubeParamCodes, account.autoAcctId());
+            displayGroups = groups.displayGroups();
+            statsGroups = groups.statsGroups();
+        } else {
+            statsGroups = patientMonMetaService.listPatientMonitoringGroups(
                 pid, deptId, groupType, tubeParamCodes, account.autoAcctId());
+            displayGroups = statsGroups;
+        }
         return new Pair<>(StatusCode.OK, new PreparedMonitoringRecordsQuery(
-            pid, deptId, groupType, startTime, endTime, syncDeviceData, groupBetaList,
+            pid, deptId, groupType, startTime, endTime, syncDeviceData, statsGroups, displayGroups,
             account.autoAcctId()));
     }
 
@@ -199,7 +222,7 @@ public class PatientMonitoringService {
         String accountId = query.accountId();
         GetMonitoringRecordsResult recordsResult = getMonitoringRecordsWithMedicationLock(
             pid, deptId, query.groupType(), startTime, endTime, query.syncDeviceData(),
-            query.groups(), accountId);
+            query.statsGroups(), accountId);
         if (recordsResult.statusCode != StatusCode.OK) {
             log.error("Failed to get monitoring records: {}", recordsResult.statusCode);
             return GetPatientMonitoringRecordsResp.newBuilder()
@@ -228,6 +251,7 @@ public class PatientMonitoringService {
                     record.getEffectiveTime().isBefore(endTime)
                 ).toList();
             args.recordList = recordList;
+            args.groupBetaList = query.displayGroups();
             args.startTime = startTime;
             args.endTime = endTime;
             // 统计汇总
@@ -1036,11 +1060,13 @@ public class PatientMonitoringService {
         LocalDateTime startTime,
         LocalDateTime endTime,
         boolean syncDeviceData,
-        List<MonitoringGroupBetaPB> groups,
+        List<MonitoringGroupBetaPB> statsGroups,
+        List<MonitoringGroupBetaPB> displayGroups,
         String accountId
     ) {
         public PreparedMonitoringRecordsQuery {
-            groups = List.copyOf(groups);
+            statsGroups = List.copyOf(statsGroups);
+            displayGroups = List.copyOf(displayGroups);
         }
     }
 
@@ -1051,6 +1077,7 @@ public class PatientMonitoringService {
     private final UserQuery userQuery;
     private final PatientReader patientReader;
     private final PatientDrainageReader patientDrainageReader;
+    private final BalanceDisplayRangeResolver balanceDisplayRangeResolver;
     private final MedicationIntakeService medMonitoringService;
     private final MonitoringConfig monitoringConfig;
     private final DeptMonMetaReader deptMonMetaReader;

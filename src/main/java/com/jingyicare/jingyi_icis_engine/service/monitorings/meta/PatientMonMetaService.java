@@ -38,9 +38,11 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonMapper;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceDisplayRangeResolver;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
+import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ReturnCodeUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
@@ -57,6 +59,7 @@ public class PatientMonMetaService {
         PatientMonitoringGroupParamRepository patientGroupParamRepository,
         UserQuery userQuery,
         PatientDrainageReader patientDrainageReader,
+        BalanceDisplayRangeResolver balanceDisplayRangeResolver,
         MonEnums monEnums,
         LockExecutor lockExecutor,
         @Value("${monitoring.enable_drainage:true}") boolean enableDrainage,
@@ -69,6 +72,7 @@ public class PatientMonMetaService {
         this.patientGroupParamRepository = patientGroupParamRepository;
         this.userQuery = userQuery;
         this.patientDrainageReader = patientDrainageReader;
+        this.balanceDisplayRangeResolver = balanceDisplayRangeResolver;
         this.monEnums = monEnums;
         this.lockExecutor = lockExecutor;
         this.statusCodeMsgList = config.getText().getStatusCodeMsgList();
@@ -77,7 +81,20 @@ public class PatientMonMetaService {
         this.enableDrainageParams = enableDrainageParams;
     }
 
-    public GetPatientMonitoringGroupsResp getPatientMonitoringGroups(String reqJson) {
+    /** 通用报表按请求时间范围读取分组。 */
+    public GetPatientMonitoringGroupsResp getPatientMonitoringGroupsForNursingReport(
+        String reqJson
+    ) {
+        return getPatientMonitoringGroups(reqJson, false);
+    }
+
+    public GetPatientMonitoringGroupsResp getPatientMonitoringGroupsForDisplay(String reqJson) {
+        return getPatientMonitoringGroups(reqJson, true);
+    }
+
+    private GetPatientMonitoringGroupsResp getPatientMonitoringGroups(
+        String reqJson, boolean useDisplayRange
+    ) {
         GetPatientMonitoringGroupsResp.Builder resp = GetPatientMonitoringGroupsResp.newBuilder();
         GetPatientMonitoringGroupsReq req;
         try {
@@ -111,6 +128,12 @@ public class PatientMonMetaService {
         if (groupType == MonEnums.GROUP_TYPE_BALANCE) {
             LocalDateTime start = TimeUtils.fromIso8601String(req.getQueryStartIso8601(), "UTC");
             LocalDateTime end = TimeUtils.fromIso8601String(req.getQueryEndIso8601(), "UTC");
+            if (useDisplayRange) {
+                Pair<LocalDateTime, LocalDateTime> range =
+                    balanceDisplayRangeResolver.resolve(deptId, start, end);
+                start = range.getFirst();
+                end = range.getSecond();
+            }
             tubeParamCodes = patientDrainageReader.listParamCodes(pid, start, end);
         }
         return resp.setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgList, StatusCode.OK))
@@ -130,6 +153,33 @@ public class PatientMonMetaService {
             List.of(LockKeys.patientMonitoringGroups(pid)),
             () -> loadPatientGroups(pid, deptId, groupType, accountId, paramsByCode.keySet()));
         return toMonitoringGroupBetaPBs(deptId, tubeParamCodes, paramsByCode, groups);
+    }
+
+    public record BalanceGroups(
+        List<MonitoringGroupBetaPB> displayGroups,  // 前端 出入量界面 统计的分组
+        List<MonitoringGroupBetaPB> statsGroups  // 护理记录单 统计的分组
+    ) {}
+
+    public BalanceGroups listPatientBalanceGroups(
+        Long pid, String deptId, List<String> displayTubeCodes, List<String> statsTubeCodes,
+        String accountId
+    ) {
+        if (pid == null || pid <= 0) throw new IllegalArgumentException("pid must be positive");
+
+        Map<String, MonitoringParam> paramsByCode =
+            deptMonMetaReader.listEffectiveMonitoringParams(deptId);
+        List<MonitoringGroupPB> groups = lockExecutor.execute(
+            List.of(LockKeys.patientMonitoringGroups(pid)),
+            () -> loadPatientGroups(pid, deptId, MonEnums.GROUP_TYPE_BALANCE, accountId,
+                paramsByCode.keySet()));
+        List<MonitoringGroupBetaPB> displayGroups = List.copyOf(
+            toMonitoringGroupBetaPBs(deptId, displayTubeCodes, paramsByCode, groups));
+        List<MonitoringGroupBetaPB> statsGroups = displayGroups;
+        if (enableDrainage && !Objects.equals(displayTubeCodes, statsTubeCodes)) {
+            statsGroups = List.copyOf(
+                toMonitoringGroupBetaPBs(deptId, statsTubeCodes, paramsByCode, groups));
+        }
+        return new BalanceGroups(displayGroups, statsGroups);
     }
 
     // 调用方已在当前事务取得本患者的观察项分组锁。
@@ -371,6 +421,7 @@ public class PatientMonMetaService {
     private final PatientMonitoringGroupParamRepository patientGroupParamRepository;
     private final UserQuery userQuery;
     private final PatientDrainageReader patientDrainageReader;
+    private final BalanceDisplayRangeResolver balanceDisplayRangeResolver;
     private final MonEnums monEnums;
     private final LockExecutor lockExecutor;
     private final List<String> statusCodeMsgList;

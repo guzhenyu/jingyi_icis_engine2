@@ -46,7 +46,8 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
     @Override
     public MonitoringReportResult generate(MonitoringReportRequest request) {
         GetPatientMonitoringGroupsResp groupsResp =
-            patientMonMetaService.getPatientMonitoringGroups(request.getRawRequestJson());
+            patientMonMetaService
+                .getPatientMonitoringGroupsForNursingReport(request.getRawRequestJson());
         if (groupsResp.getRt().getCode() != StatusCode.OK.ordinal()) {
             return new MonitoringReportResult(groupsResp.getRt(), 0);
         }

@@ -48,13 +48,15 @@ class StandardMonitoringReportGeneratorTests {
             .shiftStartTime(start).balanceReport(true).build();
         GetPatientMonitoringGroupsResp headerLayout = GetPatientMonitoringGroupsResp.newBuilder()
             .setRt(ok).addMonitoringGroup(MonitoringGroupBetaPB.newBuilder().setId(10)).build();
+        List<MonitoringGroupBetaPB> recordGroups =
+            List.of(MonitoringGroupBetaPB.newBuilder().setId(20).build());
         PatientMonitoringService.PreparedMonitoringRecordsQuery recordLayout =
             new PatientMonitoringService.PreparedMonitoringRecordsQuery(42L, "icu",
                 MonEnums.GROUP_TYPE_BALANCE, start, start.plusHours(4), false,
-                List.of(MonitoringGroupBetaPB.newBuilder().setId(20).build()), "admin");
+                recordGroups, recordGroups, "admin");
         GetPatientMonitoringRecordsResp recordResponse =
             GetPatientMonitoringRecordsResp.newBuilder().setRt(ok).build();
-        when(metadata.getPatientMonitoringGroups("{}")).thenReturn(headerLayout);
+        when(metadata.getPatientMonitoringGroupsForNursingReport("{}")).thenReturn(headerLayout);
         when(records.prepareMonitoringRecordsQuery("{}"))
             .thenReturn(new Pair<>(StatusCode.OK, recordLayout));
         when(records.collectMonitoringRecordsWithMedicationLock(recordLayout))
@@ -79,7 +81,7 @@ class StandardMonitoringReportGeneratorTests {
         assertThat(result.getReturnCode().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertThat(result.getRotationDegree()).isEqualTo(90);
         InOrder order = inOrder(metadata, records, transactionManager, jdbcTemplate, renderer);
-        order.verify(metadata).getPatientMonitoringGroups("{}");
+        order.verify(metadata).getPatientMonitoringGroupsForNursingReport("{}");
         order.verify(records).prepareMonitoringRecordsQuery("{}");
         order.verify(transactionManager).getTransaction(any());
         order.verify(jdbcTemplate).queryForObject(anyString(), eq(String.class), eq(medicationKey));
@@ -95,7 +97,7 @@ class StandardMonitoringReportGeneratorTests {
     void stopsBeforeRecordLayoutWhenHeaderLayoutFails() {
         ReturnCode error = ReturnCode.newBuilder().setCode(StatusCode.PATIENT_NOT_FOUND_VALUE)
             .build();
-        when(metadata.getPatientMonitoringGroups("{}")).thenReturn(
+        when(metadata.getPatientMonitoringGroupsForNursingReport("{}")).thenReturn(
             GetPatientMonitoringGroupsResp.newBuilder().setRt(error).build());
 
         MonitoringReportResult result = createGenerator().generate(
