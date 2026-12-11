@@ -28,6 +28,8 @@ import com.jingyicare.jingyi_icis_engine.service.ProtoConfig;
 import com.jingyicare.jingyi_icis_engine.service.WebApiService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.settings.ShiftDayResolver;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
@@ -36,7 +38,8 @@ public class ConfigShiftServiceTests extends TestsBase {
     @AfterEach
     void cleanUp() {
         SecurityContextHolder.clearContext();
-        jdbcTemplate.update("DELETE FROM balance_stats_shifts WHERE dept_id = ?", DEPT_ID);
+        jdbcTemplate.update("DELETE FROM balance_stats_shifts WHERE dept_id IN (?, ?)",
+            DEPT_ID, OTHER_STATS_DEPT_ID);
         deleteDepartmentSettings(DEPT_ID);
         jdbcTemplate.update("DELETE FROM accounts WHERE account_id = ?", ACCOUNT_ID);
         jdbcTemplate.update("DELETE FROM rbac_accounts WHERE account_id = ?", ACCOUNT_ID);
@@ -93,28 +96,25 @@ public class ConfigShiftServiceTests extends TestsBase {
     }
 
     @Test
-    void balanceHistoryUsesSystemDefaultAndEffectiveBalanceShifts() {
+    void statsDayUsesEffectiveDepartmentVersionAndKeepsClinicalShiftSeparate() {
         insertDepartment(DEPT_ID);
-        int defaultHour = shiftDefaults().getShift(0).getBalanceTimeRange().getStartHour();
         ShiftSettingsPB.Builder deptShift = customShift().toBuilder();
         deptShift.getShiftBuilder(0).getBalanceTimeRangeBuilder()
-            .setStartHour((defaultHour + 1) % 24);
+            .setStartHour(4);
         saveLegacyShift(ProtoUtils.encodeShiftSettings(deptShift.build()));
+        assertThat(getShift(DEPT_ID)).isEqualTo(deptShift.build());
 
-        String zoneId = protoConfig.getConfig().getZoneId();
-        LocalDate effectiveDate = LocalDate.of(2025, 6, 1);
-        int balanceHour = (defaultHour + 2) % 24;
-        jdbcTemplate.update("""
-            INSERT INTO balance_stats_shifts
-                (dept_id, start_hour, mon_start_hour, effective_time, modified_at, is_deleted)
-            VALUES (?, ?, ?, ?, ?, FALSE)
-            """, DEPT_ID, balanceHour, balanceHour,
-            TimeUtils.getUtcFromLocalDateTime(effectiveDate.atStartOfDay(), zoneId),
-            LEGACY_MODIFIED_AT);
+        LocalDate firstDate = LocalDate.of(2025, 6, 1);
+        LocalDate secondDate = LocalDate.of(2025, 9, 1);
+        insertStatsShift(DEPT_ID, firstDate, 6, 7, 9);
+        insertStatsShift(DEPT_ID, secondDate, 10, 11, 13);
+        insertStatsShift(OTHER_STATS_DEPT_ID, firstDate, 14, 15, 10);
 
-        assertThat(shiftUtils.getBalanceStatTimeUtcHistory(DEPT_ID)).containsExactly(
-            TimeUtils.getUtcFromLocalDateTime(TimeUtils.getMin().withHour(defaultHour), zoneId),
-            TimeUtils.getUtcFromLocalDateTime(effectiveDate.atTime(balanceHour, 0), zoneId));
+        assertStatsDayWindow(DEPT_ID, firstDate.minusDays(1), 8, 8, 12);
+        assertStatsDayWindow(DEPT_ID, firstDate, 6, 7, 9);
+        assertStatsDayWindow(DEPT_ID, secondDate.minusDays(1), 6, 7, 9);
+        assertStatsDayWindow(DEPT_ID, secondDate, 10, 11, 13);
+        assertStatsDayWindow(OTHER_STATS_DEPT_ID, secondDate, 14, 15, 10);
     }
 
     @ParameterizedTest
@@ -240,7 +240,37 @@ public class ConfigShiftServiceTests extends TestsBase {
             .build());
     }
 
+    private void insertStatsShift(
+        String deptId, LocalDate effectiveDate, int balanceHour, int monitoringHour, int halfHours
+    ) {
+        jdbcTemplate.update("""
+            INSERT INTO balance_stats_shifts
+                (dept_id, start_hour, mon_start_hour, half_day_shift_hours, effective_time,
+                 modified_at, is_deleted)
+            VALUES (?, ?, ?, ?, ?, ?, FALSE)
+            """, deptId, balanceHour, monitoringHour, halfHours,
+            utcAt(effectiveDate, 0), LEGACY_MODIFIED_AT);
+    }
+
+    private void assertStatsDayWindow(
+        String deptId, LocalDate date, int balanceHour, int monitoringHour, int halfHours
+    ) {
+        LocalDate nextDate = date.plusDays(1);
+        StatsDayWindow expected = new StatsDayWindow(utcAt(date, 0),
+            utcAt(date, monitoringHour), utcAt(nextDate, monitoringHour),
+            utcAt(date, balanceHour), utcAt(nextDate, balanceHour),
+            balanceHour, monitoringHour, halfHours);
+        assertThat(statsDayWindowResolver.resolveByDate(date, deptId))
+            .as("%s / %s", deptId, date).isEqualTo(expected);
+    }
+
+    private LocalDateTime utcAt(LocalDate date, int hour) {
+        return TimeUtils.getUtcFromLocalDateTime(date.atTime(hour, 0),
+            protoConfig.getConfig().getZoneId());
+    }
+
     private static final String DEPT_ID = "shift-settings-tests";
+    private static final String OTHER_STATS_DEPT_ID = "shift-settings-other-stats-tests";
     private static final String ACCOUNT_ID = "shift-settings-user";
     private static final int FUNCTION_ID = SystemSettingFunctionId.GET_SHIFT_VALUE;
     private static final DeptSystemSettingsId SETTING_ID =
@@ -248,9 +278,9 @@ public class ConfigShiftServiceTests extends TestsBase {
     private static final String LOCK_KEY = LockKeys.deptSystemSettings(DEPT_ID, FUNCTION_ID);
     private static final LocalDateTime LEGACY_MODIFIED_AT = LocalDateTime.of(2020, 1, 1, 0, 0);
 
-    @Autowired private ConfigShiftUtils shiftUtils;
     @Autowired private ProtoConfig protoConfig;
     @Autowired private WebApiService webApiService;
     @Autowired private DeptSystemSettingsRepository settingsRepo;
     @Autowired private JdbcTemplate jdbcTemplate;
+    @Autowired private StatsDayWindowResolver statsDayWindowResolver;
 }

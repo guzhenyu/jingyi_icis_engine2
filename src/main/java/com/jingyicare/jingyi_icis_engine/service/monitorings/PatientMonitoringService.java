@@ -39,7 +39,6 @@ import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.PatientNursingReportInvalidationService;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingService;
-import com.jingyicare.jingyi_icis_engine.service.settings.ShiftDayResolver;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
 import com.jingyicare.jingyi_icis_engine.service.tubes.*;
@@ -100,7 +99,6 @@ public class PatientMonitoringService {
         public boolean isBalanceGroups;
         public LocalDateTime recordsQueryStartUtc;
         public LocalDateTime recordsQueryEndUtc;
-        public List<LocalDateTime> balanceStatTimeUtcHistory;
         public List<MonitoringGroupBetaPB> groupBetaList;
         public List<PatientMonitoringTimePointPB> customTimePoints;
         public List<PatientMonitoringRecord> recordList;
@@ -110,7 +108,6 @@ public class PatientMonitoringService {
             this.isBalanceGroups = false;
             this.recordsQueryStartUtc = null;
             this.recordsQueryEndUtc = null;
-            this.balanceStatTimeUtcHistory = new ArrayList<>();
             this.groupBetaList = new ArrayList<>();
             this.customTimePoints = new ArrayList<>();
             this.recordList = new ArrayList<>();
@@ -257,16 +254,11 @@ public class PatientMonitoringService {
         }
 
         // 获取分组数据
-        BalanceCalculator.GetGroupRecordsListArgs args = new BalanceCalculator.GetGroupRecordsListArgs(
-            pid, deptId,
-            recordsResult.recordsQueryStartUtc,
-            recordsResult.recordsQueryEndUtc,
-            recordsResult.balanceStatTimeUtcHistory,
-            deptMonMetaReader.getMonitoringParams(deptId),
-            recordsResult.groupBetaList,
-            recordsResult.recordList,
-            accountId
-        );
+        BalanceCalculator.GetGroupRecordsListArgs args =
+            new BalanceCalculator.GetGroupRecordsListArgs(pid, deptId,
+                recordsResult.recordsQueryStartUtc, recordsResult.recordsQueryEndUtc,
+                deptMonMetaReader.getMonitoringParams(deptId), recordsResult.groupBetaList,
+                recordsResult.recordList, accountId);
         List<MonitoringGroupRecordsPB> groupRecordsList = null;
         if (balancePlan != null) {
             balanceCalculator.storeGroupRecordsStats(args, balancePlan.statsDays());
@@ -1045,40 +1037,6 @@ public class PatientMonitoringService {
     private Optional<ValueMetaPB> fetchValueMeta(String deptId, String paramCode) {
         return Optional.ofNullable(deptMonMetaReader.getMonitoringParams(deptId).get(paramCode))
             .map(MonitoringParamPB::getValueMeta);
-    }
-
-    private List<LocalDateTime> getBalanceStatsDates(
-        ShiftSettingsPB shiftSettings,
-        List<Pair<LocalDateTime, Integer>> balanceDailyShiftHours,
-        LocalDateTime effectiveTimeUtc
-    ) {
-        List<LocalDateTime> balanceLocalMidnightUtcList = new ArrayList<>();
-
-        for (Pair<LocalDateTime, Integer> shift : balanceDailyShiftHours) {
-            LocalDateTime shiftStartUtc = shift.getFirst();
-            int shiftStartHour = shift.getSecond();
-            // if ((shiftStartUtc + shiftStartHour) <= effectiveTimeUtc &&
-            //     effectiveTimeUtc < (shiftStartUtc + shiftStartHour + 24 hours))
-            // )
-            if (!shiftStartUtc.plusHours(shiftStartHour).isAfter(effectiveTimeUtc) && 
-                effectiveTimeUtc.isBefore(shiftStartUtc.plusDays(1).plusHours(shiftStartHour))
-            ) {
-                balanceLocalMidnightUtcList.add(shiftStartUtc);
-            }
-
-            // if ((effectiveTimeUtc - shiftStartUtc) >= 48h) break;
-            if (shiftStartUtc.plusDays(2).isBefore(effectiveTimeUtc)) {
-                break;
-            }
-        }
-
-        if (balanceLocalMidnightUtcList.isEmpty()) {
-            LocalDateTime defaultMidnightUtc = ShiftDayResolver.getShiftDayLocalMidnightAsUtc(
-                shiftSettings, effectiveTimeUtc, ZONE_ID
-            );
-            balanceLocalMidnightUtcList.add(defaultMidnightUtc);
-        }
-        return balanceLocalMidnightUtcList;
     }
 
     private String getValueStr(float value, ValueMetaPB valueMeta) {

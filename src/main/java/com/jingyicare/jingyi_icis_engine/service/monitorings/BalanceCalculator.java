@@ -48,7 +48,6 @@ public class BalanceCalculator {
         public String deptId;
         public LocalDateTime startTime;
         public LocalDateTime endTime;
-        public List<LocalDateTime> balanceStatTimeUtcHistory;
         public Map<String, MonitoringParamPB> paramMap;
         public List<MonitoringGroupBetaPB> groupBetaList;
         public List<PatientMonitoringRecord> recordList;
@@ -561,12 +560,6 @@ public class BalanceCalculator {
         return groupRecordsBuilder.build();
     }
 
-    // 由调用方持患者观察记录锁，保存小时和日汇总。
-    @Transactional(propagation = Propagation.MANDATORY)
-    public void storeGroupRecordsStats(GetGroupRecordsListArgs args) {
-        storeQueryGroupRecordsStats(args, List.of(), StatsWriteMode.LEGACY_QUERY);
-    }
-
     // 报表已选定一个统计日，小时汇总只写该窗口，日汇总只写该日。
     @Transactional(propagation = Propagation.MANDATORY)
     public void storeGroupRecordsStats(GetGroupRecordsListArgs args, StatsDayWindow day) {
@@ -575,19 +568,19 @@ public class BalanceCalculator {
             || !day.balanceEndUtc().equals(args.endTime)) {
             throw new IllegalArgumentException("Balance records must cover the selected stats day");
         }
-        storeQueryGroupRecordsStats(args, List.of(day), StatsWriteMode.RESOLVED_QUERY);
+        storeQueryGroupRecordsStats(args, List.of(day));
     }
 
     // 页面可命中多个统计日，也可以只重算空档内的小时汇总。
     @Transactional(propagation = Propagation.MANDATORY)
     public void storeGroupRecordsStats(GetGroupRecordsListArgs args, List<StatsDayWindow> days) {
-        storeQueryGroupRecordsStats(args, days, StatsWriteMode.RESOLVED_QUERY);
+        storeQueryGroupRecordsStats(args, days);
     }
 
     private void storeQueryGroupRecordsStats(
-        GetGroupRecordsListArgs args, List<StatsDayWindow> days, StatsWriteMode mode
+        GetGroupRecordsListArgs args, List<StatsDayWindow> days
     ) {
-        if (storeGroupRecordsStats(args, days, mode)) {
+        if (storeGroupRecordsStats(args, days, StatsWriteMode.QUERY)) {
             pnrUtils.updateLatestDataTime(
                 args.pid, args.deptId, args.startTime, args.endTime, TimeUtils.getNowUtc());
         }
@@ -616,6 +609,7 @@ public class BalanceCalculator {
                 )
             ));
 
+        boolean transactionalWrites = mode == StatsWriteMode.MEDICATION_REBUILD;
         boolean sumRecordsUpdated = false;
         for (MonitoringGroupBetaPB groupBeta : args.groupBetaList) {
             // 提取元数据
@@ -645,7 +639,7 @@ public class BalanceCalculator {
                 .build();
 
             // 存储小时合计值
-            boolean hourlySumUpdated = mode == StatsWriteMode.MEDICATION_REBUILD
+            boolean hourlySumUpdated = transactionalWrites
                 ? monitoringRecordUtils.saveBalanceSumRecordsInTransaction(
                     args.startTime, args.endTime, args.modifiedBy, args.pid, args.deptId,
                     hourlySumCode, hourlySumValueMeta, sumAtValMap)
@@ -656,7 +650,7 @@ public class BalanceCalculator {
 
             // 存储对应的日平衡量
             sumDailyBalanceStats(
-                args, hourlySumCode, hourlySumValueMeta, sumAtValMap, mode, days);
+                args, days, hourlySumCode, hourlySumValueMeta, sumAtValMap, transactionalWrites);
         }
         return sumRecordsUpdated;
     }
@@ -670,19 +664,11 @@ public class BalanceCalculator {
     }
 
     private void sumDailyBalanceStats(
-        GetGroupRecordsListArgs args, String hourlySumCode, ValueMetaPB hourlySumValueMeta,
-        Map<LocalDateTime, GenericValuePB> sumAtValMap, StatsWriteMode mode,
-        List<StatsDayWindow> days
+        GetGroupRecordsListArgs args, List<StatsDayWindow> days, String hourlySumCode,
+        ValueMetaPB hourlySumValueMeta, Map<LocalDateTime, GenericValuePB> sumAtValMap,
+        boolean transactionalWrites
     ) {
-        // 从args中提取关键参数
-        Long pid = args.pid;
-        String deptId = args.deptId;
-        LocalDateTime startTimeUtc = args.startTime;
-        LocalDateTime endTimeUtc = args.endTime;
-        List<LocalDateTime> statsUtcs = args.balanceStatTimeUtcHistory;
-        String modifiedBy = args.modifiedBy;
-
-        // 获取每日合计的paramCode和ValueMetaPB
+        if (days.isEmpty()) return;
         String dailySumCode = switch (hourlySumCode) {
             case MonEnums.NET_HOURLY_IN_CODE -> MonEnums.DAILY_TOTAL_INTAKE_CODE;
             case MonEnums.NET_HOURLY_OUT_CODE -> MonEnums.DAILY_TOTAL_OUTPUT_CODE;
@@ -690,84 +676,10 @@ public class BalanceCalculator {
         };
         if (dailySumCode == null) return;
         MonitoringParamPB dailySumParam =
-            deptMonMetaReader.getMonitoringParam(deptId, dailySumCode);
+            deptMonMetaReader.getMonitoringParam(args.deptId, dailySumCode);
         if (dailySumParam == null) return;
         ValueMetaPB dailySumValueMeta = dailySumParam.getValueMeta();
-        if (mode != StatsWriteMode.LEGACY_QUERY) {
-            saveResolvedDailyStats(args, days, dailySumCode, dailySumValueMeta, hourlySumValueMeta,
-                sumAtValMap, mode == StatsWriteMode.MEDICATION_REBUILD);
-            return;
-        }
 
-        // 初始化每日合计Map, 将每小时合计转换为每日合计
-        Map<LocalDateTime/*localMidnightUtc*/, Float> dailySumMap = new HashMap<>();
-
-        List<Pair<LocalDateTime, GenericValuePB>> hourlySumList = new ArrayList<>();
-        for (Map.Entry<LocalDateTime, GenericValuePB> entry : sumAtValMap.entrySet()) {
-            hourlySumList.add(new Pair<>(entry.getKey(), entry.getValue()));
-        }
-        hourlySumList.sort(Comparator.comparing(Pair::getFirst));
-
-        // timeUtc => timeLocal => timeLocalMidnight => timeMidnightUtc
-        LocalDateTime startTimeLocal = TimeUtils.getLocalDateTimeFromUtc(startTimeUtc, ZONE_ID);
-        LocalDateTime startTimeLocalMidnight = TimeUtils.truncateToDay(startTimeLocal);
-        LocalDateTime startTimeMidnightUtc = TimeUtils.getUtcFromLocalDateTime(startTimeLocalMidnight, ZONE_ID);
-        LocalDateTime endTimeLocal = TimeUtils.getLocalDateTimeFromUtc(endTimeUtc, ZONE_ID);
-        LocalDateTime endTimeLocalMidnight = TimeUtils.truncateToDay(endTimeLocal);
-        LocalDateTime endTimeMidnightUtc = TimeUtils.getUtcFromLocalDateTime(endTimeLocalMidnight, ZONE_ID);
-
-        // 统计[startTimeLocalMidnight, endTimeLocalMidnight)之间的每日合计，移动statsUtcIdx和hourlySumIdx到合适的位置
-        LocalDateTime timeLocalMidnight = startTimeLocalMidnight;
-        LocalDateTime timeMidnightUtc = TimeUtils.getUtcFromLocalDateTime(timeLocalMidnight, ZONE_ID);
-        int statsUtcIdx = 0, statsUtcSize = statsUtcs.size();
-        int hourlySumIdx = 0, hourlySumSize = hourlySumList.size();
-        while (timeLocalMidnight.isBefore(endTimeLocalMidnight)) {
-            // 移动 statsUtcIdx 到合适的位置，推算 timeLocalMidnight 对应的统计开始小时数
-            while (statsUtcIdx < statsUtcSize - 1) {
-                LocalDateTime nextStatsUtc = statsUtcs.get(statsUtcIdx + 1);
-                LocalDateTime nextStatsLocal = TimeUtils.getLocalDateTimeFromUtc(nextStatsUtc, ZONE_ID);
-                LocalDateTime nextStatsLocalMidnight = TimeUtils.truncateToDay(nextStatsLocal);
-                if (!timeLocalMidnight.isBefore(nextStatsLocalMidnight)) statsUtcIdx++;
-                else break;
-            }
-            LocalDateTime statsUtc = statsUtcs.get(statsUtcIdx);
-            int startHours = TimeUtils.getLocalDateTimeFromUtc(statsUtc, ZONE_ID).getHour();
-            LocalDateTime statsStartUtc = TimeUtils.getUtcFromLocalDateTime(
-                timeLocalMidnight.withHour(startHours), ZONE_ID);
-
-            // 移动 hourlySumIdx 到 statsStartUtc 对应的位置
-            while (hourlySumIdx < hourlySumSize) {
-                if (hourlySumList.get(hourlySumIdx).getFirst().isBefore(statsStartUtc)) hourlySumIdx++;
-                else break;
-            }
-            if (hourlySumIdx >= hourlySumSize) break;
-
-            // 统计 dailySumMap
-            float dailySum = 0;
-            LocalDateTime statsEndUtc = TimeUtils.getUtcFromLocalDateTime(
-                timeLocalMidnight.plusDays(1).withHour(startHours), ZONE_ID);
-            for (int sumIdx = hourlySumIdx;
-                sumIdx < hourlySumSize && hourlySumList.get(sumIdx).getFirst().isBefore(statsEndUtc);
-                sumIdx++
-            ) {
-                GenericValuePB hourlySum = hourlySumList.get(sumIdx).getSecond();
-                dailySum += ValueMetaUtils.convertToFloat(hourlySum, hourlySumValueMeta);
-            }
-            dailySumMap.put(timeMidnightUtc, dailySum);
-            timeLocalMidnight = timeLocalMidnight.plusDays(1);
-            timeMidnightUtc = TimeUtils.getUtcFromLocalDateTime(timeLocalMidnight, ZONE_ID);
-        }
-        monitoringRecordUtils.saveDailyStats(
-            startTimeMidnightUtc, endTimeMidnightUtc, modifiedBy, pid, deptId,
-            dailySumCode, dailySumValueMeta, dailySumMap);
-    }
-
-    private void saveResolvedDailyStats(
-        GetGroupRecordsListArgs args, List<StatsDayWindow> days, String dailySumCode,
-        ValueMetaPB dailyValueMeta, ValueMetaPB hourlyValueMeta,
-        Map<LocalDateTime, GenericValuePB> sumAtValMap, boolean transactionalWrites
-    ) {
-        if (days.isEmpty()) return;
         NavigableMap<LocalDateTime, GenericValuePB> hourlyTotals = new TreeMap<>(sumAtValMap);
         Map<LocalDateTime, Float> dailyTotals = new HashMap<>();
         for (StatsDayWindow day : days) {
@@ -780,7 +692,7 @@ public class BalanceCalculator {
                 hourlyTotals.subMap(startUtc, true, endUtc, false).values();
             if (!transactionalWrites && dayValues.isEmpty()) continue;
             for (GenericValuePB value : dayValues) {
-                dailyTotal += ValueMetaUtils.convertToFloat(value, hourlyValueMeta);
+                dailyTotal += ValueMetaUtils.convertToFloat(value, hourlySumValueMeta);
             }
             dailyTotals.put(day.dayMidnightUtc(), dailyTotal);
         }
@@ -794,18 +706,18 @@ public class BalanceCalculator {
         if (transactionalWrites) {
             monitoringRecordUtils.saveDailyStatsInTransaction(
                 startDayUtc, endDayExclusive, args.modifiedBy,
-                args.pid, args.deptId, dailySumCode, dailyValueMeta, dailyTotals);
+                args.pid, args.deptId, dailySumCode, dailySumValueMeta, dailyTotals);
         } else {
             Set<LocalDateTime> selectedDays = days.stream().map(StatsDayWindow::dayMidnightUtc)
                 .collect(Collectors.toSet());
             monitoringRecordUtils.saveDailyStatsForDates(
                 startDayUtc, endDayExclusive, args.modifiedBy,
-                args.pid, args.deptId, dailySumCode, dailyValueMeta, dailyTotals, selectedDays);
+                args.pid, args.deptId, dailySumCode, dailySumValueMeta, dailyTotals, selectedDays);
         }
     }
 
     private enum StatsWriteMode {
-        LEGACY_QUERY, RESOLVED_QUERY, MEDICATION_REBUILD
+        QUERY, MEDICATION_REBUILD
     }
 
     public List<BalanceGroupSummaryPB> summarizeBalanceGroups(GetGroupRecordsListArgs args) {

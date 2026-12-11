@@ -282,19 +282,6 @@ public class MonitoringRecordUtils {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public void saveDailyStats(
-        LocalDateTime startTime, LocalDateTime endTime, String modifiedBy,
-        Long pid, String deptId, String paramCode, ValueMetaPB valueMeta,
-        Map<LocalDateTime, Float> dailyMap
-    ) {
-        if (!validateDailyStatsParams(startTime, endTime, modifiedBy, pid, deptId, paramCode, valueMeta, dailyMap)) return;
-
-        List<PatientMonitoringRecordStatsDaily> existing =
-            dailyStatsRepo.findByPidAndParamCodeAndTimeBetween(pid, paramCode, startTime, endTime);
-        saveDailyStatsChanges(existing, modifiedBy, pid, deptId, paramCode, valueMeta, dailyMap);
-    }
-
-    @Transactional(propagation = Propagation.MANDATORY)
     public void saveDailyStatsForDates(
         LocalDateTime startTime, LocalDateTime endTime, String modifiedBy,
         Long pid, String deptId, String paramCode, ValueMetaPB valueMeta,

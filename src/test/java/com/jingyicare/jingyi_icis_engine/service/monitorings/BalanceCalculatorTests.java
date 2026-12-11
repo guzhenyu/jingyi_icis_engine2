@@ -1007,9 +1007,9 @@ public class BalanceCalculatorTests extends TestsBase {
 
         final LocalDateTime startTime = LocalDateTime.of(2024, 11, 20, 0, 0);
         final LocalDateTime endTime = LocalDateTime.of(2024, 11, 20, 23, 59);
-        BalanceCalculator.GetGroupRecordsListArgs args = new BalanceCalculator.GetGroupRecordsListArgs(
-            pid, deptId, startTime, endTime, new ArrayList<>(), paramMap, groupBetaList, recordList, "testUser"
-        );
+        BalanceCalculator.GetGroupRecordsListArgs args =
+            new BalanceCalculator.GetGroupRecordsListArgs(
+                pid, deptId, startTime, endTime, paramMap, groupBetaList, recordList, "testUser");
         List<MonitoringGroupRecordsPB> groupRecordsList = balanceCalculator.getGroupRecordsList(args);
 
         assertThat(groupRecordsList).hasSize(3);

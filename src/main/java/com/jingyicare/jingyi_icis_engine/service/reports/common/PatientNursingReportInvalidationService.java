@@ -17,7 +17,6 @@ import com.jingyicare.jingyi_icis_engine.entity.reports.PatientNursingReport;
 import com.jingyicare.jingyi_icis_engine.repository.reports.PatientNursingReportRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
-import com.jingyicare.jingyi_icis_engine.utils.Consts;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
@@ -82,23 +81,6 @@ public class PatientNursingReportInvalidationService {
             TimeUtils.getDayMidnightUtc(day.minusDays(1), zone),
             TimeUtils.getDayMidnightUtc(day, zone)
         );
-    }
-
-    // AH2 分页和护理快捷项仍使用旧切点定位单个统计日。
-    public LocalDateTime getMidnightUtc(
-        List<LocalDateTime> deptBalanceStatsUtcs, LocalDateTime inputUtc
-    ) {
-        LocalDateTime cutoffUtc = null;
-        for (LocalDateTime cutoff : deptBalanceStatsUtcs) {
-            if (!inputUtc.isBefore(cutoff)) cutoffUtc = cutoff;
-        }
-        int startHour = cutoffUtc == null ? Consts.DEFAULT_SHIFT_START_HOUR
-            : TimeUtils.getLocalDateTimeFromUtc(cutoffUtc, zone.getId()).getHour();
-        LocalDateTime inputLocal = TimeUtils.getLocalDateTimeFromUtc(inputUtc, zone.getId());
-        LocalDate day = inputLocal.toLocalDate();
-        if (inputLocal.getHour() < startHour) day = day.minusDays(1);
-        LocalDateTime startLocal = day.atTime(startHour, 0).atZone(zone).toLocalDateTime();
-        return TimeUtils.getUtcFromLocalDateTime(TimeUtils.truncateToDay(startLocal), zone.getId());
     }
 
     private final ZoneId zone;

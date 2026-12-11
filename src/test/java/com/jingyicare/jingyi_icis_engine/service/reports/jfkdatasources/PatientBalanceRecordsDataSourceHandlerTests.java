@@ -118,7 +118,6 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
             BalanceCalculator.GetGroupRecordsListArgs args = invocation.getArgument(0);
             assertThat(args.startTime).isEqualTo(balanceStart);
             assertThat(args.endTime).isEqualTo(balanceEnd);
-            assertThat(args.balanceStatTimeUtcHistory).isNullOrEmpty();
             assertThat(args.groupBetaList).isSameAs(groups);
             assertThat(args.recordList).isSameAs(records);
             return null;
