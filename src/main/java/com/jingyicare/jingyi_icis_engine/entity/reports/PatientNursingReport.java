@@ -5,6 +5,7 @@ import jakarta.persistence.*;
 
 import lombok.*;
 
+/** 旧护理单缓存的持久化模型，后续由 patient_snapshots 承接。 */
 @Data
 @NoArgsConstructor
 @AllArgsConstructor

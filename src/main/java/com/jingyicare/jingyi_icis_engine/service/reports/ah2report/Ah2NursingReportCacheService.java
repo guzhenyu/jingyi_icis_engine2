@@ -12,6 +12,10 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.Ah2PageDataP
 import com.jingyicare.jingyi_icis_engine.repository.reports.PatientNursingReportRepository;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 
+/**
+ * 安徽二院 AH2 写入旧护理单缓存的入口。迁移到 patient_snapshots 时，
+ * 在报表模块内同步切换缓存读取、写入和失效，继续使用同一患者的事务与锁约定。
+ */
 @Component
 public class Ah2NursingReportCacheService {
     public Ah2NursingReportCacheService(

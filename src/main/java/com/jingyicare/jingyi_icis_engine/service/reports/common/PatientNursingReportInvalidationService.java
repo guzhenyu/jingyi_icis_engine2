@@ -20,6 +20,10 @@ import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowRe
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
+/**
+ * 业务模块通知旧护理单缓存失效的入口。目前使用 patient_nursing_reports，
+ * 后续由 patient_snapshots 承接。调用方传入受影响的时间或日期，持久化和失效日期映射由本模块处理。
+ */
 @Component
 public class PatientNursingReportInvalidationService {
     public PatientNursingReportInvalidationService(

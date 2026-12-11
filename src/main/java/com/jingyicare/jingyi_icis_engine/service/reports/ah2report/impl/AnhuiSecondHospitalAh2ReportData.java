@@ -265,7 +265,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         ctx.medOrderGroupSettings = settingsStore.getMedOrderGroupSettingsPB(deptId);
         int doseDecimalPlaces = Math.max(0, ctx.medOrderGroupSettings.getDoseDecimalPlaces());
 
-        // 获取病人护理单明细
+        // 读取旧护理单缓存。迁移到 patient_snapshots 时，由缓存服务提供日数据。
         Map<LocalDateTime, PatientNursingReport> cachedReports = new HashMap<>();
         for (PatientNursingReport pnr : pnrRepo.findByPid(pid)) {
             if (pnr.getLastProcessedAt() == null) continue;

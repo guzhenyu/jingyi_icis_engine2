@@ -185,6 +185,7 @@ public final class LockKeys {
     }
 
     // 同一患者各统计日的护理单缓存写入和失效共用此锁。
+    // patient_nursing_reports 迁移到 patient_snapshots 时，统一切换缓存写入与失效的锁计划。
     public static String patientNursingReport(long pid) {
         if (pid <= 0) {
             throw new IllegalArgumentException("pid must be positive");
