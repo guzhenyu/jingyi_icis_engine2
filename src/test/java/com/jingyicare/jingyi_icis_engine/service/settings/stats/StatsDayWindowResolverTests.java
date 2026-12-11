@@ -185,6 +185,28 @@ class StatsDayWindowResolverTests {
         verifyNoMoreInteractions(reader);
     }
 
+    @ParameterizedTest
+    @CsvSource({"2026-10-23, 0, 6, 7, 9", "2026-10-24, 1, 10, 11, 6"})
+    void shouldResolveLocalDateUsingItsOwnNextMidnight(
+        LocalDate date, int dayOffset, int balanceHour, int monitoringHour, int halfHours
+    ) {
+        LocalDateTime cutoff = ANCHOR.plusDays(1);
+        configure(cutoff.minusNanos(1), shift(6, 7, 9));
+        configure(cutoff, shift(10, 11, 6));
+
+        StatsDayWindow window = resolver.resolveByDate(date, DEPT);
+
+        LocalDateTime midnightUtc = ANCHOR.plusDays(dayOffset);
+        assertThat(window.dayMidnightUtc()).isEqualTo(midnightUtc);
+        assertThat(window.balanceStartUtc()).isEqualTo(midnightUtc.plusHours(balanceHour));
+        assertThat(window.balanceEndUtc())
+            .isEqualTo(midnightUtc.plusDays(1).plusHours(balanceHour));
+        assertThat(window.monitoringStartUtc()).isEqualTo(midnightUtc.plusHours(monitoringHour));
+        assertThat(window.halfDayShiftHours()).isEqualTo(halfHours);
+        verify(reader).listActiveByDept(DEPT);
+        verifyNoMoreInteractions(reader);
+    }
+
     @Test
     void shouldReturnEmptyBatchWithoutQueryingConfiguration() {
         assertThat(resolver.resolve(List.of(), DEPT)).isEmpty();
@@ -323,6 +345,115 @@ class StatsDayWindowResolverTests {
             .isThrownBy(() -> resolver.resolveBalanceStartsUtc(DEPT, Arrays.asList(ANCHOR, null)));
         assertThatIllegalArgumentException()
             .isThrownBy(() -> resolver.resolveBalanceStartsUtc(" ", List.of()));
+        verifyNoMoreInteractions(reader);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "6, 5, 0", "6, 6, 0|1", "6, 7, 0|1", "6, 8, 1",
+        "10, 8, ''", "10, 9, ''", "10, 10, 1"
+    })
+    void shouldFindBalanceWindowsAtAnInstantAroundAConfigurationChange(
+        int newHour, int localHour, String expectedDayOffsets
+    ) {
+        LocalDateTime nextDay = ANCHOR.plusDays(1);
+        configure(ANCHOR, shift(8, 8, 12));
+        configure(nextDay, shift(newHour, 6, 12));
+
+        assertThat(resolver.resolveBalanceWindowsAt(nextDay.plusHours(localHour), DEPT))
+            .extracting(StatsDayWindow::dayMidnightUtc)
+            .containsExactlyElementsOf(midnightsForOffsets(expectedDayOffsets));
+        verify(reader).listActiveByDept(DEPT);
+        verifyNoMoreInteractions(reader);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "8, 2026-10-23T14:00, 2026-10-24T00:00, 0",
+        "6, 2026-10-23T21:00, 2026-10-23T22:00, 0",
+        "6, 2026-10-23T22:00, 2026-10-24T00:00, 0|1",
+        "6, 2026-10-24T00:00, 2026-10-24T22:00, 1",
+        "6, 2026-10-23T23:00, 2026-10-26T22:00, 0|1|2|3",
+        "10, 2026-10-24T00:00, 2026-10-24T02:00, ''",
+        "10, 2026-10-23T23:00, 2026-10-24T03:00, 0|1"
+    })
+    void shouldFindOnlyBalanceWindowsOverlappingAHalfOpenRange(
+        int newHour, LocalDateTime start, LocalDateTime end, String expectedDayOffsets
+    ) {
+        configure(ANCHOR, shift(8, 8, 12));
+        configure(ANCHOR.plusDays(1), shift(newHour, 6, 12));
+
+        assertThat(resolver.resolveBalanceWindowsOverlapping(DEPT, start, end))
+            .extracting(StatsDayWindow::dayMidnightUtc)
+            .containsExactlyElementsOf(midnightsForOffsets(expectedDayOffsets));
+        verify(reader).listActiveByDept(DEPT);
+        verifyNoMoreInteractions(reader);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "2026-03-08T05:00, 2026-03-09T04:00, 23",
+        "2026-11-01T04:00, 2026-11-02T05:00, 25"
+    })
+    void shouldRespectLocalBalanceWindowBoundsAcrossDaylightSavingTime(
+        LocalDateTime start, LocalDateTime end, long hours
+    ) {
+        configureEveryDay(shift(0, 0, 12));
+
+        List<StatsDayWindow> windows = resolverForZone("America/New_York")
+            .resolveBalanceWindowsOverlapping(DEPT, start, end);
+
+        assertThat(windows).singleElement().satisfies(window -> {
+            assertThat(window.balanceStartUtc()).isEqualTo(start);
+            assertThat(window.balanceEndUtc()).isEqualTo(end);
+            assertThat(Duration.between(window.balanceStartUtc(), window.balanceEndUtc()))
+                .isEqualTo(Duration.ofHours(hours));
+        });
+        verify(reader).listActiveByDept(DEPT);
+        verifyNoMoreInteractions(reader);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1987-10-25T03:00", "1987-10-25T03:30"})
+    void shouldFindTheNextDayWindowWhenTheClockMovesBackAcrossMidnight(LocalDateTime start) {
+        configureEveryDay(shift(0, 0, 12));
+        LocalDateTime end = LocalDateTime.of(1987, 10, 25, 3, 40);
+        LocalDateTime midnightUtc = LocalDateTime.of(1987, 10, 25, 3, 0);
+
+        List<StatsDayWindow> windows = resolverForZone("America/Goose_Bay")
+            .resolveBalanceWindowsOverlapping(DEPT, start, end);
+
+        assertThat(windows).extracting(StatsDayWindow::dayMidnightUtc).containsExactly(midnightUtc);
+        verify(reader).listActiveByDept(DEPT);
+        verifyNoMoreInteractions(reader);
+    }
+
+    @Test
+    void shouldSkipConfigurationReadsForEmptyBalanceRangeAndMissingArguments() {
+        assertThat(resolver.resolveBalanceWindowsOverlapping(DEPT, ANCHOR, ANCHOR)).isEmpty();
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> resolver.resolveByDate(null, DEPT));
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> resolver.resolveBalanceWindowsAt(null, DEPT));
+        assertThatIllegalArgumentException().isThrownBy(() ->
+            resolver.resolveBalanceWindowsOverlapping(DEPT, null, ANCHOR));
+        assertThatIllegalArgumentException().isThrownBy(() ->
+            resolver.resolveBalanceWindowsOverlapping(DEPT, ANCHOR, null));
+        assertThatIllegalArgumentException().isThrownBy(() ->
+            resolver.resolveBalanceWindowsOverlapping(DEPT, ANCHOR.plusNanos(1), ANCHOR));
+        verifyNoMoreInteractions(reader);
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", " "})
+    void shouldRejectInvalidDepartmentsBeforeResolvingNewWindows(String deptId) {
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> resolver.resolveByDate(LocalDate.of(2026, 10, 23), deptId));
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> resolver.resolveBalanceWindowsAt(ANCHOR, deptId));
+        assertThatIllegalArgumentException().isThrownBy(() ->
+            resolver.resolveBalanceWindowsOverlapping(deptId, ANCHOR, ANCHOR));
         verifyNoMoreInteractions(reader);
     }
 
@@ -641,6 +772,13 @@ class StatsDayWindowResolverTests {
 
         assertThatThrownBy(() -> resolver.resolveStatisticDates(
             ANCHOR.plusHours(12), DEPT)).isSameAs(failure);
+    }
+
+    private List<LocalDateTime> midnightsForOffsets(String offsets) {
+        if (offsets.isEmpty()) return List.of();
+        return Arrays.stream(offsets.split("\\|"))
+            .map(offset -> ANCHOR.plusDays(Long.parseLong(offset)))
+            .toList();
     }
 
     private void configureEveryDay(BalanceStatsShift shift) {

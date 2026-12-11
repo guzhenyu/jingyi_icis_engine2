@@ -41,9 +41,7 @@ public class StatsDayWindowResolver {
      * 非空输入只读取一次科室配置历史；空列表返回空列表。
      */
     public List<StatsDayWindow> resolve(List<LocalDateTime> dayMidnightUtcs, String deptId) {
-        if (deptId == null || deptId.isBlank()) {
-            throw new IllegalArgumentException("Department is required");
-        }
+        requireDepartment(deptId);
         if (dayMidnightUtcs == null) {
             throw new IllegalArgumentException("Statistical days are required");
         }
@@ -69,6 +67,15 @@ public class StatsDayWindowResolver {
             windows.add(resolveDay(day, shifts));
         }
         return windows;
+    }
+
+    /** 按医院当地统计日期解析观察与出入量窗口。 */
+    public StatsDayWindow resolveByDate(LocalDate day, String deptId) {
+        requireDepartment(deptId);
+        if (day == null) {
+            throw new IllegalArgumentException("Statistical day is required");
+        }
+        return resolveDay(day, statsDayConfigReader.listActiveByDept(deptId));
     }
 
     /**
@@ -99,9 +106,7 @@ public class StatsDayWindowResolver {
     private Map<LocalDateTime, List<LocalDate>> resolveDates(
         List<LocalDateTime> utcs, String deptId, boolean includeBalance
     ) {
-        if (deptId == null || deptId.isBlank()) {
-            throw new IllegalArgumentException("Department is required");
-        }
+        requireDepartment(deptId);
         if (utcs == null || utcs.stream().anyMatch(Objects::isNull)) {
             throw new IllegalArgumentException("Time is required");
         }
@@ -124,9 +129,7 @@ public class StatsDayWindowResolver {
     public Map<LocalDateTime, List<LocalDateTime>> resolveBalanceStartsUtc(
         String deptId, List<LocalDateTime> inputTimesUtc
     ) {
-        if (deptId == null || deptId.isBlank()) {
-            throw new IllegalArgumentException("Department is required");
-        }
+        requireDepartment(deptId);
         if (inputTimesUtc == null || inputTimesUtc.stream().anyMatch(Objects::isNull)) {
             throw new IllegalArgumentException("Time is required");
         }
@@ -143,6 +146,48 @@ public class StatsDayWindowResolver {
     }
 
     /**
+     * 按当地统计日期升序返回包含该 UTC 时点的出入量窗口。
+     * 窗口包含起点、排除终点，重叠时返回所有命中，空档时返回空列表。
+     * 与统计日期的时点解析相同，只检查当地前一天、当天、后一天。
+     */
+    public List<StatsDayWindow> resolveBalanceWindowsAt(LocalDateTime utc, String deptId) {
+        requireDepartment(deptId);
+        if (utc == null) {
+            throw new IllegalArgumentException("Time is required");
+        }
+        return resolveBalanceWindows(utc, statsDayConfigReader.listActiveByDept(deptId));
+    }
+
+    /**
+     * 按当地统计日期升序返回与 UTC 半开区间 [startUtc, endUtc) 相交的完整出入量窗口。
+     * 只接触区间端点不算相交。空区间或完全落在空档中的区间返回空列表。
+     * 非空区间只读取一次科室配置。与时点解析一样，不覆盖历史大幅时区跳变。
+     */
+    public List<StatsDayWindow> resolveBalanceWindowsOverlapping(
+        String deptId, LocalDateTime startUtc, LocalDateTime endUtc
+    ) {
+        requireDepartment(deptId);
+        if (startUtc == null || endUtc == null || startUtc.isAfter(endUtc)) {
+            throw new IllegalArgumentException("Invalid time range");
+        }
+        if (startUtc.equals(endUtc)) return List.of();
+
+        LocalDate startDay = TimeUtils.getLocalDateTimeFromUtc(startUtc, ZONE_ID).toLocalDate();
+        LocalDate endDay = TimeUtils.getLocalDateTimeFromUtc(endUtc, ZONE_ID).toLocalDate();
+        // 时钟跨午夜回拨时，当地结束日期可能早于开始日期。
+        LocalDate firstDay = startDay.isBefore(endDay) ? startDay : endDay;
+        LocalDate lastDay = startDay.isAfter(endDay) ? startDay : endDay;
+        List<BalanceStatsShift> shifts = statsDayConfigReader.listActiveByDept(deptId);
+        // 加入两侧相邻日，以覆盖跨午夜的统计窗口和夏令时回拨。
+        return firstDay.minusDays(1).datesUntil(lastDay.plusDays(2))
+            .map(day -> resolveDay(day, shifts))
+            .filter(window -> window.balanceStartUtc().isBefore(window.balanceEndUtc())
+                && window.balanceStartUtc().isBefore(endUtc)
+                && startUtc.isBefore(window.balanceEndUtc()))
+            .toList();
+    }
+
+    /**
      * 按当地日期升序返回两个端点命中的出入量统计日及其间每日的窗口，包含首尾。
      * 端点无命中时纳入当地当天和前一天。整批只读取一次科室配置。
      */
@@ -152,9 +197,7 @@ public class StatsDayWindowResolver {
         if (startUtc == null || endUtc == null || startUtc.isAfter(endUtc)) {
             throw new IllegalArgumentException("Invalid time range");
         }
-        if (deptId == null || deptId.isBlank()) {
-            throw new IllegalArgumentException("Department is required");
-        }
+        requireDepartment(deptId);
 
         List<BalanceStatsShift> shifts = statsDayConfigReader.listActiveByDept(deptId);
         List<LocalDate> affectedDays = new ArrayList<>();
@@ -182,9 +225,7 @@ public class StatsDayWindowResolver {
     public List<LocalDate> resolveAffectedBalanceDates(
         String deptId, Collection<BalanceRange> ranges
     ) {
-        if (deptId == null || deptId.isBlank()) {
-            throw new IllegalArgumentException("Department is required");
-        }
+        requireDepartment(deptId);
         if (ranges.isEmpty()) return List.of();
 
         List<BalanceStatsShift> shifts = statsDayConfigReader.listActiveByDept(deptId);
@@ -255,6 +296,12 @@ public class StatsDayWindowResolver {
 
     private boolean containsUtc(LocalDateTime utc, LocalDateTime start, LocalDateTime end) {
         return !utc.isBefore(start) && utc.isBefore(end);
+    }
+
+    private static void requireDepartment(String deptId) {
+        if (deptId == null || deptId.isBlank()) {
+            throw new IllegalArgumentException("Department is required");
+        }
     }
 
     private StatsDayWindow resolveDay(LocalDate day, List<BalanceStatsShift> shifts) {
