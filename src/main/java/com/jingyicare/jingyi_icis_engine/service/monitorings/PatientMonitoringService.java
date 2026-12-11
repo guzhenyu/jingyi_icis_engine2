@@ -252,13 +252,8 @@ public class PatientMonitoringService {
                 pid, deptId, query.groupType(), startTime, endTime, query.syncDeviceData(),
                 query.statsGroups(), accountId);
         } else {
-            GetMonitoringRecordsResult result = new GetMonitoringRecordsResult();
-            result.isBalanceGroups = true;
-            result.recordsQueryStartUtc = balancePlan.readStartUtc();
-            result.recordsQueryEndUtc = balancePlan.readEndUtc();
-            result.groupBetaList = query.statsGroups();
-            recordsResult = readMonitoringRecords(
-                pid, deptId, startTime, endTime, query.syncDeviceData(), accountId, result);
+            recordsResult = getBalanceRecordsWithMedicationLock(
+                pid, deptId, balancePlan, query.syncDeviceData(), query.statsGroups(), accountId);
         }
         if (recordsResult.statusCode != StatusCode.OK) {
             log.error("Failed to get monitoring records: {}", recordsResult.statusCode);
@@ -329,6 +324,21 @@ public class PatientMonitoringService {
         result.groupBetaList = groupBetaList;
         return readMonitoringRecords(pid, deptId, startTime, endTime, syncDeviceData, accountId,
             result);
+    }
+
+    // 调用方已取得患者用药锁和观察记录锁，按计划的读取区间补写入量和同步设备。
+    @Transactional(propagation = Propagation.MANDATORY)
+    public GetMonitoringRecordsResult getBalanceRecordsWithMedicationLock(
+        Long pid, String deptId, BalanceRecordsQueryPlan plan, boolean syncDeviceData,
+        List<MonitoringGroupBetaPB> statsGroups, String accountId
+    ) {
+        GetMonitoringRecordsResult result = new GetMonitoringRecordsResult();
+        result.isBalanceGroups = true;
+        result.recordsQueryStartUtc = plan.readStartUtc();
+        result.recordsQueryEndUtc = plan.readEndUtc();
+        result.groupBetaList = statsGroups;
+        return readMonitoringRecords(pid, deptId, plan.readStartUtc(), plan.readEndUtc(),
+            syncDeviceData, accountId, result);
     }
 
     // 调用方须先读取患者分组和科室参数，再读写观察项记录，保持锁顺序。

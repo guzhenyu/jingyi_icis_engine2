@@ -57,7 +57,6 @@ import com.jingyicare.jingyi_icis_engine.service.lis.LisService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.BalanceCalculator;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.MonitoringConfig;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
@@ -66,7 +65,6 @@ import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingService;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
-import com.jingyicare.jingyi_icis_engine.service.shifts.ConfigShiftUtils;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
@@ -106,10 +104,11 @@ class NursingRecordServiceLockTests extends TestsBase {
         when(settings.getNursingRecordSettings(DEPT_ID))
             .thenReturn(NursingRecordSettingsPB.getDefaultInstance());
         return new NursingRecordService(protoService, users, patients,
-            mock(MedicationIntakeReportReader.class), mock(MonitoringConfig.class),
+            mock(MedicationIntakeReportReader.class),
             mock(DeptMonMetaReader.class), mock(PatientMonMetaService.class),
             mock(PatientMonitoringService.class), mock(BalanceCalculator.class),
-            mock(ConfigShiftUtils.class), mock(PatientDrainageReader.class), mock(LisService.class),
+            mock(StatsDayWindowResolver.class), mock(PatientDrainageReader.class),
+            mock(LisService.class),
             invalidation, settings, records, patientRepo,
             mock(PatientMonitoringRecordRepository.class), executor, readerJdbc,
             recordReader, snapshots);
