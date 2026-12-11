@@ -29,7 +29,6 @@ import com.jingyicare.jingyi_icis_engine.entity.patients.*;
 import com.jingyicare.jingyi_icis_engine.entity.patientshifts.*;
 import com.jingyicare.jingyi_icis_engine.entity.reports.*;
 import com.jingyicare.jingyi_icis_engine.entity.scores.*;
-import com.jingyicare.jingyi_icis_engine.entity.settings.BalanceStatsShift;
 import com.jingyicare.jingyi_icis_engine.entity.tubes.*;
 import com.jingyicare.jingyi_icis_engine.entity.users.Account;
 import com.jingyicare.jingyi_icis_engine.repository.doctors.*;
@@ -39,7 +38,6 @@ import com.jingyicare.jingyi_icis_engine.repository.patients.PatientSettingsRepo
 import com.jingyicare.jingyi_icis_engine.repository.patientshifts.*;
 import com.jingyicare.jingyi_icis_engine.repository.reports.*;
 import com.jingyicare.jingyi_icis_engine.repository.scores.*;
-import com.jingyicare.jingyi_icis_engine.repository.settings.BalanceStatsShiftRepository;
 import com.jingyicare.jingyi_icis_engine.repository.tubes.*;
 import com.jingyicare.jingyi_icis_engine.repository.users.AccountRepository;
 import com.jingyicare.jingyi_icis_engine.service.*;
@@ -48,13 +46,16 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceRecordsQueryPlan;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.*;
+import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2ReportDayPlanner.ReportDay;
+import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2ReportDayPlanner.ReportDays;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
-import com.jingyicare.jingyi_icis_engine.service.shifts.*;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader.DrainageParam;
 import com.jingyicare.jingyi_icis_engine.utils.*;
@@ -68,9 +69,8 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         ConfigurableApplicationContext context,
         @Autowired ConfigProtoService protoService,
         @Autowired ReportProperties reportProperties,
-        @Autowired ConfigShiftUtils configShiftUtils,
+        Ah2ReportDayPlanner reportDayPlanner,
         @Autowired PatientReader patientReader,
-        @Autowired MonitoringConfig monitoringConfig,
         @Autowired DeptMonMetaReader deptMonMetaReader,
         @Autowired PatientMonMetaService patientMonMetaService,
         @Autowired PatientMonitoringService patientMonitoringService,
@@ -78,7 +78,6 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         @Autowired MedicationIntakeReportReader intakeReports,
         SettingsStore settingsStore,
         @Autowired PatientDrainageReader patientDrainageReader,
-        @Autowired PatientNursingReportInvalidationService pnrUtils,
         @Autowired Ah2NursingReportCacheService ah2ReportCacheService,
         LockExecutor lockExecutor,
         @Autowired PatientMonitoringRecordRepository pmrRepo,
@@ -89,7 +88,6 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         @Autowired PatientBgaRecordRepository pbgarRepo,
         @Autowired PatientBgaRecordDetailRepository pbgardRepo,
         @Autowired PatientNursingReportRepository pnrRepo,
-        @Autowired BalanceStatsShiftRepository balanceStatsShiftRepo,
         @Autowired PatientTubeRecordRepository ptrRepo,
         @Autowired PatientTubeStatusRecordRepository ptsrRepo,
         @Autowired AccountRepository accountRepo,
@@ -110,16 +108,14 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
             LogUtils.flushAndQuit(context);
         }
         this.DRAINAGE_TUBE_COLOR_META = colorParamPB.getValueMeta();
-        this.configShiftUtils = configShiftUtils;
+        this.reportDayPlanner = reportDayPlanner;
         this.patientReader = patientReader;
-        this.monitoringConfig = monitoringConfig;
         this.deptMonMetaReader = deptMonMetaReader;
         this.patientMonMetaService = patientMonMetaService;
         this.patientMonitoringService = patientMonitoringService;
         this.balanceCalculator = balanceCalculator;
         this.intakeReports = intakeReports;
         this.patientDrainageReader = patientDrainageReader;
-        this.pnrUtils = pnrUtils;
         this.ah2ReportCacheService = ah2ReportCacheService;
         this.lockExecutor = lockExecutor;
         this.pmrRepo = pmrRepo;
@@ -130,7 +126,6 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         this.pbgarRepo = pbgarRepo;
         this.pbgardRepo = pbgardRepo;
         this.pnrRepo = pnrRepo;
-        this.balanceStatsShiftRepo = balanceStatsShiftRepo;
         this.ptrRepo = ptrRepo;
         this.ptsrRepo = ptsrRepo;
         this.accountRepo = accountRepo;
@@ -262,77 +257,57 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         if (dischargeTimeUtc != null && queryEndUtc.isAfter(dischargeTimeUtc)) queryEndUtc = dischargeTimeUtc;
         final LocalDateTime nowUtc = TimeUtils.getNowUtc();
         if (queryEndUtc.isAfter(nowUtc)) queryEndUtc = nowUtc;
+        if (!queryEndUtc.isAfter(admissionTimeUtc)) {
+            return new Pair<>(ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.OK),
+                List.of());
+        }
 
         ctx.medOrderGroupSettings = settingsStore.getMedOrderGroupSettingsPB(deptId);
         int doseDecimalPlaces = Math.max(0, ctx.medOrderGroupSettings.getDoseDecimalPlaces());
 
         // 获取病人护理单明细
-        Map<LocalDateTime, Ah2PageData> dailyDataMap = new HashMap<>();
+        Map<LocalDateTime, PatientNursingReport> cachedReports = new HashMap<>();
         for (PatientNursingReport pnr : pnrRepo.findByPid(pid)) {
             if (pnr.getLastProcessedAt() == null) continue;
             if (pnr.getLatestDataTime() != null &&
                 pnr.getLastProcessedAt().isBefore(pnr.getLatestDataTime())
             ) continue;  // 数据不完整，跳过
 
-            Ah2PageDataPB ah2PageDataPb = ProtoUtils.decodeAh2PageData(pnr.getDataPb());
-            if (ah2PageDataPb == null || !matchesDosePrecision(ah2PageDataPb, doseDecimalPlaces)) {
-                continue;
-            }
-            Ah2PageData dailyData = new Ah2PageData();
-            dailyData.fromProto(ah2PageDataPb);
-            dailyDataMap.put(pnr.getEffectiveTimeMidnight(), dailyData);
+            cachedReports.put(pnr.getEffectiveTimeMidnight(), pnr);
         }
+        ReportDays reportDays;
+        try {
+            reportDays = reportDayPlanner.plan(deptId, admissionTimeUtc, queryEndUtc,
+                cachedReports.keySet());
+        } catch (IllegalArgumentException e) {
+            log.error("Invalid AH2 report window for deptId={}", deptId, e);
+            return new Pair<>(ReturnCodeUtils.getReturnCode(
+                statusCodeMsgs, StatusCode.INVALID_PARAM_VALUE), null);
+        }
+        List<ReportDay> requiredDays = reportDays.requiredDays();
+        if (requiredDays.isEmpty()) {
+            return new Pair<>(ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.OK),
+                List.of());
+        }
+        LocalDateTime dailyDataStartMidnightUtc = requiredDays.getFirst().window().dayMidnightUtc();
 
         long startQueryTimeMillis = System.currentTimeMillis();
         // 补齐缺失的病人护理单明细
         List<Ah2PageData> dailyDataList = new ArrayList<>();
-        List<LocalDateTime> deptBalanceStatsUtcs = configShiftUtils.getBalanceStatTimeUtcHistory(deptId);
-        int dbsuIdx = 0;
-        LocalDateTime dbsuCurUtc = null;
-        LocalDateTime dailyDataStartMidnightUtc = pnrUtils.getMidnightUtc(deptBalanceStatsUtcs, admissionTimeUtc);
-        LocalDateTime dailyDataEndMidnightUtc = pnrUtils.getMidnightUtc(deptBalanceStatsUtcs, queryEndUtc);
-        for (LocalDateTime midnightUtc = dailyDataStartMidnightUtc;
-             !midnightUtc.isAfter(dailyDataEndMidnightUtc);
-             midnightUtc = midnightUtc.plusDays(1)
-        ) {
+        for (ReportDay day : requiredDays) {
+            LocalDateTime midnightUtc = day.window().dayMidnightUtc();
             setLastProcessedAt(pid, midnightUtc);
-            log.info(
-                "\n\n(debug) AH2 dailyData loop pid={}, midnightUtc={}, dbsuIdx={}, dbsuTotal={}",
-                pid, midnightUtc, dbsuIdx, deptBalanceStatsUtcs.size()
-            );
-
-            // 定位到当天的班次起始时间，获取班次起始小时
-            LocalDateTime dayEndUtc = midnightUtc.plusDays(1).minusSeconds(1);
-            while (dbsuIdx < deptBalanceStatsUtcs.size() &&
-                !dayEndUtc.isBefore(deptBalanceStatsUtcs.get(dbsuIdx))
-            ) {
-                dbsuCurUtc = deptBalanceStatsUtcs.get(dbsuIdx);
-                dbsuIdx++;
-            }
-            if (dbsuCurUtc == null) {
-                log.error("cannot find deptBalanceStatUtc for midnightUtc=" + midnightUtc);
-                return new Pair<>(ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.INTERNAL_EXCEPTION), null);
-            }
-            LocalDateTime dbsuCurLocal = TimeUtils.getLocalDateTimeFromUtc(dbsuCurUtc, ZONE_ID);
-            int shiftStartHour = dbsuCurLocal.getHour();
-            final LocalDateTime shiftStartUtc = midnightUtc.plusHours(shiftStartHour);
-            final LocalDateTime shiftEndUtc = shiftStartUtc.plusDays(1);
-            ctx.halfDayShiftHours = resolveHalfDayShiftHours(deptId, shiftStartUtc);
-            log.info(
-                "\n\n(debug) AH2 dailyData window pid={}, midnightUtc={}, shiftStartUtc={}, shiftEndUtc={}, dbsuCurUtc={}, halfDayShiftHours={}",
-                pid, midnightUtc, shiftStartUtc, shiftEndUtc, dbsuCurUtc, ctx.halfDayShiftHours
-            );
 
             // 获取或补齐护理单数据
-            Ah2PageData pageData = dailyDataMap.get(midnightUtc);
+            Ah2PageData pageData = readCachedDay(cachedReports.get(midnightUtc), day,
+                doseDecimalPlaces);
             if (pageData == null) {
                 log.info(
                     "\n\n(debug) AH2 dailyData fetch start pid={}, midnightUtc={}",
                     pid, midnightUtc
                 );
                 Pair<StatusCode, Ah2PageData> pageDataPair = fetchDailyData(
-                    ctx, pid, deptId, midnightUtc, shiftStartUtc, shiftEndUtc, accountId,
-                    nowUtc, dischargeTimeUtc
+                    ctx, pid, deptId, day, accountId, nowUtc, dischargeTimeUtc
                 );
                 log.info(
                     "\n\n(debug) AH2 dailyData fetch end pid={}, midnightUtc={}, statusCode={}, hasData={}",
@@ -342,7 +317,6 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
                     pageDataPair.getFirst() :
                     (pageDataPair.getSecond() == null ? StatusCode.INTERNAL_EXCEPTION : StatusCode.OK);
                 if (statusCode != StatusCode.OK) {
-                    log.error("cannot find deptBalanceStatUtc for midnightUtc=" + midnightUtc);
                     log.info(
                         "\n\n(debug) AH2 dailyData fetch failed pid={}, midnightUtc={}, statusCode={}",
                         pid, midnightUtc, statusCode
@@ -380,19 +354,27 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
             p.pageStartTs != null && p.pageEndTs != null &&
             !p.pageEndTs.isBefore(finalQueryStartUtc) && !p.pageStartTs.isAfter(finalQueryEndUtc)
         )).count();
+        if (expectedPagesInQueryRange == 0) {
+            return new Pair<>(ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.OK),
+                List.of());
+        }
 
         // 追加 queryEnd 之后已缓存（patient_nursing_reports）数据：
         // 仅用于填充查询范围最后一页剩余行，不触发 fetchDailyData。
-        List<LocalDateTime> cachedFutureMidnights = dailyDataMap.keySet().stream()
-            .filter(midnightUtc -> midnightUtc != null && midnightUtc.isAfter(dailyDataEndMidnightUtc))
+        LocalDateTime lastRequiredRowUtc = queryOnlyPageDataList.getLast().pageEndTs;
+        List<LocalDateTime> cachedFutureMidnights = reportDays.cachedDays().keySet().stream()
             .sorted()
             .toList();
         for (LocalDateTime midnightUtc : cachedFutureMidnights) {
-            Ah2PageData cachedDailyData = dailyDataMap.get(midnightUtc);
-            if (cachedDailyData == null || cachedDailyData.rowBlocks == null || cachedDailyData.rowBlocks.isEmpty()) {
-                continue;
+            Ah2PageData cachedDailyData = readCachedDay(cachedReports.get(midnightUtc),
+                reportDays.cachedDays().get(midnightUtc), doseDecimalPlaces);
+            if (cachedDailyData == null) continue;
+            cachedDailyData.rowBlocks = cachedDailyData.rowBlocks.stream()
+                .filter(row -> row.timestamp != null && !row.timestamp.isBefore(lastRequiredRowUtc))
+                .toList();
+            if (!cachedDailyData.rowBlocks.isEmpty()) {
+                dailyDataList.add(cachedDailyData);
             }
-            dailyDataList.add(cachedDailyData);
         }
         log.info(
             "\n\n(debug) AH2 append cached future dailyData pid={}, futureDays={}, dailyDataTotal={}",
@@ -410,7 +392,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
             !p.pageEndTs.isBefore(finalQueryStartUtc) && !p.pageStartTs.isAfter(finalQueryEndUtc)
         )).toList();
         int pagesAfterFilter = pageDataList == null ? 0 : pageDataList.size();
-        if (expectedPagesInQueryRange > 0 && pageDataList.size() > expectedPagesInQueryRange) {
+        if (pageDataList.size() > expectedPagesInQueryRange) {
             pageDataList = new ArrayList<>(pageDataList.subList(0, expectedPagesInQueryRange));
         }
         int pagesAfterLimit = pageDataList == null ? 0 : pageDataList.size();
@@ -593,15 +575,40 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
                 || AH2P_NASOGASTRIC_ML.equals(column.getCode()));
     }
 
+    private Ah2PageData readCachedDay(
+        PatientNursingReport report, ReportDay day, int doseDecimalPlaces
+    ) {
+        if (report == null || day == null) return null;
+        Ah2PageDataPB data = ProtoUtils.decodeAh2PageData(report.getDataPb());
+        if (data == null || !matchesReportDay(data, day)
+            || !matchesDosePrecision(data, doseDecimalPlaces)) return null;
+
+        Ah2PageData page = new Ah2PageData();
+        page.fromProto(data);
+        return page;
+    }
+
+    private boolean matchesReportDay(Ah2PageDataPB data, ReportDay day) {
+        return data.getBalanceStartUtcIso8601().equals(cacheTime(day.window().balanceStartUtc()))
+            && data.getBalanceEndUtcIso8601().equals(cacheTime(day.window().balanceEndUtc()))
+            && data.getBalanceHalfDayEndUtcIso8601().equals(cacheTime(day.halfDayEndUtc()))
+            && data.getRowStartUtcIso8601().equals(cacheTime(day.rowStartUtc()));
+    }
+
+    private String cacheTime(LocalDateTime time) {
+        return TimeUtils.toIso8601String(time, "UTC");
+    }
+
     private Pair<StatusCode, Ah2PageData> fetchDailyData(
         Ah2PdfContext ctx,
-        long pid, String deptId, LocalDateTime midnightUtc,
-        LocalDateTime shiftStartUtc, LocalDateTime shiftEndUtc,
+        long pid, String deptId, ReportDay day,
         String accountId, LocalDateTime nowUtc, LocalDateTime dischargeTimeUtc
     ) {
+        StatsDayWindow window = day.window();
         log.info(
             "\n\n(debug) AH2 fetchDailyData start pid={}, deptId={}, midnightUtc={}, shiftStartUtc={}, shiftEndUtc={}, accountId={}, nowUtc={}",
-            pid, deptId, midnightUtc, shiftStartUtc, shiftEndUtc, accountId, nowUtc
+            pid, deptId, window.dayMidnightUtc(), window.balanceStartUtc(), window.balanceEndUtc(),
+            accountId, nowUtc
         );
         // 获取观察项元数据
         ctx.mpMap = deptMonMetaReader.getMonitoringParams(deptId);
@@ -617,12 +624,9 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         }
 
         // 仅在缓存未命中时准备当天布局，分组事务完成后再写统计及护理单缓存。
-        fillCtxForDailyData(ctx, pid, shiftStartUtc, shiftEndUtc);
-        Pair<LocalDateTime, LocalDateTime> queryUtcTimeRange =
-            monitoringConfig.normalizePmrQueryTimeRange(
-                MonEnums.GROUP_TYPE_BALANCE, deptId, shiftStartUtc, shiftEndUtc);
+        fillCtxForDailyData(ctx, pid, recordsStartUtc(day), day.rowEndUtc());
         List<String> tubeParamCodes = patientDrainageReader.listParamCodes(
-            pid, queryUtcTimeRange.getFirst(), queryUtcTimeRange.getSecond());
+            pid, window.balanceStartUtc(), window.balanceEndUtc());
         List<MonitoringGroupBetaPB> groupBetaList = patientMonMetaService
             .listPatientMonitoringGroups(
                 pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, accountId);
@@ -630,21 +634,20 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         return lockExecutor.execute(
             List.of(LockKeys.medicationOrderGroup(pid), LockKeys.patientMonitoringRecord(pid),
                 LockKeys.patientNursingReport(pid)),
-            () -> generateDailyData(
-                ctx, pid, deptId, midnightUtc, shiftStartUtc, shiftEndUtc, accountId, nowUtc,
+            () -> generateDailyData(ctx, pid, deptId, day, accountId, nowUtc,
                 dischargeTimeUtc, groupBetaList));
     }
 
     private Pair<StatusCode, Ah2PageData> generateDailyData(
         Ah2PdfContext ctx,
-        long pid, String deptId, LocalDateTime midnightUtc,
-        LocalDateTime shiftStartUtc, LocalDateTime shiftEndUtc,
+        long pid, String deptId, ReportDay day,
         String accountId, LocalDateTime nowUtc, LocalDateTime dischargeTimeUtc,
         List<MonitoringGroupBetaPB> groupBetaList
     ) {
+        LocalDateTime midnightUtc = day.window().dayMidnightUtc();
         Map<LocalDateTime, PatientData> patientDataMap = new HashMap<>();
         StatusCode statusCode = getPatientData(
-            ctx, pid, deptId, shiftStartUtc, shiftEndUtc, accountId, nowUtc,
+            ctx, pid, deptId, day, accountId, nowUtc,
             groupBetaList, patientDataMap
         );
         if (statusCode != StatusCode.OK) {
@@ -670,8 +673,13 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         Ah2PageData ah2PageData = convertToAh2PageData(ctx, patientDataMap, cutOffUtc);
         Ah2PageDataPB ah2PageDataPb = ah2PageData.toProto().toBuilder()
             .setDoseDecimalPlaces(Math.max(0, ctx.medOrderGroupSettings.getDoseDecimalPlaces()))
+            .setBalanceStartUtcIso8601(cacheTime(day.window().balanceStartUtc()))
+            .setBalanceEndUtcIso8601(cacheTime(day.window().balanceEndUtc()))
+            .setBalanceHalfDayEndUtcIso8601(cacheTime(day.halfDayEndUtc()))
+            .setRowStartUtcIso8601(cacheTime(day.rowStartUtc()))
             .build();
-        ah2ReportCacheService.updateLastProcessedAt(pid, midnightUtc, ah2PageDataPb, nowUtc);
+        ah2ReportCacheService.updateLastProcessedAt(
+            pid, midnightUtc, ah2PageDataPb, TimeUtils.getNowUtc());
         log.info(
             "\n\n(debug) AH2 fetchDailyData end pid={}, midnightUtc={}, patientDataCount={}, cutOffUtc={}",
             pid, midnightUtc, patientDataMap.size(), cutOffUtc
@@ -682,15 +690,15 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     }
 
     private StatusCode getPatientData(
-        Ah2PdfContext ctx, long pid, String deptId,
-        LocalDateTime shiftStartUtc, LocalDateTime shiftEndUtc,
+        Ah2PdfContext ctx, long pid, String deptId, ReportDay day,
         String accountId, LocalDateTime nowUtc, List<MonitoringGroupBetaPB> groupBetaList,
         /* OUT */ Map<LocalDateTime, PatientData> patientDataMap
     ) {
+        LocalDateTime shiftStartUtc = day.rowStartUtc();
+        LocalDateTime shiftEndUtc = day.rowEndUtc();
         // 获取出入量记录
         StatusCode statusCode = getBalanceSummary(
-            ctx, pid, deptId, shiftStartUtc, shiftEndUtc,
-            accountId, groupBetaList, patientDataMap
+            ctx, pid, deptId, day, accountId, groupBetaList, patientDataMap
         );
         if (statusCode != StatusCode.OK) {
             return statusCode;
@@ -698,10 +706,10 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
 
         // 获取观察项
         List<PatientMonitoringRecord> mpRecords = pmrRepo.findByPidAndEffectiveTimeRange(
-            pid, shiftStartUtc, shiftEndUtc.plusMinutes(1)
+            pid, recordsStartUtc(day), shiftEndUtc.plusMinutes(1)
         );
         getNonBalanceMonitoringData(ctx, pid, shiftStartUtc, shiftEndUtc, patientDataMap, mpRecords);
-        getBalanceMonitoringData(ctx, pid, shiftStartUtc, shiftEndUtc, patientDataMap, mpRecords);
+        getBalanceMonitoringData(ctx, pid, day, patientDataMap, mpRecords);
 
         // 获取医嘱数据
         getMedExeData(pid, deptId, shiftStartUtc, shiftEndUtc, nowUtc,
@@ -722,6 +730,11 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         return StatusCode.OK;
     }
 
+    private LocalDateTime recordsStartUtc(ReportDay day) {
+        LocalDateTime balanceStartUtc = day.window().balanceStartUtc();
+        return day.rowStartUtc().isBefore(balanceStartUtc) ? day.rowStartUtc() : balanceStartUtc;
+    }
+
     private void fillCtxForDailyData(
         Ah2PdfContext ctx, long pid, LocalDateTime shiftStartUtc, LocalDateTime shiftEndUtc
     ) {
@@ -739,46 +752,30 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     }
 
     private StatusCode getBalanceSummary(
-        Ah2PdfContext ctx, long pid, String deptId,
-        LocalDateTime shiftStartUtc, LocalDateTime shiftEndUtc,
+        Ah2PdfContext ctx, long pid, String deptId, ReportDay day,
         String accountId, List<MonitoringGroupBetaPB> groupBetaList,
         /* OUT */ Map<LocalDateTime, PatientData> patientDataMap
     ) {
+        StatsDayWindow window = day.window();
+        LocalDateTime shiftStartUtc = window.balanceStartUtc();
+        LocalDateTime shiftEndUtc = window.balanceEndUtc();
         PatientMonitoringService.GetMonitoringRecordsResult recordsResult = patientMonitoringService
-            .getMonitoringRecordsWithMedicationLock(
-                pid, deptId, MonEnums.GROUP_TYPE_BALANCE,
-                shiftStartUtc, shiftEndUtc, false/*syncDeviceData*/,
+            .getBalanceRecordsWithMedicationLock(
+                pid, deptId, BalanceRecordsQueryPlan.forStatsDay(window), false,
                 groupBetaList, accountId
             );
         if (recordsResult.statusCode != StatusCode.OK) {
             log.error("Failed to get monitoring records: {}", recordsResult.statusCode);
             return recordsResult.statusCode;
         }
-        if (!shiftStartUtc.equals(recordsResult.recordsQueryStartUtc) ||
-            shiftEndUtc.isAfter(recordsResult.recordsQueryEndUtc)
-        ) {
-            log.error("Records query time mismatch {}-{}, {}-{}.", shiftStartUtc, shiftEndUtc,
-                recordsResult.recordsQueryStartUtc, recordsResult.recordsQueryEndUtc
-            );
-            return StatusCode.INTERNAL_EXCEPTION;
-        }
-        BalanceCalculator.GetGroupRecordsListArgs args = new BalanceCalculator.GetGroupRecordsListArgs(
-            pid, deptId,
-            recordsResult.recordsQueryStartUtc,
-            recordsResult.recordsQueryEndUtc,
-            recordsResult.balanceStatTimeUtcHistory,
-            ctx.mpMap,
-            recordsResult.groupBetaList,
-            recordsResult.recordList,
-            accountId
-        );
-        balanceCalculator.storeGroupRecordsStats(args);  // 存储小时汇总数据，统计对应的天数据
+        BalanceCalculator.GetGroupRecordsListArgs args =
+            BalanceCalculator.GetGroupRecordsListArgs.builder().pid(pid).deptId(deptId)
+                .startTime(shiftStartUtc).endTime(shiftEndUtc).paramMap(ctx.mpMap)
+                .groupBetaList(groupBetaList).recordList(recordsResult.recordList)
+                .modifiedBy(accountId).build();
+        balanceCalculator.storeGroupRecordsStats(args, window);
 
         // 统计天数据
-        List<PatientMonitoringRecord> recordList = recordsResult.recordList.stream()
-            .filter(record -> record.getEffectiveTime().isBefore(shiftEndUtc))
-            .sorted(Comparator.comparing(PatientMonitoringRecord::getEffectiveTime))
-            .toList();
         List<BalanceGroupSummaryPB> balanceGroupList = balanceCalculator.summarizeBalanceGroups(args);
         if (balanceGroupList == null || balanceGroupList.isEmpty()) {
             log.info("No balance group summary.");
@@ -791,12 +788,11 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         patientData.summary = balanceGroupList;
 
         // 统计半天数据
-        LocalDateTime halfDayEndUtc = shiftStartUtc.plusHours(normalizeHalfDayShiftHours(ctx));
-        recordList = recordsResult.recordList.stream()
+        LocalDateTime halfDayEndUtc = day.halfDayEndUtc();
+        if (!halfDayEndUtc.isBefore(shiftEndUtc)) return StatusCode.OK;
+        args.recordList = recordsResult.recordList.stream()
             .filter(record -> record.getEffectiveTime().isBefore(halfDayEndUtc))
-            .sorted(Comparator.comparing(PatientMonitoringRecord::getEffectiveTime))
             .toList();
-        args.recordList = recordList;
         args.endTime = halfDayEndUtc;
         List<BalanceGroupSummaryPB> halfDayBalanceGroupList = balanceCalculator.summarizeBalanceGroups(args);
         if (halfDayBalanceGroupList == null || halfDayBalanceGroupList.isEmpty()) {
@@ -810,27 +806,6 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         halfDayPatientData.summary = halfDayBalanceGroupList;
 
         return StatusCode.OK;
-    }
-
-    private int normalizeHalfDayShiftHours(Ah2PdfContext ctx) {
-        int hours = ctx == null ? 12 : ctx.halfDayShiftHours;
-        return hours > 0 && hours < 24 ? hours : 12;
-    }
-
-    private int resolveHalfDayShiftHours(String deptId, LocalDateTime shiftStartUtc) {
-        if (StrUtils.isBlank(deptId) || shiftStartUtc == null) return 12;
-        LocalDateTime shiftStartLocal = TimeUtils.getLocalDateTimeFromUtc(shiftStartUtc, ZONE_ID);
-        LocalDateTime effectiveLocal = TimeUtils.truncateToDay(shiftStartLocal);
-        LocalDateTime effectiveUtc = TimeUtils.getUtcFromLocalDateTime(effectiveLocal, ZONE_ID);
-        if (effectiveUtc == null) return 12;
-
-        BalanceStatsShift shift = balanceStatsShiftRepo
-            .findFirstByDeptIdAndEffectiveTimeBeforeAndIsDeletedFalseOrderByEffectiveTimeDesc(
-                deptId, effectiveUtc.plusSeconds(1)
-            )
-            .orElse(null);
-        Integer hours = shift == null ? null : shift.getHalfDayShiftHours();
-        return hours != null && hours > 0 && hours < 24 ? hours : 12;
     }
 
     private void getNonBalanceMonitoringData(
@@ -849,8 +824,10 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
 
             LocalDateTime effectiveTime = pmr.getEffectiveTime();
             if (effectiveTime == null) continue;
-            // 普通出入量，shiftStartUtc整点算到前一天，shiftEndUtc整点算到当天
-            if (effectiveTime.equals(shiftStartUtc)) continue;
+            // 非出入量记录包含当天结束整点。
+            if (!effectiveTime.isAfter(shiftStartUtc) || effectiveTime.isAfter(shiftEndUtc)) {
+                continue;
+            }
             MonitoringValuePB mvPb = ProtoUtils.decodeMonitoringValue(pmr.getParamValue());
             if (effectiveTime == null || mvPb == null) {
                 log.warn("Invalid monitoring record: {}", pmr.getId());
@@ -865,7 +842,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     }
 
     private void getBalanceMonitoringData(
-        Ah2PdfContext ctx, Long pid, LocalDateTime shiftStartUtc, LocalDateTime shiftEndUtc,
+        Ah2PdfContext ctx, Long pid, ReportDay day,
         Map<LocalDateTime, PatientData> patientDataMap, List<PatientMonitoringRecord> mpRecords
     ) {
         // 提取每小时入量、每小时出量、每小时尿量
@@ -875,7 +852,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         // 提取引流管数据
         Map<String, String> tubeCodeNameMap = new HashMap<>();
         List<DrainageParam> drainageParams =
-            patientDrainageReader.listParams(pid, shiftStartUtc, shiftEndUtc);
+            patientDrainageReader.listParams(pid, day.rowStartUtc(), day.rowEndUtc());
         for (DrainageParam param : drainageParams) {
             tubeCodeNameMap.put(param.paramCode(), param.tubeName());
         }
@@ -898,9 +875,8 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
                 log.warn("Non-hourly balance effective time: {}", effectiveTime);
                 continue;
             }
-            // 普通出入量，shiftStartUtc整点算到当天，shiftEndUtc整点算到后一天
-            if (effectiveTime.equals(shiftEndUtc)) continue;
-            LocalDateTime balanceTime = effectiveTime.plusHours(1);
+            // 出入量记录不包含结束整点，明细显示在记录所在小时的末尾。
+            if (!effectiveTime.isBefore(day.rowEndUtc())) continue;
 
             MonitoringValuePB mvPb = ProtoUtils.decodeMonitoringValue(pmr.getParamValue());
             if (mvPb == null) {
@@ -911,20 +887,22 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
             ///////////////////////////////////////////////////////////////////
             // 出入量/尿量：循环结束后统计（算累计值）
             if (paramCode.equals(MP_HOURLY_INTAKE)) {
-                hourlyIntakeList.add(new Pair<>(balanceTime, mvPb.getValue()));
+                hourlyIntakeList.add(new Pair<>(effectiveTime, mvPb.getValue()));
                 continue;
             }
             if (paramCode.equals(MP_HOURLY_OUTPUT)) {
-                hourlyOutputList.add(new Pair<>(balanceTime, mvPb.getValue()));
+                hourlyOutputList.add(new Pair<>(effectiveTime, mvPb.getValue()));
                 continue;
             }
             if (paramCode.equals(MP_URINE_OUTPUT)) {
-                urineOutputList.add(new Pair<>(balanceTime, mvPb.getValue()));
+                urineOutputList.add(new Pair<>(effectiveTime, mvPb.getValue()));
                 continue;
             }
 
             ///////////////////////////////////////////////////////////////////
             // 设置病人观察项数据
+            if (effectiveTime.isBefore(day.rowStartUtc())) continue;
+            LocalDateTime balanceTime = effectiveTime.plusHours(1);
             PatientData patientData = patientDataMap.computeIfAbsent(
                 balanceTime, k -> new PatientData(balanceTime)
             );
@@ -985,21 +963,21 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
 
         processHourlySeries(
             hourlyIntakeList, ctx.mpVmMap.get(MP_HOURLY_INTAKE),
-            MP_HOURLY_INTAKE, MP_ACCU_INTAKE, patientDataMap
+            MP_HOURLY_INTAKE, MP_ACCU_INTAKE, day, patientDataMap
         );
         processHourlySeries(
-            hourlyOutputList, ctx.mpVmMap.get(MP_HOURLY_OUTPUT), 
-            MP_HOURLY_OUTPUT, MP_ACCU_OUTPUT, patientDataMap
+            hourlyOutputList, ctx.mpVmMap.get(MP_HOURLY_OUTPUT),
+            MP_HOURLY_OUTPUT, MP_ACCU_OUTPUT, day, patientDataMap
         );
         processHourlySeries(
             urineOutputList, ctx.mpVmMap.get(MP_URINE_OUTPUT),
-            MP_URINE_OUTPUT, MP_ACCU_URINE_OUTPUT, patientDataMap
+            MP_URINE_OUTPUT, MP_ACCU_URINE_OUTPUT, day, patientDataMap
         );
     }
 
     private void processHourlySeries(
         List<Pair<LocalDateTime, GenericValuePB>> series,
-        ValueMetaPB meta, String hourlyMpCode, String accuMpCode,
+        ValueMetaPB meta, String hourlyMpCode, String accuMpCode, ReportDay day,
         Map<LocalDateTime, PatientData> patientDataMap
     ) {
         if (meta == null || series == null) {
@@ -1011,16 +989,21 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         GenericValuePB acc = ValueMetaUtils.getDefaultValue(meta);
         series.sort(Comparator.comparing(Pair::getFirst));
         for (Pair<LocalDateTime, GenericValuePB> pair : series) {
-            LocalDateTime time = pair.getFirst();
+            LocalDateTime effectiveTime = pair.getFirst();
             GenericValuePB value = pair.getSecond();
-            if (time == null || value == null) continue;
+            if (effectiveTime == null || value == null) continue;
 
+            // 重叠小时只累计，空档小时只展示已有的单小时值。
+            boolean inStatsDay = !effectiveTime.isBefore(day.window().balanceStartUtc());
+            if (inStatsDay) acc = ValueMetaUtils.addGenericValue(acc, value, meta);
+            if (effectiveTime.isBefore(day.rowStartUtc())) continue;
+
+            LocalDateTime time = effectiveTime.plusHours(1);
             PatientData patientData = patientDataMap.computeIfAbsent(
                 time, k -> new PatientData(time)
             );
             patientData.mpKvMap.put(hourlyMpCode, value);
-            acc = ValueMetaUtils.addGenericValue(acc, value, meta);
-            patientData.mpKvMap.put(accuMpCode, acc);
+            if (inStatsDay) patientData.mpKvMap.put(accuMpCode, acc);
         }
     }
 
@@ -2019,7 +2002,8 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         List<Ah2PageData> dailyDataList, LocalDateTime dailyDataStartMidnightUtc,
         LocalDateTime admissionTimeUtc, int linesPerPage, int startPageNumber
     ) {
-        if (dailyDataStartMidnightUtc == null || admissionTimeUtc == null || dailyDataList == null || dailyDataList.isEmpty() || linesPerPage <= 0) {
+        if (dailyDataStartMidnightUtc == null || admissionTimeUtc == null
+            || dailyDataList == null || dailyDataList.isEmpty() || linesPerPage <= 0) {
             return new ArrayList<>();
         }
 
@@ -2031,134 +2015,142 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         int curPageLines = 0;
         LocalDateTime curPageDate = dailyDataStartMidnightUtc;
 
-        // 分页
-        for (Ah2PageData dailyData : dailyDataList) {
-            for (Ah2PageData.RowBlock rowBlock : dailyData.rowBlocks) {
-                // 过滤 admissionTimeUtc 之前的数据，以及空行
-                if (rowBlock.timestamp == null) {
-                    log.error("rowBlock.timestamp is null");
-                    continue;
-                }
-                if (rowBlock.timestamp != null && rowBlock.timestamp.isBefore(admissionTimeUtc)) {
-                    continue;
-                }
-                if (rowBlock.isSummaryRow &&
-                    (rowBlock.summary == null || rowBlock.summary.isEmpty())
-                ) {
-                    continue;
-                } else if (!rowBlock.isSummaryRow &&
-                    (rowBlock.wrappedLinesByParam == null || rowBlock.wrappedLinesByParam.isEmpty())
-                ) {
-                    continue;
-                }
+        // 相邻统计日切点重叠时，正文和汇总仍按时间顺序分页。
+        List<Ah2PageData.RowBlock> orderedRows = dailyDataList.stream()
+            .flatMap(day -> day.rowBlocks.stream())
+            .sorted(Comparator.comparing(row -> row.timestamp,
+                Comparator.nullsLast(Comparator.naturalOrder())))
+            .toList();
+        for (Ah2PageData.RowBlock rowBlock : orderedRows) {
+            // 过滤 admissionTimeUtc 之前的数据，以及空行
+            if (rowBlock.timestamp == null) {
+                log.error("rowBlock.timestamp is null");
+                continue;
+            }
+            if (rowBlock.timestamp != null && rowBlock.timestamp.isBefore(admissionTimeUtc)) {
+                continue;
+            }
+            if (rowBlock.isSummaryRow &&
+                (rowBlock.summary == null || rowBlock.summary.isEmpty())
+            ) {
+                continue;
+            } else if (!rowBlock.isSummaryRow &&
+                (rowBlock.wrappedLinesByParam == null || rowBlock.wrappedLinesByParam.isEmpty())
+            ) {
+                continue;
+            }
 
-                // 统计 RowBlock 行数
-                int nLines = 0;
-                List<String> summaryLines = rowBlock.summary;
-                List<String> summarySignLines = rowBlock.wrappedLinesByParam == null ? null :
-                    rowBlock.wrappedLinesByParam.get(AH2P_SIGNATURE);
-                List<Pair<String, List<String>>> paramLines = new ArrayList<>();
+            // 统计 RowBlock 行数
+            int nLines = 0;
+            List<String> summaryLines = rowBlock.summary;
+            List<String> summarySignLines = rowBlock.wrappedLinesByParam == null ? null :
+                rowBlock.wrappedLinesByParam.get(AH2P_SIGNATURE);
+            List<Pair<String, List<String>>> paramLines = new ArrayList<>();
+            if (rowBlock.isSummaryRow) {
+                if (summaryLines == null) {
+                    log.error("summaryLines is null");
+                    continue;
+                }
+                nLines = rowBlock.summary.size();
+            } else {
+                for (Map.Entry<String, List<String>> entry :
+                    rowBlock.wrappedLinesByParam.entrySet()) {
+                    String paramCode = entry.getKey();
+                    List<String> wrappedLines = entry.getValue();
+                    if (paramCode == null || wrappedLines == null) continue;
+                    paramLines.add(new Pair<>(paramCode, wrappedLines));
+                    nLines = Math.max(nLines, wrappedLines.size());
+                }
+                if (nLines == 0) nLines = 1;
+            }
+
+            // 将 RowBlock 拆分成多页
+            if (curPageDate == null || curPageDate.isBefore(rowBlock.timestamp)) {
+                curPageDate = rowBlock.timestamp;
+            }
+            LocalDateTime ts = rowBlock.timestamp;
+            boolean leadingDataBlock = true;
+            while (nLines > 0) {
+                int linesToAdd = Math.min(nLines, linesPerPage - curPageLines);
+
+                // 在当前页中添加RowBlock片段
+                Ah2PageData.RowBlock newRowBlock = new Ah2PageData.RowBlock();
+                newRowBlock.timestamp = ts;
+                newRowBlock.isSummaryRow = rowBlock.isSummaryRow;
+                newRowBlock.startRow = curPageLines;
+                newRowBlock.totalRows = linesToAdd;
+                newRowBlock.leadingDataBlock = leadingDataBlock;
                 if (rowBlock.isSummaryRow) {
-                    if (summaryLines == null) {
-                        log.error("summaryLines is null");
-                        continue;
+                    newRowBlock.summary = new ArrayList<>(summaryLines.subList(
+                        summaryLines.size() - nLines, // [fromIndex,
+                        summaryLines.size() - nLines + linesToAdd  // toIndex)
+                    ));
+                    if (summarySignLines != null && !summarySignLines.isEmpty()) {
+                        newRowBlock.wrappedLinesByParam.put(AH2P_SIGNATURE,
+                            new ArrayList<>(summarySignLines.subList(
+                                summarySignLines.size() - nLines, // [fromIndex,
+                                summarySignLines.size() - nLines + linesToAdd  // toIndex)
+                            ))
+                        );
                     }
-                    nLines = rowBlock.summary.size();
                 } else {
-                    for (Map.Entry<String, List<String>> entry : rowBlock.wrappedLinesByParam.entrySet()) {
-                        String paramCode = entry.getKey();
-                        List<String> wrappedLines = entry.getValue();
-                        if (paramCode == null || wrappedLines == null) continue;
-                        paramLines.add(new Pair<>(paramCode, wrappedLines));
-                        nLines = Math.max(nLines, wrappedLines.size());
-                    }
-                    if (nLines == 0) nLines = 1;
-                }
+                    Map<String, List<String>> newWrappedLinesByParam = new HashMap<>();
+                    List<Pair<String, List<String>>> remainingParamLines = new ArrayList<>();
+                    for (Pair<String, List<String>> paramLine : paramLines) {
+                        String paramCode = paramLine.getFirst();
+                        List<String> wrappedLines = paramLine.getSecond();
 
-                // 将 RowBlock 拆分成多页
-                if (curPageDate == null || (rowBlock.timestamp != null && curPageDate.isBefore(rowBlock.timestamp))) {
-                    curPageDate = rowBlock.timestamp;
-                }
-                LocalDateTime ts = rowBlock.timestamp;
-                boolean leadingDataBlock = true;
-                while (nLines > 0) {
-                    int linesToAdd = Math.min(nLines, linesPerPage - curPageLines);
-
-                    // 在当前页中添加RowBlock片段
-                    Ah2PageData.RowBlock newRowBlock = new Ah2PageData.RowBlock();
-                    newRowBlock.timestamp = ts;
-                    newRowBlock.isSummaryRow = rowBlock.isSummaryRow;
-                    newRowBlock.startRow = curPageLines;
-                    newRowBlock.totalRows = linesToAdd;
-                    newRowBlock.leadingDataBlock = leadingDataBlock;
-                    if (rowBlock.isSummaryRow) {
-                        newRowBlock.summary = new ArrayList<>(summaryLines.subList(
-                            summaryLines.size() - nLines, // [fromIndex, 
-                            summaryLines.size() - nLines + linesToAdd  // toIndex)
-                        ));
-                        if (summarySignLines != null && !summarySignLines.isEmpty()) {
-                            newRowBlock.wrappedLinesByParam.put(AH2P_SIGNATURE,
-                                new ArrayList<>(summarySignLines.subList(
-                                    summarySignLines.size() - nLines, // [fromIndex, 
-                                    summarySignLines.size() - nLines + linesToAdd  // toIndex)
+                        if (wrappedLines.size() <= linesToAdd) {
+                            newWrappedLinesByParam.put(paramCode, new ArrayList<>(wrappedLines));
+                        } else {
+                            newWrappedLinesByParam.put(
+                                paramCode,
+                                new ArrayList<>(wrappedLines.subList(
+                                    0/* [fromIndex, */, linesToAdd/* toIndex) */
                                 ))
                             );
+                            remainingParamLines.add(new Pair<>(
+                                paramCode,
+                                new ArrayList<>(wrappedLines.subList(
+                                    linesToAdd/* [fromIndex, */, wrappedLines.size()/* toIndex) */
+                                ))
+                            ));
                         }
-                    } else {
-                        Map<String, List<String>> newWrappedLinesByParam = new HashMap<>();
-                        List<Pair<String, List<String>>> remainingParamLines = new ArrayList<>();
-                        for (Pair<String, List<String>> paramLine : paramLines) {
-                            String paramCode = paramLine.getFirst();
-                            List<String> wrappedLines = paramLine.getSecond();
-
-                            if (wrappedLines.size() <= linesToAdd) {
-                                newWrappedLinesByParam.put(paramCode, new ArrayList<>(wrappedLines));
-                            } else {
-                                newWrappedLinesByParam.put(
-                                    paramCode,
-                                    new ArrayList<>(wrappedLines.subList(
-                                        0/* [fromIndex, */, linesToAdd/* toIndex) */
-                                    ))
-                                );
-                                remainingParamLines.add(new Pair<>(
-                                    paramCode,
-                                    new ArrayList<>(wrappedLines.subList(
-                                        linesToAdd/* [fromIndex, */, wrappedLines.size()/* toIndex) */
-                                    ))
-                                ));
-                            }
-                        }
-                        newRowBlock.wrappedLinesByParam = newWrappedLinesByParam;
-                        paramLines = remainingParamLines;
                     }
-                    curPage.rowBlocks.add(newRowBlock);
-
-                    // 如果当前页满了，开启新页
-                    curPageLines += linesToAdd;
-                    if (curPageLines >= linesPerPage) {
-                        LocalDateTime curPageDateLocal = TimeUtils.getLocalDateTimeFromUtc(curPageDate, ZONE_ID);
-                        curPage.yearStr = curPageDateLocal == null ? "" : String.valueOf(curPageDateLocal.getYear());
-                        curPage.pageEndTs = curPageDate;
-                        pageDataList.add(curPage);
-
-                        // 开新的一页
-                        curPage = new Ah2PageData();
-                        curPage.pageNumber = normalizedStartPageNumber + pageDataList.size();
-                        curPageLines = 0;
-                        curPage.pageStartTs = curPageDate;
-                    }
-
-                    // 继续处理当前rowBlock
-                    nLines -= linesToAdd;
-                    leadingDataBlock = false;  // 只有第一个子页保留时间戳
+                    newRowBlock.wrappedLinesByParam = newWrappedLinesByParam;
+                    paramLines = remainingParamLines;
                 }
+                curPage.rowBlocks.add(newRowBlock);
+
+                // 如果当前页满了，开启新页
+                curPageLines += linesToAdd;
+                if (curPageLines >= linesPerPage) {
+                    LocalDateTime curPageDateLocal =
+                        TimeUtils.getLocalDateTimeFromUtc(curPageDate, ZONE_ID);
+                    curPage.yearStr = curPageDateLocal == null
+                        ? "" : String.valueOf(curPageDateLocal.getYear());
+                    curPage.pageEndTs = curPageDate;
+                    pageDataList.add(curPage);
+
+                    // 开新的一页
+                    curPage = new Ah2PageData();
+                    curPage.pageNumber = normalizedStartPageNumber + pageDataList.size();
+                    curPageLines = 0;
+                    curPage.pageStartTs = curPageDate;
+                }
+
+                // 继续处理当前rowBlock
+                nLines -= linesToAdd;
+                leadingDataBlock = false;  // 只有第一个子页保留时间戳
             }
         }
 
         // 将剩余页放入
         if (curPage.rowBlocks != null && !curPage.rowBlocks.isEmpty()) {
-            LocalDateTime curPageDateLocal = TimeUtils.getLocalDateTimeFromUtc(curPageDate, ZONE_ID);
-            curPage.yearStr = curPageDateLocal == null ? "" : String.valueOf(curPageDateLocal.getYear());
+            LocalDateTime curPageDateLocal =
+                TimeUtils.getLocalDateTimeFromUtc(curPageDate, ZONE_ID);
+            curPage.yearStr = curPageDateLocal == null
+                ? "" : String.valueOf(curPageDateLocal.getYear());
             curPage.pageEndTs = curPageDate;
             pageDataList.add(curPage);
         }
@@ -2175,16 +2167,14 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     private final Set<String> dietAdminCodes;
 
     // 公共服务
-    private final ConfigShiftUtils configShiftUtils;
+    private final Ah2ReportDayPlanner reportDayPlanner;
     private final PatientReader patientReader;
-    private final MonitoringConfig monitoringConfig;
     private final DeptMonMetaReader deptMonMetaReader;
     private final PatientMonMetaService patientMonMetaService;
     private final PatientMonitoringService patientMonitoringService;
     private final BalanceCalculator balanceCalculator;
     private final MedicationIntakeReportReader intakeReports;
     private final PatientDrainageReader patientDrainageReader;
-    private final PatientNursingReportInvalidationService pnrUtils;
     private final Ah2NursingReportCacheService ah2ReportCacheService;
     private final LockExecutor lockExecutor;
     private final PatientMonitoringRecordRepository pmrRepo;
@@ -2195,7 +2185,6 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     private final PatientBgaRecordRepository pbgarRepo;
     private final PatientBgaRecordDetailRepository pbgardRepo;
     private final PatientNursingReportRepository pnrRepo;
-    private final BalanceStatsShiftRepository balanceStatsShiftRepo;
     private final PatientTubeRecordRepository ptrRepo;
     private final PatientTubeStatusRecordRepository ptsrRepo;
     private final AccountRepository accountRepo;

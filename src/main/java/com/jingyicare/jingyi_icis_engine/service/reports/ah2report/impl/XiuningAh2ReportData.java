@@ -19,7 +19,6 @@ import com.jingyicare.jingyi_icis_engine.entity.patientshifts.PatientShiftRecord
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientSettings;
 import com.jingyicare.jingyi_icis_engine.entity.scores.PatientScore;
-import com.jingyicare.jingyi_icis_engine.entity.settings.BalanceStatsShift;
 import com.jingyicare.jingyi_icis_engine.entity.tubes.*;
 import com.jingyicare.jingyi_icis_engine.entity.users.Account;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
@@ -37,7 +36,6 @@ import com.jingyicare.jingyi_icis_engine.repository.nursingrecords.NursingRecord
 import com.jingyicare.jingyi_icis_engine.repository.patientshifts.PatientShiftRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientSettingsRepository;
 import com.jingyicare.jingyi_icis_engine.repository.scores.PatientScoreRepository;
-import com.jingyicare.jingyi_icis_engine.repository.settings.BalanceStatsShiftRepository;
 import com.jingyicare.jingyi_icis_engine.repository.tubes.*;
 import com.jingyicare.jingyi_icis_engine.repository.users.AccountRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
@@ -46,15 +44,17 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceRecordsQueryPlan;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderRules;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.*;
+import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2ReportDayPlanner.ReportDay;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.JfkPdfUtils;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
-import com.jingyicare.jingyi_icis_engine.service.shifts.ConfigShiftUtils;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
@@ -65,9 +65,8 @@ import static com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2Rep
 public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     public XiuningAh2ReportData(
         @Autowired ConfigProtoService protoService,
-        @Autowired ConfigShiftUtils configShiftUtils,
+        Ah2ReportDayPlanner reportDayPlanner,
         @Autowired PatientReader patientReader,
-        @Autowired MonitoringConfig monitoringConfig,
         @Autowired DeptMonMetaReader deptMonMetaReader,
         @Autowired PatientMonMetaService patientMonMetaService,
         @Autowired PatientMonitoringService patientMonitoringService,
@@ -83,7 +82,6 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         @Autowired PatientTubeAttrRepository ptaRepo,
         @Autowired TubeTypeAttributeRepository ttaRepo,
         @Autowired AccountRepository accountRepo,
-        @Autowired BalanceStatsShiftRepository balanceStatsShiftRepo,
         @Autowired MedicationExecutionRecordRepository medExeRecordRepo,
         @Autowired MedicationOrderGroupRepository medOrderGroupRepo,
         @Autowired AdministrationReader administrationReader,
@@ -96,9 +94,8 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     ) {
         this.ZONE_ID = protoService.getConfig().getZoneId();
         this.statusCodeMsgs = protoService.getConfig().getText().getStatusCodeMsgList();
-        this.configShiftUtils = configShiftUtils;
+        this.reportDayPlanner = reportDayPlanner;
         this.patientReader = patientReader;
-        this.monitoringConfig = monitoringConfig;
         this.deptMonMetaReader = deptMonMetaReader;
         this.patientMonMetaService = patientMonMetaService;
         this.patientMonitoringService = patientMonitoringService;
@@ -114,7 +111,6 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         this.ptaRepo = ptaRepo;
         this.ttaRepo = ttaRepo;
         this.accountRepo = accountRepo;
-        this.balanceStatsShiftRepo = balanceStatsShiftRepo;
         this.medExeRecordRepo = medExeRecordRepo;
         this.medOrderGroupRepo = medOrderGroupRepo;
         this.administrationReader = administrationReader;
@@ -183,36 +179,47 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
             settingsStore.getMedOrderGroupSettingsPB(deptId);
 
         LocalDateTime pageBaseStartUtc = admissionTimeUtc == null ? queryStartUtc : admissionTimeUtc;
-        List<LocalDateTime> balanceStatTimeUtcHistory = configShiftUtils.getBalanceStatTimeUtcHistory(deptId);
-        LocalDateTime shiftStartUtc = configShiftUtils.getBalanceStatStartUtc(balanceStatTimeUtcHistory, pageBaseStartUtc);
-        if (shiftStartUtc == null) shiftStartUtc = pageBaseStartUtc;
-        LocalDateTime firstPageStartUtc = shiftStartUtc;
+        List<ReportDay> reportDays;
+        try {
+            reportDays = reportDayPlanner.plan(deptId, pageBaseStartUtc, queryEndUtc);
+        } catch (IllegalArgumentException e) {
+            return new Pair<>(ReturnCodeUtils.getReturnCode(
+                statusCodeMsgs, StatusCode.INVALID_PARAM_VALUE, e.getMessage()), null);
+        }
+        if (reportDays.isEmpty()) {
+            return new Pair<>(ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.OK),
+                List.of());
+        }
+        LocalDateTime firstPageStartUtc = reportDays.getFirst().rowStartUtc();
 
         List<Ah2PageData> dailyDataList = new ArrayList<>();
-        while (shiftStartUtc.isBefore(queryEndUtc)) {
-            LocalDateTime shiftEndUtc = shiftStartUtc.plusDays(1);
-            LocalDateTime dataEndUtc = resolvePageDataEnd(shiftEndUtc, queryEndUtc);
-            ctx.halfDayShiftHours = resolveHalfDayShiftHours(deptId, shiftStartUtc);
-            fillShiftNurses(ctx, pid, shiftStartUtc, dataEndUtc);
+        for (ReportDay day : reportDays) {
+            LocalDateTime rowStartUtc = day.rowStartUtc();
+            LocalDateTime dataEndUtc = resolvePageDataEnd(day.rowEndUtc(), queryEndUtc);
+            LocalDateTime balanceStartUtc = day.window().balanceStartUtc();
+            LocalDateTime signatureStartUtc = rowStartUtc.isBefore(balanceStartUtc)
+                ? rowStartUtc : balanceStartUtc;
+            fillShiftNurses(ctx, pid, signatureStartUtc, dataEndUtc);
 
             Ah2PageData dailyData = new Ah2PageData();
-            dailyData.pageStartTs = shiftStartUtc;
-            dailyData.pageEndTs = shiftEndUtc;
+            dailyData.pageStartTs = rowStartUtc;
+            dailyData.pageEndTs = day.rowEndUtc();
+            addBalanceSummaryRows(ctx, pid, deptId, day, dataEndUtc, accountId,
+                dailyData.rowBlocks);
             dailyData.rowBlocks.addAll(collectRows(
-                ctx, pid, deptId, shiftStartUtc, dataEndUtc, accountId,
+                ctx, pid, deptId, rowStartUtc, dataEndUtc, accountId,
                 routeIntakeTypeMap, routeNameMap, medOrderGroupSettings
             ));
-            addBalanceSummaryRows(ctx, dailyData.rowBlocks, pid, deptId, shiftStartUtc, dataEndUtc, shiftEndUtc, accountId);
-            dailyData.rowBlocks.sort(this::compareRows);
             dailyDataList.add(dailyData);
-
-            shiftStartUtc = shiftEndUtc;
         }
         moveBoundaryRowsToPreviousShift(dailyDataList);
 
+        List<Ah2PageData.RowBlock> orderedRows = dailyDataList.stream()
+            .flatMap(day -> day.rowBlocks.stream())
+            .sorted(XiuningAh2ReportData::compareRowBlocks).toList();
         int nursingReportStartId = getNursingReportStartId(pid);
         List<Ah2PageData> pageDataList = paginateData(
-            dailyDataList, firstPageStartUtc, pageBaseStartUtc,
+            orderedRows, firstPageStartUtc, pageBaseStartUtc,
             ctx.tblCommon.getBodyRows(), nursingReportStartId
         );
         final LocalDateTime finalQueryStartUtc = queryStartUtc;
@@ -644,16 +651,14 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     }
 
     private void addBalanceSummaryRows(
-        Ah2PdfContext ctx, List<Ah2PageData.RowBlock> rows, Long pid, String deptId,
-        LocalDateTime shiftStartUtc, LocalDateTime dataEndUtc, LocalDateTime shiftEndUtc, String accountId
+        Ah2PdfContext ctx, Long pid, String deptId, ReportDay reportDay,
+        LocalDateTime dataEndUtc, String accountId, /* OUT */ List<Ah2PageData.RowBlock> rows
     ) {
-        if (shiftStartUtc == null || dataEndUtc == null || !dataEndUtc.isAfter(shiftStartUtc)) return;
+        StatsDayWindow day = reportDay.window();
+        if (!day.balanceStartUtc().isBefore(dataEndUtc)) return;
 
-        Pair<LocalDateTime, LocalDateTime> queryUtcTimeRange = monitoringConfig.normalizePmrQueryTimeRange(
-            MonEnums.GROUP_TYPE_BALANCE, deptId, shiftStartUtc, dataEndUtc
-        );
         List<String> tubeParamCodes = patientDrainageReader.listParamCodes(
-            pid, queryUtcTimeRange.getFirst(), queryUtcTimeRange.getSecond()
+            pid, day.balanceStartUtc(), day.balanceEndUtc()
         );
         List<MonitoringGroupBetaPB> groupBetaList = patientMonMetaService
             .listPatientMonitoringGroups(
@@ -664,63 +669,54 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
             LockKeys.patientNursingReport(pid));
         lockExecutor.execute(lockKeys, () -> {
             appendBalanceSummaryRows(
-                ctx, pid, deptId, shiftStartUtc, dataEndUtc, shiftEndUtc, accountId, groupBetaList,
+                ctx, pid, deptId, reportDay, dataEndUtc, accountId, groupBetaList,
                 rows);
             return null;
         });
     }
 
     private void appendBalanceSummaryRows(
-        Ah2PdfContext ctx, Long pid, String deptId, LocalDateTime shiftStartUtc,
-        LocalDateTime dataEndUtc, LocalDateTime shiftEndUtc, String accountId,
+        Ah2PdfContext ctx, Long pid, String deptId, ReportDay reportDay,
+        LocalDateTime dataEndUtc, String accountId,
         List<MonitoringGroupBetaPB> groupBetaList, /* OUT */ List<Ah2PageData.RowBlock> rows
     ) {
+        StatsDayWindow day = reportDay.window();
         PatientMonitoringService.GetMonitoringRecordsResult recordsResult =
-            patientMonitoringService.getMonitoringRecordsWithMedicationLock(
-                pid, deptId, MonEnums.GROUP_TYPE_BALANCE, shiftStartUtc, dataEndUtc,
-                false, groupBetaList, accountId);
+            patientMonitoringService.getBalanceRecordsWithMedicationLock(
+                pid, deptId, BalanceRecordsQueryPlan.forStatsDay(day), false, groupBetaList,
+                accountId);
         if (recordsResult.statusCode != StatusCode.OK) {
             log.warn("Xiuning AH2 balance summary skipped, status={}", recordsResult.statusCode);
             return;
         }
 
-        BalanceCalculator.GetGroupRecordsListArgs args = new BalanceCalculator.GetGroupRecordsListArgs(
-            pid, deptId,
-            recordsResult.recordsQueryStartUtc,
-            recordsResult.recordsQueryEndUtc,
-            recordsResult.balanceStatTimeUtcHistory,
-            ctx.mpMap,
-            recordsResult.groupBetaList,
-            recordsResult.recordList,
-            accountId
-        );
-        balanceCalculator.storeGroupRecordsStats(args);
+        BalanceCalculator.GetGroupRecordsListArgs args =
+            BalanceCalculator.GetGroupRecordsListArgs.builder().pid(pid).deptId(deptId)
+                .startTime(day.balanceStartUtc()).endTime(day.balanceEndUtc())
+                .paramMap(ctx.mpMap).groupBetaList(groupBetaList)
+                .recordList(recordsResult.recordList).modifiedBy(accountId).build();
+        balanceCalculator.storeGroupRecordsStats(args, day);
 
+        LocalDateTime shiftEndUtc = day.balanceEndUtc();
         if (shouldAddFullDaySummary(dataEndUtc, shiftEndUtc)) {
-            List<PatientMonitoringRecord> fullRecords = recordsResult.recordList.stream()
-                .filter(record -> record.getEffectiveTime() != null && record.getEffectiveTime().isBefore(shiftEndUtc))
-                .sorted(Comparator.comparing(PatientMonitoringRecord::getEffectiveTime))
-                .toList();
-            args.recordList = fullRecords;
-            args.endTime = shiftEndUtc;
             List<BalanceGroupSummaryPB> fullSummary = balanceCalculator.summarizeBalanceGroups(args);
             if (fullSummary != null && !fullSummary.isEmpty()) {
-                rows.add(createSummaryRowBlock(ctx, shiftEndUtc, Consts.REPORT_TEMPLATE_AH2_FULL_DAY_SUMMARY, fullSummary));
+                rows.add(createSummaryRowBlock(ctx, shiftEndUtc,
+                    Consts.REPORT_TEMPLATE_AH2_FULL_DAY_SUMMARY, fullSummary));
             }
         }
 
-        LocalDateTime halfDayEndUtc = shiftStartUtc.plusHours(normalizeHalfDayShiftHours(ctx));
+        LocalDateTime halfDayEndUtc = reportDay.halfDayEndUtc();
         if (!halfDayEndUtc.isBefore(dataEndUtc)) return;
 
-        List<PatientMonitoringRecord> halfRecords = recordsResult.recordList.stream()
-            .filter(record -> record.getEffectiveTime() != null && record.getEffectiveTime().isBefore(halfDayEndUtc))
-            .sorted(Comparator.comparing(PatientMonitoringRecord::getEffectiveTime))
+        args.recordList = recordsResult.recordList.stream()
+            .filter(record -> record.getEffectiveTime().isBefore(halfDayEndUtc))
             .toList();
-        args.recordList = halfRecords;
         args.endTime = halfDayEndUtc;
         List<BalanceGroupSummaryPB> halfSummary = balanceCalculator.summarizeBalanceGroups(args);
         if (halfSummary != null && !halfSummary.isEmpty()) {
-            rows.add(createSummaryRowBlock(ctx, halfDayEndUtc, Consts.REPORT_TEMPLATE_AH2_HALF_DAY_SUMMARY, halfSummary));
+            rows.add(createSummaryRowBlock(ctx, halfDayEndUtc,
+                Consts.REPORT_TEMPLATE_AH2_HALF_DAY_SUMMARY, halfSummary));
         }
     }
 
@@ -1220,10 +1216,10 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     }
 
     private List<Ah2PageData> paginateData(
-        List<Ah2PageData> dailyDataList, LocalDateTime pageStartUtc,
+        List<Ah2PageData.RowBlock> rows, LocalDateTime pageStartUtc,
         LocalDateTime admissionTimeUtc, int linesPerPage, int startPageNumber
     ) {
-        if (dailyDataList == null || dailyDataList.isEmpty() || linesPerPage <= 0) return new ArrayList<>();
+        if (rows.isEmpty() || linesPerPage <= 0) return new ArrayList<>();
         int normalizedStartPageNumber = Math.max(startPageNumber, 1);
         List<Ah2PageData> pageDataList = new ArrayList<>();
         Ah2PageData curPage = new Ah2PageData();
@@ -1232,87 +1228,98 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         int curPageLines = 0;
         LocalDateTime curPageDate = pageStartUtc;
 
-        for (Ah2PageData dailyData : dailyDataList) {
-            for (Ah2PageData.RowBlock rowBlock : dailyData.rowBlocks) {
-                if (rowBlock.timestamp == null) continue;
-                if (admissionTimeUtc != null && rowBlock.timestamp.isBefore(admissionTimeUtc)) continue;
-                if (rowBlock.isSummaryRow && (rowBlock.summary == null || rowBlock.summary.isEmpty())) continue;
-                if (!rowBlock.isSummaryRow && (rowBlock.wrappedLinesByParam == null || rowBlock.wrappedLinesByParam.isEmpty())) continue;
+        for (Ah2PageData.RowBlock rowBlock : rows) {
+            if (rowBlock.timestamp == null) continue;
+            if (admissionTimeUtc != null && rowBlock.timestamp.isBefore(admissionTimeUtc)) continue;
+            if (rowBlock.isSummaryRow && (rowBlock.summary == null || rowBlock.summary.isEmpty())) {
+                continue;
+            }
+            if (!rowBlock.isSummaryRow && (rowBlock.wrappedLinesByParam == null
+                || rowBlock.wrappedLinesByParam.isEmpty())) {
+                continue;
+            }
 
-                int nLines = rowBlock.isSummaryRow
-                    ? Math.max(1, rowBlock.summary.size())
-                    : rowBlock.wrappedLinesByParam.values().stream()
-                        .filter(Objects::nonNull)
-                        .mapToInt(List::size)
-                        .max()
-                        .orElse(1);
+            int nLines = rowBlock.isSummaryRow
+                ? Math.max(1, rowBlock.summary.size())
+                : rowBlock.wrappedLinesByParam.values().stream()
+                    .filter(Objects::nonNull)
+                    .mapToInt(List::size)
+                    .max()
+                    .orElse(1);
 
-                List<String> summaryLines = rowBlock.summary == null ? new ArrayList<>() : new ArrayList<>(rowBlock.summary);
-                List<String> summarySignLines = rowBlock.wrappedLinesByParam == null ? null :
-                    rowBlock.wrappedLinesByParam.get(AH2P_SIGNATURE);
-                List<Pair<String, List<String>>> paramLines = new ArrayList<>();
-                if (!rowBlock.isSummaryRow) {
-                    for (Map.Entry<String, List<String>> entry : rowBlock.wrappedLinesByParam.entrySet()) {
-                        if (entry.getKey() != null && entry.getValue() != null) {
-                            paramLines.add(new Pair<>(entry.getKey(), new ArrayList<>(entry.getValue())));
-                        }
+            List<String> summaryLines = rowBlock.summary == null
+                ? new ArrayList<>() : new ArrayList<>(rowBlock.summary);
+            List<String> summarySignLines = rowBlock.wrappedLinesByParam == null ? null :
+                rowBlock.wrappedLinesByParam.get(AH2P_SIGNATURE);
+            List<Pair<String, List<String>>> paramLines = new ArrayList<>();
+            if (!rowBlock.isSummaryRow) {
+                for (Map.Entry<String, List<String>> entry
+                    : rowBlock.wrappedLinesByParam.entrySet()) {
+                    if (entry.getKey() != null && entry.getValue() != null) {
+                        paramLines.add(new Pair<>(entry.getKey(),
+                            new ArrayList<>(entry.getValue())));
                     }
                 }
+            }
 
-                curPageDate = rowBlock.timestamp;
-                LocalDateTime ts = rowBlock.timestamp;
-                boolean leadingDataBlock = rowBlock.leadingDataBlock;
-                while (nLines > 0) {
-                    int linesToAdd = Math.min(nLines, linesPerPage - curPageLines);
-                    Ah2PageData.RowBlock newRowBlock = new Ah2PageData.RowBlock();
-                    newRowBlock.timestamp = ts;
-                    newRowBlock.isSummaryRow = rowBlock.isSummaryRow;
-                    newRowBlock.startRow = curPageLines;
-                    newRowBlock.totalRows = linesToAdd;
-                    newRowBlock.leadingDataBlock = leadingDataBlock;
+            curPageDate = rowBlock.timestamp;
+            LocalDateTime ts = rowBlock.timestamp;
+            boolean leadingDataBlock = rowBlock.leadingDataBlock;
+            while (nLines > 0) {
+                int linesToAdd = Math.min(nLines, linesPerPage - curPageLines);
+                Ah2PageData.RowBlock newRowBlock = new Ah2PageData.RowBlock();
+                newRowBlock.timestamp = ts;
+                newRowBlock.isSummaryRow = rowBlock.isSummaryRow;
+                newRowBlock.startRow = curPageLines;
+                newRowBlock.totalRows = linesToAdd;
+                newRowBlock.leadingDataBlock = leadingDataBlock;
 
-                    if (rowBlock.isSummaryRow) {
-                        int from = summaryLines.size() - nLines;
-                        newRowBlock.summary = new ArrayList<>(summaryLines.subList(from, from + linesToAdd));
-                        if (summarySignLines != null && !summarySignLines.isEmpty()) {
-                            newRowBlock.wrappedLinesByParam.put(AH2P_SIGNATURE,
-                                new ArrayList<>(summarySignLines.subList(from, from + linesToAdd)));
-                        }
-                    } else {
-                        Map<String, List<String>> newWrappedLinesByParam = new HashMap<>();
-                        List<Pair<String, List<String>>> remainingParamLines = new ArrayList<>();
-                        for (Pair<String, List<String>> paramLine : paramLines) {
-                            String paramCode = paramLine.getFirst();
-                            List<String> wrappedLines = paramLine.getSecond();
-                            if (wrappedLines.size() <= linesToAdd) {
-                                newWrappedLinesByParam.put(paramCode, new ArrayList<>(wrappedLines));
-                            } else {
-                                newWrappedLinesByParam.put(paramCode, new ArrayList<>(wrappedLines.subList(0, linesToAdd)));
-                                remainingParamLines.add(new Pair<>(
-                                    paramCode, new ArrayList<>(wrappedLines.subList(linesToAdd, wrappedLines.size()))
-                                ));
-                            }
-                        }
-                        newRowBlock.wrappedLinesByParam = newWrappedLinesByParam;
-                        paramLines = remainingParamLines;
+                if (rowBlock.isSummaryRow) {
+                    int from = summaryLines.size() - nLines;
+                    newRowBlock.summary = new ArrayList<>(
+                        summaryLines.subList(from, from + linesToAdd));
+                    if (summarySignLines != null && !summarySignLines.isEmpty()) {
+                        newRowBlock.wrappedLinesByParam.put(AH2P_SIGNATURE,
+                            new ArrayList<>(summarySignLines.subList(from, from + linesToAdd)));
                     }
-                    curPage.rowBlocks.add(newRowBlock);
-
-                    curPageLines += linesToAdd;
-                    if (curPageLines >= linesPerPage) {
-                        LocalDateTime curPageDateLocal = TimeUtils.getLocalDateTimeFromUtc(curPageDate, ZONE_ID);
-                        curPage.yearStr = curPageDateLocal == null ? "" : String.valueOf(curPageDateLocal.getYear());
-                        curPage.pageEndTs = curPageDate;
-                        pageDataList.add(curPage);
-                        curPage = new Ah2PageData();
-                        curPage.pageNumber = normalizedStartPageNumber + pageDataList.size();
-                        curPage.pageStartTs = curPageDate;
-                        curPageLines = 0;
+                } else {
+                    Map<String, List<String>> newWrappedLinesByParam = new HashMap<>();
+                    List<Pair<String, List<String>>> remainingParamLines = new ArrayList<>();
+                    for (Pair<String, List<String>> paramLine : paramLines) {
+                        String paramCode = paramLine.getFirst();
+                        List<String> wrappedLines = paramLine.getSecond();
+                        if (wrappedLines.size() <= linesToAdd) {
+                            newWrappedLinesByParam.put(paramCode, new ArrayList<>(wrappedLines));
+                        } else {
+                            newWrappedLinesByParam.put(paramCode,
+                                new ArrayList<>(wrappedLines.subList(0, linesToAdd)));
+                            remainingParamLines.add(new Pair<>(
+                                paramCode, new ArrayList<>(
+                                    wrappedLines.subList(linesToAdd, wrappedLines.size()))
+                            ));
+                        }
                     }
-
-                    nLines -= linesToAdd;
-                    leadingDataBlock = false;
+                    newRowBlock.wrappedLinesByParam = newWrappedLinesByParam;
+                    paramLines = remainingParamLines;
                 }
+                curPage.rowBlocks.add(newRowBlock);
+
+                curPageLines += linesToAdd;
+                if (curPageLines >= linesPerPage) {
+                    LocalDateTime curPageDateLocal =
+                        TimeUtils.getLocalDateTimeFromUtc(curPageDate, ZONE_ID);
+                    curPage.yearStr = curPageDateLocal == null
+                        ? "" : String.valueOf(curPageDateLocal.getYear());
+                    curPage.pageEndTs = curPageDate;
+                    pageDataList.add(curPage);
+                    curPage = new Ah2PageData();
+                    curPage.pageNumber = normalizedStartPageNumber + pageDataList.size();
+                    curPage.pageStartTs = curPageDate;
+                    curPageLines = 0;
+                }
+
+                nLines -= linesToAdd;
+                leadingDataBlock = false;
             }
         }
 
@@ -1533,27 +1540,6 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         return mapped;
     }
 
-    private int normalizeHalfDayShiftHours(Ah2PdfContext ctx) {
-        int hours = ctx == null ? 12 : ctx.halfDayShiftHours;
-        return hours > 0 && hours < 24 ? hours : 12;
-    }
-
-    private int resolveHalfDayShiftHours(String deptId, LocalDateTime shiftStartUtc) {
-        if (StrUtils.isBlank(deptId) || shiftStartUtc == null) return 12;
-        LocalDateTime shiftStartLocal = TimeUtils.getLocalDateTimeFromUtc(shiftStartUtc, ZONE_ID);
-        LocalDateTime effectiveLocal = TimeUtils.truncateToDay(shiftStartLocal);
-        LocalDateTime effectiveUtc = TimeUtils.getUtcFromLocalDateTime(effectiveLocal, ZONE_ID);
-        if (effectiveUtc == null) return 12;
-
-        BalanceStatsShift shift = balanceStatsShiftRepo
-            .findFirstByDeptIdAndEffectiveTimeBeforeAndIsDeletedFalseOrderByEffectiveTimeDesc(
-                deptId, effectiveUtc.plusSeconds(1)
-            )
-            .orElse(null);
-        Integer hours = shift == null ? null : shift.getHalfDayShiftHours();
-        return hours != null && hours > 0 && hours < 24 ? hours : 12;
-    }
-
     private String getShiftNurseIdStr(Ah2PdfContext ctx, LocalDateTime ts) {
         if (ctx == null || ctx.shiftNurses == null || ts == null) return null;
         for (Pair<Pair<LocalDateTime, LocalDateTime>, Long> shift : ctx.shiftNurses) {
@@ -1579,10 +1565,6 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
 
     private LocalDateTime truncateToMinute(LocalDateTime time) {
         return time == null ? null : time.truncatedTo(ChronoUnit.MINUTES);
-    }
-
-    private int compareRows(Ah2PageData.RowBlock a, Ah2PageData.RowBlock b) {
-        return compareRowBlocks(a, b);
     }
 
     private static int compareRowBlocks(Ah2PageData.RowBlock a, Ah2PageData.RowBlock b) {
@@ -1712,9 +1694,8 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
 
     private final String ZONE_ID;
     private final List<String> statusCodeMsgs;
-    private final ConfigShiftUtils configShiftUtils;
+    private final Ah2ReportDayPlanner reportDayPlanner;
     private final PatientReader patientReader;
-    private final MonitoringConfig monitoringConfig;
     private final DeptMonMetaReader deptMonMetaReader;
     private final PatientMonMetaService patientMonMetaService;
     private final PatientMonitoringService patientMonitoringService;
@@ -1730,7 +1711,6 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     private final PatientTubeAttrRepository ptaRepo;
     private final TubeTypeAttributeRepository ttaRepo;
     private final AccountRepository accountRepo;
-    private final BalanceStatsShiftRepository balanceStatsShiftRepo;
     private final MedicationExecutionRecordRepository medExeRecordRepo;
     private final MedicationOrderGroupRepository medOrderGroupRepo;
     private final AdministrationReader administrationReader;

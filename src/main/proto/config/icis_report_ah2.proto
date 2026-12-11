@@ -156,6 +156,10 @@ message TextStylePB {
 message Ah2PageDataPB {
     repeated Ah2RowBlockPB row_blocks = 1;
     optional int32 dose_decimal_places = 2;  // 生成用药和鼻饲文本时的剂量精度。
+    string balance_start_utc_iso8601 = 3;  // 缓存使用的出入量统计起点。
+    string balance_end_utc_iso8601 = 4;  // 缓存使用的出入量统计终点。
+    string balance_half_day_end_utc_iso8601 = 5;  // 缓存使用的半日汇总切点。
+    string row_start_utc_iso8601 = 6;  // 缓存使用的正文起点。
 }
 
 message Ah2RowBlockPB {
