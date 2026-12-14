@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.tuple;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
@@ -35,8 +36,8 @@ class MedicationExecutionDayMapperTests {
             action(5, adjusted, ACTION_TYPE_ADJUST_SPEED, 45.0, null),
             action(6, laterCompletion, ACTION_TYPE_COMPLETE, null, null));
         MedicationExecutionDayEntryPB entry = MedicationExecutionDayMapper.toEntry(
-            record(started, laterCompletion), null, actions, DAY_START, DAY_START.plusDays(1),
-            snapshotAt).orElseThrow();
+            record(started, laterCompletion), null, actions, Map.of(),
+            DAY_START, DAY_START.plusDays(1), snapshotAt).orElseThrow();
 
         assertThat(entry.getStartTimeIso8601()).isEqualTo(iso(started));
         assertThat(entry.getEndTimeIso8601()).isEmpty();
@@ -63,14 +64,17 @@ class MedicationExecutionDayMapperTests {
             action(2, DAY_START.minusMinutes(30), ACTION_TYPE_PAUSE, null, null));
         Optional<MedicationExecutionDayEntryPB> paused =
             MedicationExecutionDayMapper.toEntry(
-                record(started, null), null, actions, DAY_START, end, end);
+                record(started, null), null, actions, Map.of(), DAY_START, end, end);
         assertThat(paused).isEmpty();
 
         MedicationExecutionDayEntryPB legacy = MedicationExecutionDayMapper.toEntry(
-            record(DAY_START, null), null, List.of(), DAY_START, end, end).orElseThrow();
+            record(DAY_START, null), null, List.of(), Map.of(),
+            DAY_START, end, end).orElseThrow();
         assertThat(legacy.getStartTimeIso8601()).isEqualTo(iso(DAY_START));
         assertThat(legacy.getActionList()).isEmpty();
         assertThat(legacy.getRunningSpanList()).isEmpty();
+        assertThat(legacy.hasHourlyIntake()).isTrue();
+        assertThat(legacy.getHourlyIntake().getHourList()).isEmpty();
     }
 
     private MedicationExecutionRecord record(LocalDateTime start, LocalDateTime end) {

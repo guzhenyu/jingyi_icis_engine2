@@ -14,6 +14,19 @@ public interface MedicationExecutionRecordStatRepository extends JpaRepository<M
     List<MedicationExecutionRecordStat> findByGroupIdAndExeRecordId(Long groupId, Long exeRecordId);
     List<MedicationExecutionRecordStat> findByExeRecordId(Long exeRecordId);
 
+    // 仅历史无活动动作的执行使用已保存的用量，包括检查尚未到点的活动动作。
+    @Query("""
+        SELECT s FROM MedicationExecutionRecordStat s
+        WHERE s.exeRecordId IN :recordIds AND s.statsTime >= :startUtc
+          AND s.statsTime < :endUtc AND s.statsTime <= :snapshotAt
+          AND NOT EXISTS (
+              SELECT 1 FROM MedicationExecutionAction a
+              WHERE a.medicationExecutionRecordId = s.exeRecordId AND a.isDeleted = false)
+        """)
+    List<MedicationExecutionRecordStat> findLegacyHoursForExecutions(
+        @Param("recordIds") List<Long> recordIds, @Param("startUtc") LocalDateTime startUtc,
+        @Param("endUtc") LocalDateTime endUtc, @Param("snapshotAt") LocalDateTime snapshotAt);
+
     void deleteByExeRecordId(Long exeRecordId);
 
     /*

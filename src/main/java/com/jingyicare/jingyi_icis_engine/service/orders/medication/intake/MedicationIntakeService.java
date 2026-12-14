@@ -1,9 +1,6 @@
 package com.jingyicare.jingyi_icis_engine.service.orders.medication.intake;
 
-import static com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums.*;
-
 import java.time.LocalDateTime;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -30,7 +27,6 @@ import com.jingyicare.jingyi_icis_engine.entity.medications.RouteDetails;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.FluidIntakePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosageGroupPB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosagePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
@@ -40,7 +36,6 @@ import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
-import com.jingyicare.jingyi_icis_engine.utils.Consts;
 import com.jingyicare.jingyi_icis_engine.utils.MonitoringRecordUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
@@ -396,175 +391,16 @@ public class MedicationIntakeService {
         List<MedicationExecutionAction> actions,
         LocalDateTime calcTimeUtc
     ) {
-        double totalMl = dosageGroupPb.getMdList().stream()
-            .mapToDouble(MedicationDosagePB::getIntakeVolMl).sum();
-        FluidIntakeData inData = new FluidIntakeData(totalMl, calcTimeUtc, ZONE_ID);
-        if (actions == null) return inData;
-
-        if (isRouteContinuous) {
-            for (int i = 0; i < actions.size() && !inData.isLeftZero(); ++i) {
-                MedicationExecutionAction action = actions.get(i);
-                LocalDateTime actionUtc = action.getCreatedAt();
-
-                if (Objects.equals(action.getActionType(), ACTION_TYPE_COMPLETE)) {
-                    inData.complete(actionUtc, 0.0);
-                    break;
-                }
-                if (Objects.equals(action.getActionType(), ACTION_TYPE_PAUSE)) {
-                    inData.pause(actionUtc, i == actions.size() - 1);
-                    continue;
-                }
-                if (Objects.equals(action.getActionType(), ACTION_TYPE_FAST_PUSH)) {
-                    if (inData.addIntakeStats(actionUtc, action.getIntakeVolMl(), 0L)) break;
-                } else {  // ACTION_TYPE_START, ACTION_TYPE_ADJUST_SPEED, ACTION_TYPE_RESUME
-                    inData.mlPerHour = actions.get(i).getAdministrationRate();
-                }
-
-                if (inData.mlPerHour <= 0) {
-                    log.error("Invalid rate: {}, action: {}", inData.mlPerHour, actions.get(i));
-                    continue;
-                }
-
-                LocalDateTime actionEndUtc = (i + 1 < actions.size()) ?
-                    actions.get(i + 1).getCreatedAt() : inData.calcTimeUtc;
-                while (actionUtc.isBefore(actionEndUtc) && !inData.isLeftZero()) {
-                    LocalDateTime nextHour = actionUtc.plusHours(1).truncatedTo(ChronoUnit.HOURS);
-
-                    // 计算当前时间段的有效分钟数
-                    long minutesInThisHour = ChronoUnit.MINUTES.between(
-                        actionUtc, nextHour.isBefore(actionEndUtc) ? nextHour : actionEndUtc);
-                    if (inData.addIntakeStats(actionUtc, 0.0, minutesInThisHour)) break;
-                    actionUtc = nextHour; // 进入下一个小时
-                }
-            }
-            if (inData.mlPerHour > 0 && !inData.isLeftZero()) {
-                inData.estimatedFinishTime = inData.calcTimeUtc.plusSeconds(
-                    Math.round(inData.leftMl / inData.mlPerHour * 3600));
-            }
-        } else {
-            for (MedicationExecutionAction action : actions) {
-                boolean finished =
-                    inData.addIntakeStats(action.getCreatedAt(), action.getIntakeVolMl(), 0L);
-                if (finished) break;
-            }
-        }
-
-        return inData;
+        FluidIntakeData intake = new FluidIntakeData(
+            MedicationIntakeCalculator.totalVolumeMl(dosageGroupPb), calcTimeUtc, ZONE_ID);
+        MedicationIntakeCalculator.replay(isRouteContinuous, actions, intake);
+        return intake;
     }
 
-    public static class FluidIntakeData {
-        public FluidIntakeData(Double totalMl, LocalDateTime calcTimeUtc, String ZONE_ID) {
-            this.ZONE_ID = ZONE_ID;
-            this.totalMl = totalMl;
-            this.calcTimeUtc = calcTimeUtc == null ? TimeUtils.getNowUtc() : calcTimeUtc;
-            this.intakeMap = new HashMap<>();
-
-            this.leftMl = totalMl;
-            this.finishTime = null;
-            this.mlPerHour = 0.0;
-            this.estimatedFinishTime = null;
+    public static class FluidIntakeData extends MedicationIntakeCalculator.FluidIntakeData {
+        public FluidIntakeData(Double totalMl, LocalDateTime calcTimeUtc, String zoneId) {
+            super(totalMl, calcTimeUtc, zoneId);
         }
-
-        public Boolean isLeftZero() {
-            return leftMl <= Consts.EPS;
-        }
-
-        public Double getRemainingMl() {
-            return leftMl;
-        }
-
-        public Double getUsedMl() {
-            if (totalMl == null || leftMl == null) return 0.0;
-            return Math.max(0.0, totalMl - leftMl);
-        }
-
-        // 非持续用药：intakeMl > 0, intakeMinutes == 0，actionUtc可以是非整点
-        // 持续用药：intakeMl == 0, 0 < intakeMinutes <= 60，actionUtc需要是整点
-        public Boolean addIntakeStats(
-            LocalDateTime actionUtc, Double intakeMl, Long intakeMinutes
-        ) {
-            if (intakeMl < 0 || intakeMinutes < 0) {
-                log.error("Invalid intakeMl: {}, intakeMinutes: {}", intakeMl, intakeMinutes);
-                return false;
-            }
-            Double consumedMl = 0.0;
-            if (intakeMinutes > 0) {
-                consumedMl = Math.min((intakeMinutes / 60.0) * mlPerHour, leftMl);
-            } else if (intakeMl > 0) {
-                Double roughLeftMl = leftMl - intakeMl;
-                if (roughLeftMl < -Consts.EPS) {
-                    log.error("Invalid intake: {}, leftMl: {}", intakeMl, leftMl);
-                }
-                if (roughLeftMl < Consts.EPS) consumedMl = leftMl;
-                else consumedMl = intakeMl;
-            }
-
-            final LocalDateTime actionHourUtc = actionUtc.truncatedTo(ChronoUnit.HOURS);
-            Double intakeMlOld = intakeMap.getOrDefault(actionHourUtc, 0.0);
-            intakeMap.put(actionHourUtc, intakeMlOld + consumedMl);
-            leftMl -= consumedMl;
-            if (leftMl > Consts.EPS) return false;
-
-            if (intakeMinutes > 0) {
-                finishTime = actionUtc.plusMinutes(Math.round(consumedMl / mlPerHour * 60));
-            } else {
-                finishTime = actionUtc;
-            }
-            mlPerHour = 0.0;
-
-            return true;
-        }
-
-        public void complete(LocalDateTime completeTime, Double consumedMl) {
-            if (consumedMl > Consts.EPS) addIntakeStats(completeTime, consumedMl, 0L);
-            if (finishTime == null) finishTime = completeTime;
-            mlPerHour = 0.0;
-        }
-
-        public void pause(LocalDateTime pauseTime, Boolean isLastAction) {
-            if (finishTime == null && isLastAction) finishTime = pauseTime;
-            mlPerHour = 0.0;
-        }
-
-        public FluidIntakePB composeFluidIntake() {
-            List<FluidIntakePB.IntakeRecord> intakeRecords = intakeMap.entrySet().stream()
-                .map(entry -> FluidIntakePB.IntakeRecord.newBuilder()
-                    .setMl(entry.getValue())
-                    .setMlStr(String.format("%.2f", entry.getValue()))
-                    .setTimeIso8601(TimeUtils.toIso8601String(entry.getKey(), ZONE_ID))
-                    .build()
-                )
-                .sorted(Comparator.comparing(FluidIntakePB.IntakeRecord::getTimeIso8601))
-                .toList();
-
-            return FluidIntakePB.newBuilder()
-                .setTotalMl(totalMl)
-                .addAllIntakeRecord(intakeRecords)
-                .setRemainingIntake(
-                    FluidIntakePB.IntakeRecord.newBuilder()
-                        .setMl(leftMl)
-                        .setMlStr(String.format("%.2f", leftMl))
-                        .setTimeIso8601(TimeUtils.toIso8601String(
-                            finishTime != null ? finishTime : calcTimeUtc, ZONE_ID
-                        ))
-                        .build()
-                )
-                .setEstimatedCompletionTimeIso8601(estimatedFinishTime == null ? "" :
-                    TimeUtils.toIso8601String(estimatedFinishTime, ZONE_ID)
-                )
-                .build();
-        }
-
-        String ZONE_ID;
-        Double totalMl;
-        LocalDateTime calcTimeUtc;
-        public Map<LocalDateTime, Double> intakeMap;
-
-        // leftMl影响的相关变量
-        Double leftMl;
-        LocalDateTime finishTime;
-        Double mlPerHour;  // 只对持续用药有效，表示最后一个有效动作后对应的速度
-        public LocalDateTime estimatedFinishTime;
     }
 
     private final String ZONE_ID;

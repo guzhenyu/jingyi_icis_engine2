@@ -1,12 +1,13 @@
 syntax = "proto3";
 
+import "config/icis_monitoring.proto";
 import "config/icis_nursing_record.proto";
 import "config/icis_nursing_score.proto";
 import "config/orders/icis_medication.proto";
 
 package com.jingyicare.jingyi_icis_engine.proto.config;
 
-// next id: 19
+// next id: 26
 // lma = last_modified_at
 // sa = snapshot_at
 message PatientSnapshotPB {
@@ -37,8 +38,22 @@ message PatientSnapshotPB {
     repeated NursingOrderCompletionPB nursing_order_completions = 16;
     string nursing_order_completion_lma_iso8601 = 17;
     string nursing_order_completion_sa_iso8601 = 18;
+
+    // 监测统计日半开窗口内的观察事实。自定义时点由实时布局提供。
+    ObservationDaySnapshotPB observation = 19;
+    string observation_lma_iso8601 = 20;
+    string observation_sa_iso8601 = 21;
+
+    // 出入量统计日半开窗口内的非药液源记录候选，用于按需汇总。
+    BalanceDaySnapshotPB balance = 22;
+    string balance_lma_iso8601 = 23;
+    string balance_sa_iso8601 = 24;
+
+    // 小时入量成功计算时与本次 medication_execution_sa_iso8601 同值，空结果也设置。
+    string medication_execution_hourly_sa_iso8601 = 25;
 }
 
+// next id: 12
 message MedicationExecutionDayEntryPB {
     int64 execution_id = 1;
     int64 order_group_id = 2;
@@ -50,6 +65,8 @@ message MedicationExecutionDayEntryPB {
     optional bool is_continuous = 8;
     repeated MedicationExecutionDayActionPB action = 9;  // 本出入量统计日内的动作
     repeated MedicationRunningSpanPB running_span = 10;
+    // 无此字段表示尚未计算。消息存在且小时列表为空表示已计算但没有可量化的小时量。
+    MedicationIntakeHoursPB hourly_intake = 11;
 }
 
 message MedicationExecutionDayActionPB {
@@ -69,6 +86,15 @@ message MedicationRunningSpanPB {
     optional double administration_rate_ml_h = 3;
 }
 
+message MedicationIntakeHoursPB {
+    repeated MedicationIntakeHourPB hour = 1;
+}
+
+message MedicationIntakeHourPB {
+    string hour_start_iso8601 = 1;  // UTC 小时桶起点
+    optional double intake_ml = 2;  // 实际用药入量，显式零量保留字段存在性
+}
+
 message NursingOrderCompletionPB {
     int64 execution_id = 1;
     int64 nursing_order_id = 2;
@@ -77,4 +103,25 @@ message NursingOrderCompletionPB {
     string completed_time_iso8601 = 5;
     string completed_by = 6;  // 执行人账号 ID
     string note = 7;  // 执行备注
+}
+
+// 业务源记录的原值、原单位和来源。
+message MonitoringRecordFactPB {
+    int64 record_id = 1;
+    string param_code = 2;
+    string effective_time_iso8601 = 3;  // UTC 有效时刻，保留源记录精度
+    MonitoringValuePB recorded_value = 4;
+    optional string recorded_value_text = 5;
+    optional string unit = 6;
+    string source = 7;
+}
+
+message ObservationDaySnapshotPB {
+    repeated MonitoringRecordFactPB record = 1;
+}
+
+message BalanceDaySnapshotPB {
+    repeated MonitoringRecordFactPB record = 1;
+    // 实际查询过的非药液候选编码，包括查询结果为空的编码。
+    repeated string covered_param_codes = 2;
 }

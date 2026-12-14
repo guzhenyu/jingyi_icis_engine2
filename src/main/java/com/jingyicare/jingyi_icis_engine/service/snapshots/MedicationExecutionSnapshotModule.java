@@ -41,8 +41,13 @@ public class MedicationExecutionSnapshotModule implements SnapshotModule {
 
     @Override
     public boolean needsRefresh(Context context, PatientSnapshotPB snapshot) {
-        LocalDateTime savedAt = TimeUtils.fromIso8601String(snapshotAt(snapshot), "UTC");
+        String savedAtIso = snapshotAt(snapshot);
+        LocalDateTime savedAt = TimeUtils.fromIso8601String(savedAtIso, "UTC");
         if (savedAt == null) return true;
+        // 旧快照即使没有执行条目也须补算，旧版本重写时还可能丢失条目的小时入量。
+        if (!savedAtIso.equals(snapshot.getMedicationExecutionHourlySaIso8601())
+            || snapshot.getMedicationExecutionsList().stream()
+                .anyMatch(entry -> !entry.hasHourlyIntake())) return true;
         String modifiedIso = lastModifiedAt(snapshot);
         if (!StrUtils.isBlank(modifiedIso)) {
             LocalDateTime modifiedAt = TimeUtils.fromIso8601String(modifiedIso, "UTC");
@@ -84,11 +89,13 @@ public class MedicationExecutionSnapshotModule implements SnapshotModule {
 
     @Override
     public void refresh(Context context, /* OUT */ PatientSnapshotPB.Builder snapshot) {
-        snapshot.clearMedicationExecutions().addAllMedicationExecutions(reader.getDayRecords(
+        List<MedicationExecutionDayEntryPB> records = reader.getDayRecords(
             context.pid(), context.window().balanceStartUtc(), context.window().balanceEndUtc(),
-            context.snapshotAt()));
-        snapshot.setMedicationExecutionSaIso8601(
-            TimeUtils.toIso8601StringWithNanos(context.snapshotAt(), "UTC"));
+            context.snapshotAt());
+        String refreshedAt = TimeUtils.toIso8601StringWithNanos(context.snapshotAt(), "UTC");
+        snapshot.clearMedicationExecutions().addAllMedicationExecutions(records)
+            .setMedicationExecutionSaIso8601(refreshedAt)
+            .setMedicationExecutionHourlySaIso8601(refreshedAt);
     }
 
     private final MedicationExecutionReader reader;
