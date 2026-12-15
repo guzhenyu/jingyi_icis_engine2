@@ -20,7 +20,8 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
 
 import com.jingyicare.jingyi_icis_engine.entity.doctors.*;
 import com.jingyicare.jingyi_icis_engine.service.*;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.BgaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.ObservationRecordReader;
 import com.jingyicare.jingyi_icis_engine.service.scores.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
@@ -762,7 +763,7 @@ public class ApacheIIScorer {
 
     public ApacheIIScorer(
         @Autowired ConfigProtoService protoService,
-        @Autowired PatientMonitoringService patientMonitoringService,
+        @Autowired ObservationRecordReader observationReader,
         @Autowired BgaService bgaService,
         @Autowired ScoreService scoreService
     ) {
@@ -775,7 +776,7 @@ public class ApacheIIScorer {
             .stream()
             .collect(Collectors.toMap(FactorScoreRulePB::getCode, Function.identity()));
 
-        this.patientMonitoringService = patientMonitoringService;
+        this.observationReader = observationReader;
         this.bgaService = bgaService;
         this.scoreService = scoreService;
     }
@@ -847,7 +848,7 @@ public class ApacheIIScorer {
                 monitoringCode.add("respiratory_rate");
             }
             for (String code : monitoringCode) {
-                origValuePair = patientMonitoringService.fetchMonitoringItem(
+                origValuePair = observationReader.fetchMonitoringItem(
                     pid, deptId, code, evalStartUtc, evalEndUtc);
                 if (origValuePair != null &&
                     origValuePair.getSecond() != null &&
@@ -943,7 +944,7 @@ public class ApacheIIScorer {
     }
 
     private final ConfigProtoService protoService;
-    private final PatientMonitoringService patientMonitoringService;
+    private final ObservationRecordReader observationReader;
     private final BgaService bgaService;
     private final ScoreService scoreService;
 

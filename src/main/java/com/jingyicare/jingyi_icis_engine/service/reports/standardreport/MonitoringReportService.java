@@ -19,7 +19,7 @@ import org.apache.pdfbox.pdmodel.font.*;
 import org.apache.pdfbox.pdmodel.*;
 import org.apache.pdfbox.util.*;
 
-import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReport.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
@@ -31,6 +31,7 @@ import com.jingyicare.jingyi_icis_engine.repository.patientshifts.*;
 import com.jingyicare.jingyi_icis_engine.repository.users.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
+import com.jingyicare.jingyi_icis_engine.service.reports.MonitoringReportResult;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.*;
@@ -123,43 +124,38 @@ public class MonitoringReportService {
         this.shiftRecordRepo = shiftRecordRepo;
     }
 
-    public Pair<StatusCode, Integer> generateMonitoringReport(
-        String reportPath, LocalDateTime shiftStartTime,
-        Boolean isBalanceReport, PatientRecord patientRecord,
-        GetPatientMonitoringGroupsResp groupsResp,
-        GetPatientMonitoringRecordsResp recordsResp
+    public MonitoringReportResult generateMonitoringReport(
+        String reportPath, LocalDateTime shiftStartTime, PatientRecord patientRecord,
+        List<MonitoringGroupBetaPB> groups, List<MonitoringGroupRecordsPB> records
     ) {
-        return generateReport(reportPath, shiftStartTime, isBalanceReport, patientRecord,
-            groupsResp, recordsResp, null);
+        return generateReport(reportPath, shiftStartTime, patientRecord, groups, records, null);
     }
 
-    public Pair<StatusCode, Integer> generateBalanceReport(
+    public MonitoringReportResult generateBalanceReport(
         String reportPath, StatsDayWindow day, PatientRecord patientRecord,
-        GetPatientMonitoringGroupsResp groupsResp, GetPatientMonitoringRecordsResp recordsResp
+        List<MonitoringGroupBetaPB> groups, List<MonitoringGroupRecordsPB> records
     ) {
         LocalDateTime startLocal = TimeUtils.getLocalDateTimeFromUtc(
             day.balanceStartUtc(), ZONE_ID);
-        return generateReport(reportPath, startLocal, true, patientRecord,
-            groupsResp, recordsResp, day);
+        return generateReport(reportPath, startLocal, patientRecord, groups, records, day);
     }
 
-    private Pair<StatusCode, Integer> generateReport(
-        String reportPath, LocalDateTime shiftStartTime,
-        Boolean isBalanceReport, PatientRecord patientRecord,
-        GetPatientMonitoringGroupsResp groupsResp, GetPatientMonitoringRecordsResp recordsResp,
+    private MonitoringReportResult generateReport(
+        String reportPath, LocalDateTime shiftStartTime, PatientRecord patientRecord,
+        List<MonitoringGroupBetaPB> groups, List<MonitoringGroupRecordsPB> records,
         StatsDayWindow balanceDay
     ) {
-        ReportContext ctx = null;
         try (PDDocument doc = new PDDocument()) {
-            Department dept = deptRepo.findByDeptIdAndIsDeletedFalse(patientRecord.getDeptId()).orElse(null);
+            Department dept = deptRepo.findByDeptIdAndIsDeletedFalse(patientRecord.getDeptId())
+                .orElse(null);
             if (dept == null) {
                 log.error("Failed to get department by deptId: {}", patientRecord.getDeptId());
-                return new Pair<>(StatusCode.DEPARTMENT_NOT_FOUND, null);
+                return new MonitoringReportResult(
+                    protoService.getReturnCode(StatusCode.DEPARTMENT_NOT_FOUND), 0);
             }
 
-            ctx = initDoc(reportPath, shiftStartTime, isBalanceReport,
-                patientRecord, dept, groupsResp, recordsResp, balanceDay, doc
-            );
+            ReportContext ctx = initDoc(reportPath, shiftStartTime, patientRecord, dept,
+                groups, records, balanceDay, doc);
             initPdPage(ctx);
             drawHeader(ctx);
             drawChart(ctx);
@@ -167,28 +163,24 @@ public class MonitoringReportService {
             endPdPage(ctx);
             endDoc(ctx);
         } catch (IOException e) {
-            log.error("Failed to generate monitoring report: {} \n {}", e.getMessage(), e.getStackTrace());
-            return new Pair<>(StatusCode.FAILED_TO_GENERATE_PDF_REPORT, null);
+            log.error("生成标准监护报表失败", e);
+            return new MonitoringReportResult(
+                protoService.getReturnCode(StatusCode.FAILED_TO_GENERATE_PDF_REPORT), 0);
         }
-        return new Pair<>(StatusCode.OK, ROTATION_DEGREE);
+        return new MonitoringReportResult(
+            protoService.getReturnCode(StatusCode.OK), ROTATION_DEGREE);
     }
 
     private ReportContext initDoc(
-        String reportPath, LocalDateTime shiftStartTime,
-        Boolean isBalanceReport,
-        PatientRecord patientRecord,
-        Department dept,
-        GetPatientMonitoringGroupsResp groupsResp,
-        GetPatientMonitoringRecordsResp recordsResp,
-        StatsDayWindow balanceDay,
-        PDDocument doc
+        String reportPath, LocalDateTime shiftStartTime, PatientRecord patientRecord,
+        Department dept, List<MonitoringGroupBetaPB> groups, List<MonitoringGroupRecordsPB> records,
+        StatsDayWindow balanceDay, PDDocument doc
     ) throws IOException {
         ReportContext ctx = new ReportContext();
 
         // 初始化基本输入信息
         ctx.pdfPath = reportPath;
         ctx.shiftStartTime = shiftStartTime;
-        ctx.isBalanceReport = isBalanceReport;
         ctx.balanceDay = balanceDay;
         ctx.hourCount = HOURS_PER_DAY;
         if (balanceDay != null) {
@@ -201,7 +193,7 @@ public class MonitoringReportService {
         ctx.hourWidth = chartGridsWidth / ctx.hourCount;
         ctx.patientRecord = patientRecord;
         ctx.dept = dept;
-        ctx.groups = groupsResp.getMonitoringGroupList();
+        ctx.groups = groups;
         ctx.params = new HashMap<>();
         for (MonitoringGroupBetaPB group : ctx.groups) {
             for (MonitoringParamPB param : group.getParamList()) {
@@ -222,7 +214,7 @@ public class MonitoringReportService {
 
         ctx.records = new HashMap<>();
         ctx.groupSumRecords = new HashMap<>();
-        for (MonitoringGroupRecordsPB groupRecords : recordsResp.getGroupRecordsList()) {
+        for (MonitoringGroupRecordsPB groupRecords : records) {
             final Integer deptMonitoringGroupId = groupRecords.getDeptMonitoringGroupId();
             for (MonitoringCodeRecordsPB codeRecords : groupRecords.getCodeRecordsList()) {
                 if (codeRecords.getParamCode().equals(MonEnums.PARAM_CODE_SUMMARY)) {
@@ -290,7 +282,8 @@ public class MonitoringReportService {
 
         // 打印大标题
         final String headerTxt = ctx.dept.getHospitalName() + " " + ctx.dept.getName() +
-            (ctx.isBalanceReport ? header.getBalanceReportTitle() : header.getMonitoringReportTitle());
+            (ctx.balanceDay == null
+                ? header.getMonitoringReportTitle() : header.getBalanceReportTitle());
         final float headerTxtWidth = getStringWidthInPoints(ctx, headerTxt, header.getTitleFontSize());
         final float headerTxtX = pageX + (pageWidth - headerTxtWidth) / 2;
         final float headerTxtY = header.getTitleY();
@@ -886,7 +879,6 @@ public class MonitoringReportService {
     private static class ReportContext {
         public String pdfPath;
         public LocalDateTime shiftStartTime;
-        public Boolean isBalanceReport;
         public StatsDayWindow balanceDay;
         public int hourCount;
         public float hourWidth;

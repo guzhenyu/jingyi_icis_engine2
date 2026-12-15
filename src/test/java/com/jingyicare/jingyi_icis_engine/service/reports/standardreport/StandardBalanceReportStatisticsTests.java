@@ -17,6 +17,8 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.assertj.core.groups.Tuple;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -32,6 +34,8 @@ import com.jingyicare.jingyi_icis_engine.entity.settings.BalanceStatsShift;
 import com.jingyicare.jingyi_icis_engine.entity.users.Department;
 import com.jingyicare.jingyi_icis_engine.entity.users.RbacDepartment;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddDeptMonitoringGroupParamReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddDeptMonitoringGroupReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddPatientMonitoringRecordReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddTubeTypeReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddTubeTypeResp;
@@ -42,6 +46,7 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.NewPatientTubeResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.RemovePatientTubeReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisTube.TubeTypePB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.IdResp;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
@@ -69,9 +74,42 @@ import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 class StandardBalanceReportStatisticsTests extends TestsBase {
+    @BeforeEach
+    void authenticate() {
+        SecurityContextHolder.getContext().setAuthentication(
+            new UsernamePasswordAuthenticationToken(
+                "admin", null, AuthorityUtils.createAuthorityList("ROLE_1")));
+    }
+
     @AfterEach
     void clearAuthentication() {
         SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    void observationPdfUsesTheObservationLayoutAndLeavesBalancesUntouched(
+        @TempDir Path directory
+    ) throws IOException {
+        PatientRecord patient = seedPatient(8, 668L);
+        String deptId = patient.getDeptId();
+        IdResp group = deptMonMetaService.addDeptMonitoringGroup(ProtoUtils.protoToJson(
+            AddDeptMonitoringGroupReq.newBuilder().setDepartmentId(deptId)
+                .setName("观察组").setGroupType(MonEnums.GROUP_TYPE_MONITORING).build()));
+        assertThat(group.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        IdResp param = deptMonMetaService.addDeptMonitoringGroupParam(ProtoUtils.protoToJson(
+            AddDeptMonitoringGroupParamReq.newBuilder().setDeptId(deptId)
+                .setDeptMonitoringGroupId(group.getId()).setCode("test_param5_in").build()));
+        assertThat(param.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        recordValue(patient, "test_param5_in", 73.5f, at(DAY, 9));
+        recordValue(patient, FIXED_OUTPUT, 149, at(DAY, 10));
+
+        String pdf = printDay(directory, patient, DAY, MonEnums.GROUP_TYPE_MONITORING);
+        // PDFBox 对旋转页面可能逐字换行。仅对标题、行名忽略空白，保留数字的单元格边界。
+        assertThat(pdf.replaceAll("\\s+", "")).contains("观察项单", "观察组", "测试参数5")
+            .doesNotContain("平衡单");
+        assertThat(pdf).contains("73.5").doesNotContain("149");
+        assertThat(dailyStats.findByPidAndIsDeletedFalse(patient.getId())).isEmpty();
+        assertThat(hourlyOutput(patient.getId(), at(DAY, 8), at(DAY.plusDays(1), 8))).isEmpty();
     }
 
     @ParameterizedTest
@@ -79,10 +117,7 @@ class StandardBalanceReportStatisticsTests extends TestsBase {
     void printsBothStatisticsDaysWithoutChangingTheLaterTotals(
         int cutoverHour, @TempDir Path directory
     ) throws IOException {
-        SecurityContextHolder.getContext().setAuthentication(
-            new UsernamePasswordAuthenticationToken(
-                "admin", null, AuthorityUtils.createAuthorityList("ROLE_1")));
-        PatientRecord patient = seedPatient(cutoverHour);
+        PatientRecord patient = seedPatient(cutoverHour, cutoverHour == 6 ? 609L : 629L);
         long pid = patient.getId();
         LocalDate previous = DAY.minusDays(1);
         LocalDateTime previousOutput = at(previous, 9);
@@ -104,14 +139,9 @@ class StandardBalanceReportStatisticsTests extends TestsBase {
         recordValue(patient, "test_param1_in", 19, earlyHour);
         recordValue(patient, "test_param1_in", 13, lastHour);
 
-        ReportProperties properties = new ReportProperties();
-        properties.setRootPath(directory.toString());
-        properties.getMonitoring().setVersion("standard");
-        ReportService reports = new ReportService(properties, protoService, userQuery,
-            patientService, patientReader, List.of(generator), null, null, null, null);
-
         boolean overlaps = cutoverHour == 6;
-        String cutoverPdf = printDay(reports, directory, patient, DAY);
+        String cutoverPdf = printDay(directory, patient, DAY, MonEnums.GROUP_TYPE_BALANCE);
+        assertThat(cutoverPdf.replaceAll("\\s+", "")).contains("平衡单").doesNotContain("观察项单");
         assertThat(cutoverPdf).containsSubsequence(clock(cutoverHour), clock(cutoverHour + 1),
             clock(cutoverHour + 2), clock(cutoverHour - 1))
             .contains(TUBE_NAME, "81", "95", "37").doesNotContain("149");
@@ -134,7 +164,8 @@ class StandardBalanceReportStatisticsTests extends TestsBase {
         assertThat(ProtoUtils.decodeGenericValue(cutoverIntake.getParamValue()).getFloatVal())
             .isEqualTo(32);
 
-        String previousPdf = printDay(reports, directory, patient, previous);
+        String previousPdf =
+            printDay(directory, patient, previous, MonEnums.GROUP_TYPE_BALANCE);
         assertThat(previousPdf).contains("25", "24").doesNotContain("149");
         if (overlaps) {
             assertThat(previousPdf).contains(TUBE_NAME, "81", "95");
@@ -158,11 +189,16 @@ class StandardBalanceReportStatisticsTests extends TestsBase {
     }
 
     private String printDay(
-        ReportService reports, Path directory, PatientRecord patient, LocalDate day
+        Path directory, PatientRecord patient, LocalDate day, int groupType
     ) throws IOException {
+        ReportProperties properties = new ReportProperties();
+        properties.setRootPath(directory.toString());
+        properties.getMonitoring().setVersion("standard");
+        ReportService reports = new ReportService(properties, protoService, userQuery,
+            patientService, patientReader, List.of(generator), null, null, null, null);
         GetPatientMonitoringGroupsReq rawRequest = GetPatientMonitoringGroupsReq.newBuilder()
             .setPid(patient.getId()).setDeptId(patient.getDeptId())
-            .setGroupType(MonEnums.GROUP_TYPE_BALANCE)
+            .setGroupType(groupType)
             .setQueryStartIso8601(iso(at(day, 8)))
             .setQueryEndIso8601(iso(at(day.plusDays(1), 8).minusMinutes(1))).build();
         GetMonitoringReportResp result = reports.getMonitoringReport(
@@ -170,8 +206,9 @@ class StandardBalanceReportStatisticsTests extends TestsBase {
         assertThat(result.getRt().getCode()).as("%s", result.getRt().getMsg())
             .isEqualTo(StatusCode.OK_VALUE);
         String date = day.format(DateTimeFormatter.BASIC_ISO_DATE);
+        String type = groupType == MonEnums.GROUP_TYPE_BALANCE ? "balance" : "monitoring";
         assertThat(result.getPdfUrl()).isEqualTo("202501/" + patient.getId() + "_"
-            + patient.getIcuName() + "_" + date + "_balance_report.pdf");
+            + patient.getIcuName() + "_" + date + "_" + type + "_report.pdf");
         Path pdfPath = directory.resolve(result.getPdfUrl());
         try (PDDocument pdf = Loader.loadPDF(pdfPath.toFile())) {
             return new PDFTextStripper().getText(pdf);
@@ -217,7 +254,7 @@ class StandardBalanceReportStatisticsTests extends TestsBase {
         return rows.getFirst();
     }
 
-    private PatientRecord seedPatient(int cutoverHour) {
+    private PatientRecord seedPatient(int cutoverHour, long patientKey) {
         String deptId = DEPT_ID + "-" + cutoverHour;
         Department dept = new Department();
         dept.setDeptId(deptId);
@@ -233,7 +270,7 @@ class StandardBalanceReportStatisticsTests extends TestsBase {
         shifts.saveAll(List.of(shift(deptId, DAY.minusDays(1), 8),
             shift(deptId, DAY, cutoverHour)));
         PatientRecord patient = PatientTestUtils.newPatientRecord(
-            cutoverHour == 6 ? 609L : 629L, PatientEnums.ADMISSION_STATUS_ADMITTED, deptId);
+            patientKey, PatientEnums.ADMISSION_STATUS_ADMITTED, deptId);
         patient.setAdmissionTime(at(DAY.minusDays(2), 0));
         patient.setDischargeTime(null);
         return patients.save(patient);

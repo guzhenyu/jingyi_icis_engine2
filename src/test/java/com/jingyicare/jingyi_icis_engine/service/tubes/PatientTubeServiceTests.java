@@ -36,10 +36,10 @@ import com.jingyicare.jingyi_icis_engine.repository.tubes.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
 import com.jingyicare.jingyi_icis_engine.testutils.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
@@ -684,21 +684,17 @@ public class PatientTubeServiceTests extends TestsBase {
             TimeUtils.getLocalTime(2024, 10, 22, 9, 0), ZONE_ID);
         final LocalDateTime queryEnd = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 23, 9, 0), ZONE_ID);
-        GetPatientMonitoringGroupsReq patientMonitoringReq = GetPatientMonitoringGroupsReq.newBuilder()
-            .setPid(patientId)
-            .setDeptId(deptId)
-            .setGroupType(MonEnums.GROUP_TYPE_BALANCE)
-            .setQueryStartIso8601(TimeUtils.toIso8601String(queryStart, ZONE_ID))
-            .setQueryEndIso8601(TimeUtils.toIso8601String(queryEnd, ZONE_ID))
-            .build();
-        GetPatientMonitoringGroupsResp monitoringResp = patientMonMetaService
-            .getPatientMonitoringGroupsForNursingReport(patientMonitoringReq);
-        assertThat(monitoringResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
+        RecordQueryContext context = new RecordQueryContext(
+            patientId, deptId, accountId, RecordQueryContext.MEDICATION_ONLY);
+        RecordTimeRange range = new RecordTimeRange(queryStart, queryEnd);
+        BalanceQuery query = new BalanceQuery(context, range, List.of());
+        List<MonitoringGroupBetaPB> groups =
+            patientMonMetaService.loadBalanceGroups(query, range).displayGroups();
 
         // 确认引流管存在
-        assertThat(monitoringResp.getMonitoringGroupList()).hasSize(3);
-        assertThat(monitoringResp.getMonitoringGroup(1).getName()).isEqualTo("出量");
-        List<MonitoringParamPB> outParams = monitoringResp.getMonitoringGroup(1).getParamList();
+        assertThat(groups).hasSize(3);
+        assertThat(groups.get(1).getName()).isEqualTo("出量");
+        List<MonitoringParamPB> outParams = groups.get(1).getParamList();
         assertThat(outParams.get(1).getCode()).isEqualTo("tube_ylg_ylg");
         assertThat(outParams.get(2).getCode()).isEqualTo("tube_ylg_ylg_color");
     }

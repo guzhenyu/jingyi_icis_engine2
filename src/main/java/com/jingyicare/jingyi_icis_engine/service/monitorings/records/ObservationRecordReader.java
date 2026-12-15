@@ -2,6 +2,7 @@ package com.jingyicare.jingyi_icis_engine.service.monitorings.records;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,21 +23,29 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringG
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupRecordsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringRecordValPB;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringRecordRepository;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringTimePointRepository;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TimedGenericValuePB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
+import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonMapper;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
+import com.jingyicare.jingyi_icis_engine.utils.Pair;
+import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
+import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 
 @Service
 @Transactional(propagation = Propagation.MANDATORY, readOnly = true)
 public class ObservationRecordReader {
     public ObservationRecordReader(
         PatientMonitoringRecordRepository records,
-        PatientMonitoringTimePointRepository timePoints, Config config
+        PatientMonitoringTimePointRepository timePoints,
+        DeptMonMetaReader deptMonMetaReader, Config config
     ) {
         this.records = records;
         this.timePoints = timePoints;
+        this.deptMonMetaReader = deptMonMetaReader;
         this.zoneId = config.getZoneId();
     }
 
@@ -70,6 +79,33 @@ public class ObservationRecordReader {
     public List<PatientMonitoringRecord> read(long pid, RecordTimeRange range) {
         return records.findObservationsInTimeOrder(
             pid, range.startUtc(), range.endExclusiveUtc());
+    }
+
+    // 评分独立读取单项原值，按实际时间排序，保留同一分钟的多条读数。
+    @Transactional(readOnly = true)
+    public Pair<ValueMetaPB, List<TimedGenericValuePB>> fetchMonitoringItem(
+        Long pid, String deptId, String code, LocalDateTime startUtc, LocalDateTime endUtc
+    ) {
+        LocalDateTime now = TimeUtils.getNowUtc();
+        if (endUtc.isAfter(now)) endUtc = now;
+        MonitoringParamPB param = deptMonMetaReader.getMonitoringParam(deptId, code);
+        if (param == null) return null;
+        ValueMetaPB meta = param.getValueMeta();
+
+        List<PatientMonitoringRecord> rows = records.findByPidAndParamCodeAndEffectiveTimeRange(
+            pid, code, startUtc, endUtc);
+        List<TimedGenericValuePB> values = new ArrayList<>();
+        for (PatientMonitoringRecord row : rows.stream()
+            .sorted(Comparator.comparing(PatientMonitoringRecord::getEffectiveTime)).toList()) {
+            MonitoringValuePB value = ProtoUtils.decodeMonitoringValue(row.getParamValue());
+            if (value == null) continue;
+            values.add(TimedGenericValuePB.newBuilder()
+                .setValue(value.getValue())
+                .setValueStr(ValueMetaUtils.getValueStrWithUnit(value.getValue(), meta))
+                .setRecordedAtIso8601(TimeUtils.toIso8601String(row.getEffectiveTime(), zoneId))
+                .build());
+        }
+        return new Pair<>(meta, values);
     }
 
     // 按布局中的组、项目顺序输出。一个项目可在多个组复用同一批值。
@@ -115,5 +151,6 @@ public class ObservationRecordReader {
 
     private final PatientMonitoringRecordRepository records;
     private final PatientMonitoringTimePointRepository timePoints;
+    private final DeptMonMetaReader deptMonMetaReader;
     private final String zoneId;
 }

@@ -747,8 +747,8 @@ public class MonitoringServiceTests extends TestsBase {
                 .setGroupType(MonEnums.GROUP_TYPE_MONITORING)
                 .build();
         GetPatientMonitoringGroupsResp patientMonitoringGroupsResp =
-            patientMonMetaService.getPatientMonitoringGroupsForNursingReport(
-                patientMonitoringGroupsReq);
+            patientMonMetaService.getPatientMonitoringGroupsForDisplay(
+                ProtoUtils.protoToJson(patientMonitoringGroupsReq));
         assertThat(patientMonitoringGroupsResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
         assertThat(patientMonitoringGroupsResp.getMonitoringGroupList()).hasSize(2);
         assertThat(patientMonitoringGroupsResp.getMonitoringGroup(0).getId()).isEqualTo(groupX1Id);
@@ -817,8 +817,8 @@ public class MonitoringServiceTests extends TestsBase {
 
         // 查询病人观察项分组，预期为 group_x1(test_param1_in, test_param2_in), group_x2(test_param3_out)
         patientMonitoringGroupsResp =
-            patientMonMetaService.getPatientMonitoringGroupsForNursingReport(
-                patientMonitoringGroupsReq);
+            patientMonMetaService.getPatientMonitoringGroupsForDisplay(
+                ProtoUtils.protoToJson(patientMonitoringGroupsReq));
         assertThat(patientMonitoringGroupsResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
         assertThat(patientMonitoringGroupsResp.getMonitoringGroupList()).hasSize(2);
         assertThat(patientMonitoringGroupsResp.getMonitoringGroup(0).getId()).isEqualTo(groupX1Id);

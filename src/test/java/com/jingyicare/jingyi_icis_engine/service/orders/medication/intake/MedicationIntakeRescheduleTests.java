@@ -68,6 +68,7 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStatsService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.command.*;
@@ -87,7 +88,8 @@ class MedicationIntakeRescheduleTests extends TestsBase {
 
     @Autowired private ConfigProtoService protoService;
     @Autowired private MedicationExecutionCommands commands;
-    @SpyBean private PatientMonitoringService monitoringService;
+    @Autowired private PatientMonitoringService monitoringService;
+    @SpyBean private BalanceStatsService balanceStats;
     @Autowired private DeptMonMetaService deptMonMetaService;
     @Autowired private PatientRecordRepository patientRepo;
     @Autowired private AdministrationRouteRepository routeRepo;
@@ -708,15 +710,14 @@ class MedicationIntakeRescheduleTests extends TestsBase {
         CountDownLatch rebuilding = new CountDownLatch(1);
         CountDownLatch resume = new CountDownLatch(1);
         AtomicInteger attempts = new AtomicInteger();
-        PatientMonitoringService monitoringTarget =
-            AopTestUtils.getUltimateTargetObject(monitoringService);
+        BalanceStatsService statsTarget = AopTestUtils.getUltimateTargetObject(balanceStats);
         doAnswer(call -> {
             // 暂停在入量已重建、汇总尚未写回的位置，患者监护记录锁应仍然有效。
             attempts.incrementAndGet();
             rebuilding.countDown();
             assertThat(resume.await(15, TimeUnit.SECONDS)).isTrue();
             return call.callRealMethod();
-        }).when(monitoringTarget).rebuildBalanceStatsForMedication(
+        }).when(statsTarget).rebuildAfterMedicationChange(
             eq(patientId), eq(DEPT_ID), any(), anyList(), anyList(), any());
 
         ExecutorService threads =

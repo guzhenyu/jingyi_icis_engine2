@@ -27,7 +27,7 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordLocks;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.device.DeviceRecordCollector;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.ObservationQuery;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordQueryContext;
@@ -187,7 +187,7 @@ class DeviceBedValidityTests extends TestsBase {
         MonitoringGroupBetaPB group = MonitoringGroupBetaPB.newBuilder().addParam(
             MonitoringParamPB.newBuilder().setCode("heart_rate").setValueMeta(
                 ValueMetaPB.newBuilder().setValueType(TypeEnumPB.STRING))).build();
-        locks.execute(PatientMonitoringService.recordLockKeys(query), () -> {
+        locks.execute(MonitoringRecordLocks.observation(query), () -> {
             collector.collect(query, DeptMonitoringSettingsPB.getDefaultInstance(),
                 List.of(group), List.of());
             return null;

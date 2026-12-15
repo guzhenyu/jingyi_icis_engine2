@@ -39,6 +39,7 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonMapper;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceDisplayRangeResolver;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
@@ -81,13 +82,6 @@ public class PatientMonMetaService {
         this.enableDrainageParams = enableDrainageParams;
     }
 
-    /** 通用报表按请求时间范围读取分组。 */
-    public GetPatientMonitoringGroupsResp getPatientMonitoringGroupsForNursingReport(
-        GetPatientMonitoringGroupsReq req
-    ) {
-        return getPatientMonitoringGroups(req, false);
-    }
-
     public GetPatientMonitoringGroupsResp getPatientMonitoringGroupsForDisplay(String reqJson) {
         GetPatientMonitoringGroupsReq req;
         try {
@@ -97,12 +91,7 @@ public class PatientMonMetaService {
             return GetPatientMonitoringGroupsResp.newBuilder().setRt(ReturnCodeUtils.getReturnCode(
                 statusCodeMsgList, StatusCode.PARSE_JSON_FAILED)).build();
         }
-        return getPatientMonitoringGroups(req, true);
-    }
 
-    private GetPatientMonitoringGroupsResp getPatientMonitoringGroups(
-        GetPatientMonitoringGroupsReq req, boolean useDisplayRange
-    ) {
         GetPatientMonitoringGroupsResp.Builder resp = GetPatientMonitoringGroupsResp.newBuilder();
         CurrentAccount account = userQuery.getCurrentAccount();
         if (account == null) {
@@ -124,16 +113,13 @@ public class PatientMonMetaService {
 
         int groupType = req.getGroupType();
         List<String> tubeParamCodes = List.of();
-        if (groupType == MonEnums.GROUP_TYPE_BALANCE) {
+        if (enableDrainage && groupType == MonEnums.GROUP_TYPE_BALANCE) {
             LocalDateTime start = TimeUtils.fromIso8601String(req.getQueryStartIso8601(), "UTC");
             LocalDateTime end = TimeUtils.fromIso8601String(req.getQueryEndIso8601(), "UTC");
-            if (useDisplayRange) {
-                Pair<LocalDateTime, LocalDateTime> range =
-                    balanceDisplayRangeResolver.resolve(deptId, start, end);
-                start = range.getFirst();
-                end = range.getSecond();
-            }
-            tubeParamCodes = patientDrainageReader.listParamCodes(pid, start, end);
+            Pair<LocalDateTime, LocalDateTime> range =
+                balanceDisplayRangeResolver.resolve(deptId, start, end);
+            tubeParamCodes = patientDrainageReader.listParamCodes(
+                pid, range.getFirst(), range.getSecond());
         }
         return resp.setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgList, StatusCode.OK))
             .addAllMonitoringGroup(listPatientMonitoringGroups(
@@ -148,10 +134,18 @@ public class PatientMonMetaService {
 
         Map<String, MonitoringParam> paramsByCode =
             deptMonMetaReader.listEffectiveMonitoringParams(deptId);
-        List<MonitoringGroupPB> groups = lockExecutor.execute(
-            List.of(LockKeys.patientMonitoringGroups(pid)),
-            () -> loadPatientGroups(pid, deptId, groupType, accountId, paramsByCode.keySet()));
+        List<MonitoringGroupPB> groups = loadPatientGroups(
+            pid, deptId, groupType, accountId, paramsByCode.keySet());
         return toMonitoringGroupBetaPBs(deptId, tubeParamCodes, paramsByCode, groups);
+    }
+
+    // 患者分组可能需要初始化，必须在取得监护记录锁之前装配。
+    public List<MonitoringGroupBetaPB> loadObservationGroups(
+        ObservationQuery query, int groupType
+    ) {
+        RecordQueryContext context = query.context();
+        return List.copyOf(listPatientMonitoringGroups(
+            context.pid(), context.deptId(), groupType, List.of(), context.accountId()));
     }
 
     public record BalanceGroups(
@@ -168,25 +162,32 @@ public class PatientMonMetaService {
         }
     }
 
-    public BalanceGroups listPatientBalanceGroups(
-        Long pid, String deptId, List<String> displayTubeCodes, List<String> statsTubeCodes,
-        String accountId
-    ) {
-        if (pid == null || pid <= 0) throw new IllegalArgumentException("pid must be positive");
+    // 布局范围仅决定展示哪些引流管项目，统计分组始终覆盖完整读取范围。
+    public BalanceGroups loadBalanceGroups(BalanceQuery query, RecordTimeRange layoutRange) {
+        RecordQueryContext context = query.context();
+        long pid = context.pid();
+        if (pid <= 0) throw new IllegalArgumentException("pid must be positive");
 
+        String deptId = context.deptId();
+        List<String> statsTubeCodes = listTubeCodes(pid, query.readRange());
+        List<String> displayTubeCodes = layoutRange.equals(query.readRange())
+            ? statsTubeCodes : listTubeCodes(pid, layoutRange);
         Map<String, MonitoringParam> paramsByCode =
             deptMonMetaReader.listEffectiveMonitoringParams(deptId);
-        List<MonitoringGroupPB> groups = lockExecutor.execute(
-            List.of(LockKeys.patientMonitoringGroups(pid)),
-            () -> loadPatientGroups(pid, deptId, MonEnums.GROUP_TYPE_BALANCE, accountId,
-                paramsByCode.keySet()));
+        List<MonitoringGroupPB> groups = loadPatientGroups(
+            pid, deptId, MonEnums.GROUP_TYPE_BALANCE, context.accountId(), paramsByCode.keySet());
         List<MonitoringGroupBetaPB> displayGroups =
             toMonitoringGroupBetaPBs(deptId, displayTubeCodes, paramsByCode, groups);
-        if (!enableDrainage || Objects.equals(displayTubeCodes, statsTubeCodes)) {
+        if (displayTubeCodes.equals(statsTubeCodes)) {
             return BalanceGroups.shared(displayGroups);
         }
         return new BalanceGroups(displayGroups,
             toMonitoringGroupBetaPBs(deptId, statsTubeCodes, paramsByCode, groups));
+    }
+
+    private List<String> listTubeCodes(long pid, RecordTimeRange range) {
+        if (!enableDrainage) return List.of();
+        return patientDrainageReader.listParamCodes(pid, range.startUtc(), range.endExclusiveUtc());
     }
 
     // 调用方已在当前事务取得本患者的观察项分组锁。
@@ -199,11 +200,18 @@ public class PatientMonMetaService {
         Map<String, MonitoringParam> paramsByCode =
             deptMonMetaReader.listEffectiveMonitoringParams(deptId);
         List<MonitoringGroupPB> groups =
-            loadPatientGroups(pid, deptId, groupType, accountId, paramsByCode.keySet());
+            loadPatientGroupsWithLock(pid, deptId, groupType, accountId, paramsByCode.keySet());
         return toMonitoringGroupBetaPBs(deptId, tubeParamCodes, paramsByCode, groups);
     }
 
     private List<MonitoringGroupPB> loadPatientGroups(
+        long pid, String deptId, int groupType, String accountId, Set<String> paramCodes
+    ) {
+        return lockExecutor.execute(List.of(LockKeys.patientMonitoringGroups(pid)),
+            () -> loadPatientGroupsWithLock(pid, deptId, groupType, accountId, paramCodes));
+    }
+
+    private List<MonitoringGroupPB> loadPatientGroupsWithLock(
         long pid, String deptId, int groupType, String accountId, Set<String> paramCodes
     ) {
         List<PatientMonitoringGroup> patientGroups = patientMonMetaReader.listActiveGroups(pid);

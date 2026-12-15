@@ -46,9 +46,12 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.lis.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordLocks;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceRecordMapper;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStats;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStatsService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.*;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
@@ -71,7 +74,9 @@ public class NursingRecordService {
         @Autowired UserQuery userQuery,
         @Autowired PatientReader patientReader,
         @Autowired MedicationIntakeReportReader intakeReports,
-        @Autowired PatientMonitoringService patientMonitoringService,
+        PatientMonMetaService patientMetadata,
+        DeptMonMetaReader deptMetadata,
+        BalanceStatsService balanceStats,
         @Autowired BalanceRecordMapper balanceMapper,
         StatsDayWindowResolver statsDayWindowResolver,
         @Autowired LisService lisService,
@@ -92,7 +97,9 @@ public class NursingRecordService {
         this.userQuery = userQuery;
         this.patientReader = patientReader;
         this.intakeReports = intakeReports;
-        this.patientMonitoringService = patientMonitoringService;
+        this.patientMetadata = patientMetadata;
+        this.deptMetadata = deptMetadata;
+        this.balanceStats = balanceStats;
         this.balanceMapper = balanceMapper;
         this.statsDayWindowResolver = statsDayWindowResolver;
         this.lisService = lisService;
@@ -487,7 +494,8 @@ public class NursingRecordService {
         try {
             List<StatsDayWindow> days = statsDayWindowResolver.resolveBalanceWindowsOverlapping(
                 deptId, startTime, endTime);
-            query = new BalanceQuery(shortcutContext(pid, deptId, account.autoAcctId()),
+            query = new BalanceQuery(new RecordQueryContext(
+                pid, deptId, account.autoAcctId(), RecordQueryContext.MEDICATION_ONLY),
                 new RecordTimeRange(startTime, endTime), days);
         } catch (IllegalArgumentException e) {
             log.warn("出入量统计窗口配置无效，科室 {}", deptId, e);
@@ -575,8 +583,8 @@ public class NursingRecordService {
                 .build();
         }
 
-        BalanceQuery query = BalanceQuery.forStatsDay(
-            shortcutContext(pid, deptId, account.autoAcctId()), day);
+        BalanceQuery query = BalanceQuery.forMedicationStatsDay(
+            pid, deptId, account.autoAcctId(), day);
         List<NrShortcutBalancesPB> balances =
             withShortcutBalanceRecords(query, this::buildShortcutBalances);
 
@@ -586,17 +594,15 @@ public class NursingRecordService {
             .build();
     }
 
-    private static RecordQueryContext shortcutContext(long pid, String deptId, String accountId) {
-        return new RecordQueryContext(pid, deptId, accountId, RecordQueryContext.MEDICATION_ONLY);
-    }
-
     private <T> T withShortcutBalanceRecords(
         BalanceQuery query, BiFunction<BalanceStats, Map<String, MonitoringParamPB>, T> render
     ) {
         PatientMonMetaService.BalanceGroups groups =
-            patientMonitoringService.loadStatsBalanceGroups(query);
-        return lockExecutor.execute(PatientMonitoringService.recordLockKeys(query), () ->
-            patientMonitoringService.withBalanceStatsInTransaction(query, groups, render));
+            patientMetadata.loadBalanceGroups(query, query.readRange());
+        return lockExecutor.execute(MonitoringRecordLocks.balance(query), () -> {
+            BalanceStats stats = balanceStats.calculateForDisplay(query, groups);
+            return render.apply(stats, deptMetadata.getMonitoringParams(query.context().deptId()));
+        });
     }
 
     private List<NrShortcutBalancesPB> buildShortcutBalances(
@@ -898,7 +904,9 @@ public class NursingRecordService {
     private final UserQuery userQuery;
     private final PatientReader patientReader;
     private final MedicationIntakeReportReader intakeReports;
-    private final PatientMonitoringService patientMonitoringService;
+    private final PatientMonMetaService patientMetadata;
+    private final DeptMonMetaReader deptMetadata;
+    private final BalanceStatsService balanceStats;
     private final BalanceRecordMapper balanceMapper;
     private final StatsDayWindowResolver statsDayWindowResolver;
     private final LisService lisService;

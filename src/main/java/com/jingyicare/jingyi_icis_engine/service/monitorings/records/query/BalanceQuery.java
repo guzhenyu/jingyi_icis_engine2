@@ -29,6 +29,16 @@ public final class BalanceQuery {
         return new BalanceQuery(context, range, List.of(day));
     }
 
+    public static BalanceQuery forMedicationStatsDay(
+        long pid, String deptId, String accountId, StatsDayWindow day
+    ) {
+        if (day.dayMidnightUtc() == null) {
+            throw new IllegalArgumentException("出入量报表必须指定统计日");
+        }
+        return forStatsDay(new RecordQueryContext(
+            pid, deptId, accountId, RecordQueryContext.MEDICATION_ONLY), day);
+    }
+
     // 页面和用药重算各自确定统计日。空档仍读原范围，交叠时保留所有命中的日期。
     public static RecordTimeRange coveringRange(RecordTimeRange range, List<StatsDayWindow> days) {
         LocalDateTime start = range.startUtc();

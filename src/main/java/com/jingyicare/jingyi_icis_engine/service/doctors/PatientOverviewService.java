@@ -31,8 +31,9 @@ import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.*;
 import com.jingyicare.jingyi_icis_engine.repository.tubes.*;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.DailyBalanceReader;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
@@ -50,7 +51,7 @@ public class PatientOverviewService {
         @Autowired UserQuery userQuery,
         @Autowired PatientReader patientReader,
         @Autowired DeptMonMetaReader deptMonMetaReader,
-        @Autowired PatientMonitoringService patientMonitoringService,
+        @Autowired DailyBalanceReader dailyBalanceReader,
         @Autowired PatientMonitoringTimePointRepository monTimepointRepo,
         @Autowired PatientMonitoringRecordRepository monRecordRepo,
         @Autowired PatientTargetDailyBalanceRepository targetDailyBalanceRepo,
@@ -74,7 +75,7 @@ public class PatientOverviewService {
         this.userQuery = userQuery;
         this.patientReader = patientReader;
         this.deptMonMetaReader = deptMonMetaReader;
-        this.patientMonitoringService = patientMonitoringService;
+        this.dailyBalanceReader = dailyBalanceReader;
 
         this.monTimepointRepo = monTimepointRepo;
         this.monRecordRepo = monRecordRepo;
@@ -267,8 +268,8 @@ public class PatientOverviewService {
             shiftSettingsPb, queryEndUtc, ZONE_ID);
 
         // 获取每日出入量数据
-        Pair<StatusCode, List<DailyBalancePB>> codeListPair = patientMonitoringService.getDailyBalanceStats(
-            pid, deptId, shiftSettingsPb, queryStartUtc, queryEndUtc, account.autoAcctId());
+        Pair<StatusCode, List<DailyBalancePB>> codeListPair =
+            dailyBalanceReader.getDailyBalanceStats(pid, deptId, queryStartUtc, queryEndUtc);
         if (codeListPair.getFirst() != StatusCode.OK) {
             log.error("Failed to get daily balance stats: " + codeListPair.getFirst());
             return GetDailyBalanceResp.newBuilder()
@@ -710,7 +711,7 @@ public class PatientOverviewService {
     private final UserQuery userQuery;
     private final PatientReader patientReader;
     private final DeptMonMetaReader deptMonMetaReader;
-    private final PatientMonitoringService patientMonitoringService;
+    private final DailyBalanceReader dailyBalanceReader;
 
     private final PatientMonitoringTimePointRepository monTimepointRepo;
     private final PatientMonitoringRecordRepository monRecordRepo;

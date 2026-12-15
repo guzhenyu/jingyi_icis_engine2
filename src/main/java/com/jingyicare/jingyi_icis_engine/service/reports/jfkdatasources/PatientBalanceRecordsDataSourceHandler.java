@@ -29,13 +29,14 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringR
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
-import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordLocks;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceRecordMapper;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStats;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStatsService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceQuery;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.JfkPdfUtils;
@@ -57,7 +58,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
         JfkDataSourceSupport support,
         PatientMonMetaService patientMonMetaService,
         DeptMonMetaReader deptMonMetaReader,
-        PatientMonitoringService patientMonitoringService,
+        BalanceStatsService balanceStatsService,
         BalanceRecordMapper balanceMapper,
         PatientDrainageReader patientDrainageReader,
         UserQuery userQuery,
@@ -68,7 +69,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
         super(support);
         this.patientMonMetaService = patientMonMetaService;
         this.deptMonMetaReader = deptMonMetaReader;
-        this.patientMonitoringService = patientMonitoringService;
+        this.balanceStatsService = balanceStatsService;
         this.balanceMapper = balanceMapper;
         this.patientDrainageReader = patientDrainageReader;
         this.userQuery = userQuery;
@@ -85,8 +86,9 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
     @Override
     public Pair<ReturnCode, JfkDataSourcePB> handle(JfkDataSourcePB input) {
         PreparedBalance prepared = prepare(input, false);
-        return prepared.pid() == null ? prepared.execute().get()
-            : lockExecutor.execute(balanceWriteLockKeys(prepared.pid()), prepared.execute());
+        return prepared.query() == null ? prepared.execute().get()
+            : lockExecutor.execute(
+                MonitoringRecordLocks.balance(prepared.query()), prepared.execute());
     }
 
     @Override
@@ -97,12 +99,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
     @Override
     public List<String> transactionLockKeys(JfkDataSourcePB input) {
         Long pid = monitoringGroupPatientId(input);
-        return pid == null ? List.of() : balanceWriteLockKeys(pid);
-    }
-
-    private static List<String> balanceWriteLockKeys(long pid) {
-        return List.of(LockKeys.medicationOrderGroup(pid), LockKeys.patientMonitoringRecord(pid),
-            LockKeys.patientNursingReport(pid));
+        return pid == null ? List.of() : MonitoringRecordLocks.balance(pid, true);
     }
 
     @Override
@@ -171,10 +168,10 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
                 pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, account.autoAcctId());
 
         // 布局准备完成后，由外层在用药锁事务内读取记录并写入汇总。
-        return new PreparedBalance(pid, () -> {
-            BalanceStats stats = patientMonitoringService
-                .collectBalanceForStatsDayInTransaction(
-                    pid, deptId, account.autoAcctId(), window, groupBetaList);
+        BalanceQuery query = BalanceQuery.forMedicationStatsDay(
+            pid, deptId, account.autoAcctId(), window);
+        return new PreparedBalance(query, () -> {
+            BalanceStats stats = balanceStatsService.calculateAndStore(query, groupBetaList);
             Map<String, MonitoringCodeRecordsPB> codeRecordsByCode =
                 indexCodeRecords(balanceMapper.toGroupRecords(stats, paramMap));
             Map<String, Map<Integer, MonitoringRecordValPB>> hourValsByCode =
@@ -448,7 +445,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
     }
 
     private record PreparedBalance(
-        Long pid, Supplier<Pair<ReturnCode, JfkDataSourcePB>> execute
+        BalanceQuery query, Supplier<Pair<ReturnCode, JfkDataSourcePB>> execute
     ) {}
 
     private static final String FIELD_PID = "pid";
@@ -466,7 +463,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
 
     private final PatientMonMetaService patientMonMetaService;
     private final DeptMonMetaReader deptMonMetaReader;
-    private final PatientMonitoringService patientMonitoringService;
+    private final BalanceStatsService balanceStatsService;
     private final BalanceRecordMapper balanceMapper;
     private final PatientDrainageReader patientDrainageReader;
     private final UserQuery userQuery;

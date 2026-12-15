@@ -42,13 +42,15 @@ import com.jingyicare.jingyi_icis_engine.repository.tubes.*;
 import com.jingyicare.jingyi_icis_engine.repository.users.AccountRepository;
 import com.jingyicare.jingyi_icis_engine.service.*;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
-import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordLocks;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceRecordMapper;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStats;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStatsCalculator;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStatsService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceQuery;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
@@ -75,7 +77,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         @Autowired PatientReader patientReader,
         @Autowired DeptMonMetaReader deptMonMetaReader,
         @Autowired PatientMonMetaService patientMonMetaService,
-        @Autowired PatientMonitoringService patientMonitoringService,
+        @Autowired BalanceStatsService balanceStatsService,
         @Autowired BalanceRecordMapper balanceMapper,
         @Autowired MedicationIntakeReportReader intakeReports,
         SettingsStore settingsStore,
@@ -114,7 +116,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         this.patientReader = patientReader;
         this.deptMonMetaReader = deptMonMetaReader;
         this.patientMonMetaService = patientMonMetaService;
-        this.patientMonitoringService = patientMonitoringService;
+        this.balanceStatsService = balanceStatsService;
         this.balanceMapper = balanceMapper;
         this.intakeReports = intakeReports;
         this.patientDrainageReader = patientDrainageReader;
@@ -161,9 +163,10 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
      *       |--> tryAcquire: 尝试占位（成功返回 true，失败返回 false）
      *       |--> 获取历史数据
      *       |       |--> fetchDailyData: 补齐过期的数据
+     *       |                |--> fillCtxForDailyData: 获取班次数据
+     *       |                |--> calculateAndStore: 计算并写回整日出入量
      *       |                |--> getPatientData: 获取病人数据
-     *       |                |      |--> fillCtxForDailyData: 获取班次数据
-     *       |                |      |--> getBalanceSummary: 获取出入量记录
+     *       |                |      |--> getBalanceSummary: 生成整日和半日出入量小结
      *       |                |      |--> getNonBalanceMonitoringData + getBalanceMonitoringData: 获取观察项，出入量数据，引流管数据
      *       |                |      |--> getMedExeData: 获取医嘱数据
      *       |                |      |--> getNursingRecords: 获取护理记录
@@ -627,38 +630,23 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
 
         // 仅在缓存未命中时准备当天布局，分组事务完成后再写统计及护理单缓存。
         fillCtxForDailyData(ctx, pid, recordsStartUtc(day), day.rowEndUtc());
-        List<String> tubeParamCodes = patientDrainageReader.listParamCodes(
-            pid, window.balanceStartUtc(), window.balanceEndUtc());
-        List<MonitoringGroupBetaPB> groupBetaList = patientMonMetaService
-            .listPatientMonitoringGroups(
-                pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, accountId);
-
-        return lockExecutor.execute(
-            List.of(LockKeys.medicationOrderGroup(pid), LockKeys.patientMonitoringRecord(pid),
-                LockKeys.patientNursingReport(pid)),
-            () -> generateDailyData(ctx, pid, deptId, day, accountId, nowUtc,
-                dischargeTimeUtc, groupBetaList));
+        BalanceQuery query = BalanceQuery.forMedicationStatsDay(pid, deptId, accountId, window);
+        PatientMonMetaService.BalanceGroups groups =
+            patientMonMetaService.loadBalanceGroups(query, query.readRange());
+        return lockExecutor.execute(MonitoringRecordLocks.balance(query), () -> {
+            BalanceStats full = balanceStatsService.calculateAndStore(query, groups.statsGroups());
+            return new Pair<>(StatusCode.OK,
+                generateDailyData(ctx, pid, deptId, day, nowUtc, dischargeTimeUtc, full));
+        });
     }
 
-    private Pair<StatusCode, Ah2PageData> generateDailyData(
-        Ah2PdfContext ctx,
-        long pid, String deptId, ReportDay day,
-        String accountId, LocalDateTime nowUtc, LocalDateTime dischargeTimeUtc,
-        List<MonitoringGroupBetaPB> groupBetaList
+    private Ah2PageData generateDailyData(
+        Ah2PdfContext ctx, long pid, String deptId, ReportDay day,
+        LocalDateTime nowUtc, LocalDateTime dischargeTimeUtc, BalanceStats full
     ) {
         LocalDateTime midnightUtc = day.window().dayMidnightUtc();
         Map<LocalDateTime, PatientData> patientDataMap = new HashMap<>();
-        StatusCode statusCode = getPatientData(
-            ctx, pid, deptId, day, accountId, nowUtc,
-            groupBetaList, patientDataMap
-        );
-        if (statusCode != StatusCode.OK) {
-            log.info(
-                "\n\n(debug) AH2 fetchDailyData getPatientData failed pid={}, midnightUtc={}, statusCode={}",
-                pid, midnightUtc, statusCode
-            );
-            return new Pair<>(statusCode, null);
-        }
+        getPatientData(ctx, pid, deptId, day, nowUtc, full, patientDataMap);
         LocalDateTime cutOffUtc = nowUtc;
         if (dischargeTimeUtc != null && dischargeTimeUtc.isBefore(nowUtc))
             cutOffUtc = dischargeTimeUtc;
@@ -687,24 +675,18 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
             pid, midnightUtc, patientDataMap.size(), cutOffUtc
         );
 
-        // 返回 Ah2PageData
-        return new Pair<>(StatusCode.OK, ah2PageData);
+        return ah2PageData;
     }
 
-    private StatusCode getPatientData(
+    private void getPatientData(
         Ah2PdfContext ctx, long pid, String deptId, ReportDay day,
-        String accountId, LocalDateTime nowUtc, List<MonitoringGroupBetaPB> groupBetaList,
+        LocalDateTime nowUtc, BalanceStats full,
         /* OUT */ Map<LocalDateTime, PatientData> patientDataMap
     ) {
         LocalDateTime shiftStartUtc = day.rowStartUtc();
         LocalDateTime shiftEndUtc = day.rowEndUtc();
-        // 获取出入量记录
-        StatusCode statusCode = getBalanceSummary(
-            ctx, pid, deptId, day, accountId, groupBetaList, patientDataMap
-        );
-        if (statusCode != StatusCode.OK) {
-            return statusCode;
-        }
+        // 填写整日和半日小结
+        getBalanceSummary(ctx, day, full, patientDataMap);
 
         // 获取观察项
         List<PatientMonitoringRecord> mpRecords = pmrRepo.findByPidAndEffectiveTimeRange(
@@ -728,8 +710,6 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
 
         // 获取管道数据
         getTubeData(pid, shiftStartUtc, shiftEndUtc, patientDataMap);
-
-        return StatusCode.OK;
     }
 
     private LocalDateTime recordsStartUtc(ReportDay day) {
@@ -753,23 +733,18 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         }
     }
 
-    private StatusCode getBalanceSummary(
-        Ah2PdfContext ctx, long pid, String deptId, ReportDay day,
-        String accountId, List<MonitoringGroupBetaPB> groupBetaList,
+    private void getBalanceSummary(
+        Ah2PdfContext ctx, ReportDay day, BalanceStats full,
         /* OUT */ Map<LocalDateTime, PatientData> patientDataMap
     ) {
-        StatsDayWindow window = day.window();
-        LocalDateTime shiftEndUtc = window.balanceEndUtc();
-        BalanceStats full = patientMonitoringService
-            .collectBalanceForStatsDayInTransaction(
-                pid, deptId, accountId, window, groupBetaList);
+        LocalDateTime shiftEndUtc = day.window().balanceEndUtc();
 
         // 统计天数据
         List<BalanceGroupSummaryPB> balanceGroupList =
             balanceMapper.toSummaries(full, ctx.mpMap);
         if (balanceGroupList == null || balanceGroupList.isEmpty()) {
             log.info("No balance group summary.");
-            return StatusCode.OK;
+            return;
         }
         PatientData patientData = patientDataMap.computeIfAbsent(
             shiftEndUtc, k -> new PatientData(shiftEndUtc)
@@ -779,21 +754,19 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
 
         // 统计半天数据
         LocalDateTime halfDayEndUtc = day.halfDayEndUtc();
-        if (!halfDayEndUtc.isBefore(shiftEndUtc)) return StatusCode.OK;
+        if (!halfDayEndUtc.isBefore(shiftEndUtc)) return;
         BalanceStats half = BalanceStatsCalculator.aggregate(full.input().until(halfDayEndUtc));
         List<BalanceGroupSummaryPB> halfDayBalanceGroupList =
             balanceMapper.toSummaries(half, ctx.mpMap);
         if (halfDayBalanceGroupList == null || halfDayBalanceGroupList.isEmpty()) {
             log.info("No half-day balance group summary.");
-            return StatusCode.OK;
+            return;
         }
         PatientData halfDayPatientData = patientDataMap.computeIfAbsent(
             halfDayEndUtc, k -> new PatientData(halfDayEndUtc)
         );
         halfDayPatientData.summaryTitle = Consts.REPORT_TEMPLATE_AH2_HALF_DAY_SUMMARY;
         halfDayPatientData.summary = halfDayBalanceGroupList;
-
-        return StatusCode.OK;
     }
 
     private void getNonBalanceMonitoringData(
@@ -2159,7 +2132,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     private final PatientReader patientReader;
     private final DeptMonMetaReader deptMonMetaReader;
     private final PatientMonMetaService patientMonMetaService;
-    private final PatientMonitoringService patientMonitoringService;
+    private final BalanceStatsService balanceStatsService;
     private final BalanceRecordMapper balanceMapper;
     private final MedicationIntakeReportReader intakeReports;
     private final PatientDrainageReader patientDrainageReader;

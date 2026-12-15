@@ -41,6 +41,7 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientTubeService;
@@ -70,9 +71,12 @@ class PatientBalanceDisplayTests extends TestsBase {
         addOutput(pid, FIXED_OUTPUT, 30, at(23, 0));
 
         GetPatientMonitoringGroupsReq request = balanceQuery(pid, 7, 16);
-        assertThat(outputGroup(metadata.getPatientMonitoringGroupsForNursingReport(request))
-            .getParamList())
-            .extracting(MonitoringParamPB::getCode).contains(tubeCode);
+        RecordQueryContext context = new RecordQueryContext(
+            pid, DEPT_ID, "admin", RecordQueryContext.MEDICATION_ONLY);
+        RecordTimeRange range = new RecordTimeRange(at(7, 0), at(16, 0));
+        BalanceQuery query = new BalanceQuery(context, range, List.of());
+        assertThat(outputGroup(metadata.loadBalanceGroups(query, range).displayGroups())
+            .getParamList()).extracting(MonitoringParamPB::getCode).contains(tubeCode);
         MonitoringGroupBetaPB pageGroup = pageOutputGroup(request);
         assertThat(pageGroup.getParamList()).extracting(MonitoringParamPB::getCode)
             .contains(FIXED_OUTPUT).doesNotContain(tubeCode);
@@ -286,12 +290,14 @@ class PatientBalanceDisplayTests extends TestsBase {
     }
 
     private MonitoringGroupBetaPB pageOutputGroup(GetPatientMonitoringGroupsReq query) {
-        return outputGroup(webApi.getPatientMonitoringGroups(ProtoUtils.protoToJson(query)));
+        GetPatientMonitoringGroupsResp response =
+            webApi.getPatientMonitoringGroups(ProtoUtils.protoToJson(query));
+        assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        return outputGroup(response.getMonitoringGroupList());
     }
 
-    private MonitoringGroupBetaPB outputGroup(GetPatientMonitoringGroupsResp response) {
-        assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
-        return response.getMonitoringGroupList().stream()
+    private MonitoringGroupBetaPB outputGroup(List<MonitoringGroupBetaPB> groups) {
+        return groups.stream()
             .filter(group -> group.getBalanceRole() == MonEnums.BALANCE_TYPE_OUT)
             .findFirst().orElseThrow();
     }

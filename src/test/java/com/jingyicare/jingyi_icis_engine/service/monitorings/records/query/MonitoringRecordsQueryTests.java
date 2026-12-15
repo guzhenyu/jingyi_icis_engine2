@@ -17,7 +17,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.MonitoringRecordPreparationPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.DeptMonitoringSettingsPB;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordLocks;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 
 class MonitoringRecordsQueryTests {
@@ -102,13 +102,22 @@ class MonitoringRecordsQueryTests {
         String orders = LockKeys.medicationOrderGroup(pid);
         String report = LockKeys.patientNursingReport(pid);
         ObservationQuery observationQuery = new ObservationQuery(observation, range);
-        assertThat(PatientMonitoringService.recordLockKeys(observationQuery))
+        assertThat(MonitoringRecordLocks.observation(observationQuery))
             .containsExactlyInAnyOrderElementsOf(sync
                 ? List.of(records, LockKeys.patientDeviceBindings(pid)) : List.of(records));
         BalanceQuery query = new BalanceQuery(balance, range, List.of());
-        assertThat(PatientMonitoringService.recordLockKeys(query))
+        assertThat(MonitoringRecordLocks.balance(pid, sync))
+            .isEqualTo(MonitoringRecordLocks.balance(query));
+        assertThat(MonitoringRecordLocks.balance(query))
             .containsExactlyInAnyOrderElementsOf(sync
                 ? List.of(records, orders, report) : List.of(records, report));
+    }
+
+    @Test
+    void reportRequiresAStatsDateBeforeRefreshingMedication() {
+        StatsDayWindow noDate = new StatsDayWindow(START, END, START, END, 8, 8, 12);
+        assertThatIllegalArgumentException().isThrownBy(() ->
+            BalanceQuery.forMedicationStatsDay(42L, "icu", "admin", noDate));
     }
 
     @Test

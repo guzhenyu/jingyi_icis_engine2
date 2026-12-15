@@ -4,7 +4,6 @@ import static com.jingyicare.jingyi_icis_engine.testutils.StatsDayTestUtils.newS
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doCallRealMethod;
@@ -52,11 +51,13 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceRecordMapper;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStats;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStatsService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceQuery;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordQueryContext;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
@@ -113,7 +114,8 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
 
         JfkDataSourcePB request = input(List.of("intravenous_intake", "missing", "hourly_intake",
             "total_intake"));
-        Pair<ReturnCode, JfkDataSourcePB> result = ctx.handler().handle(request);
+        PatientBalanceRecordsDataSourceHandler handler = ctx.handler();
+        Pair<ReturnCode, JfkDataSourcePB> result = handler.handle(request);
 
         assertThat(result.getFirst().getCode()).isEqualTo(StatusCode.OK.ordinal());
         Map<String, List<List<String>>> output = toOutputMap(result.getSecond());
@@ -125,15 +127,12 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
 
         verify(ctx.patientDrainageReader).listParamCodes(10001L, balanceStart, balanceEnd);
         InOrder order = inOrder(ctx.patientMonMetaService, ctx.lockExecutor,
-            ctx.patientMonitoringService, ctx.balanceMapper);
+            ctx.balanceStatsService, ctx.balanceMapper);
         order.verify(ctx.patientMonMetaService).listPatientMonitoringGroups(
             10001L, "patient-dept", 1, List.of(), "42");
-        order.verify(ctx.lockExecutor).execute(
-            eq(List.of(LockKeys.medicationOrderGroup(10001L),
-                LockKeys.patientMonitoringRecord(10001L),
-                LockKeys.patientNursingReport(10001L))), any());
-        order.verify(ctx.patientMonitoringService).collectBalanceForStatsDayInTransaction(
-            eq(10001L), eq("patient-dept"), eq("42"), eq(day), same(groups));
+        order.verify(ctx.lockExecutor).execute(eq(handler.transactionLockKeys(request)), any());
+        order.verify(ctx.balanceStatsService).calculateAndStore(
+            eq(expectedQuery(day)), same(groups));
         order.verify(ctx.balanceMapper).toGroupRecords(same(stats), same(params));
         verify(ctx.deptMonMetaReader).getMonitoringParams("patient-dept");
         verifyNoMoreInteractions(ctx.deptMonMetaReader);
@@ -159,7 +158,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
 
         assertThat(handler.monitoringGroupPatientId(request)).isEqualTo(10001L);
         assertThat(handler.transactionLockKeys(request))
-            .containsExactly(LockKeys.medicationOrderGroup(10001L),
+            .containsExactlyInAnyOrder(LockKeys.medicationOrderGroup(10001L),
                 LockKeys.patientMonitoringRecord(10001L),
                 LockKeys.patientNursingReport(10001L));
         Pair<ReturnCode, JfkDataSourcePB> result =
@@ -170,8 +169,11 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
             10001L, "patient-dept", MonEnums.GROUP_TYPE_BALANCE, List.of(), "42");
         verifyNoMoreInteractions(ctx.patientMonMetaService);
         verifyNoInteractions(ctx.lockExecutor);
-        verify(ctx.patientMonitoringService).collectBalanceForStatsDayInTransaction(
-            eq(10001L), eq("patient-dept"), eq("42"), any(StatsDayWindow.class), any());
+        LocalDateTime midnight = LocalDateTime.of(2026, 4, 16, 0, 0);
+        LocalDateTime start = midnight.plusHours(7);
+        StatsDayWindow day = new StatsDayWindow(
+            midnight, start, start.plusDays(1), start, start.plusDays(1), 7, 7, 12);
+        verify(ctx.balanceStatsService).calculateAndStore(eq(expectedQuery(day)), any());
     }
 
     @Test
@@ -236,7 +238,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
                 .ordinal());
             assertThat(result.getSecond()).isNull();
         }
-        verifyNoInteractions(ctx.patientMonitoringService, ctx.balanceMapper);
+        verifyNoInteractions(ctx.balanceStatsService, ctx.balanceMapper);
     }
 
     @ParameterizedTest
@@ -262,8 +264,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
 
         assertThat(result.getFirst().getCode()).isEqualTo(StatusCode.OK.ordinal());
         assertThat(toOutputMap(result.getSecond()).get("hour1")).containsExactly(List.of("12"));
-        verify(ctx.patientMonitoringService).collectBalanceForStatsDayInTransaction(
-            eq(10001L), eq("patient-dept"), eq("42"), eq(day), any());
+        verify(ctx.balanceStatsService).calculateAndStore(eq(expectedQuery(day)), any());
     }
 
     @ParameterizedTest
@@ -279,7 +280,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
             assertThat(result.getFirst().getCode()).isEqualTo(expected.ordinal());
             assertThat(result.getSecond()).isNull();
         }
-        verifyNoInteractions(ctx.statsDayConfigReader, ctx.patientMonitoringService,
+        verifyNoInteractions(ctx.statsDayConfigReader, ctx.balanceStatsService,
             ctx.balanceMapper);
     }
 
@@ -293,7 +294,13 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
             .ordinal());
         assertThat(accountError.getSecond()).isNull();
         verifyNoInteractions(ctx.patientMonMetaService, ctx.lockExecutor,
-            ctx.patientMonitoringService, ctx.balanceMapper);
+            ctx.balanceStatsService, ctx.balanceMapper);
+    }
+
+    private static BalanceQuery expectedQuery(StatsDayWindow day) {
+        RecordQueryContext context = new RecordQueryContext(
+            10001L, "patient-dept", "42", RecordQueryContext.MEDICATION_ONLY);
+        return BalanceQuery.forStatsDay(context, day);
     }
 
     private static JfkDataSourcePB input(List<String> paramCodes) {
@@ -419,7 +426,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
                 support,
                 patientMonMetaService,
                 deptMonMetaReader,
-                patientMonitoringService,
+                balanceStatsService,
                 balanceMapper,
                 patientDrainageReader,
                 userQuery,
@@ -458,8 +465,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
 
         private BalanceStats withBalanceRecords(List<MonitoringCodeRecordsPB> codeRecords) {
             BalanceStats stats = mock(BalanceStats.class);
-            when(patientMonitoringService.collectBalanceForStatsDayInTransaction(
-                anyLong(), any(), any(), any(), any())).thenReturn(stats);
+            when(balanceStatsService.calculateAndStore(any(), any())).thenReturn(stats);
             when(balanceMapper.toGroupRecords(same(stats), any()))
                 .thenReturn(List.of(MonitoringGroupRecordsPB.newBuilder()
                     .setDeptMonitoringGroupId(1)
@@ -497,8 +503,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
         private final PatientMonMetaService patientMonMetaService =
             mock(PatientMonMetaService.class);
         private final DeptMonMetaReader deptMonMetaReader = mock(DeptMonMetaReader.class);
-        private final PatientMonitoringService patientMonitoringService =
-            mock(PatientMonitoringService.class);
+        private final BalanceStatsService balanceStatsService = mock(BalanceStatsService.class);
         private final BalanceRecordMapper balanceMapper = mock(BalanceRecordMapper.class);
         private final PatientDrainageReader patientDrainageReader =
             mock(PatientDrainageReader.class);

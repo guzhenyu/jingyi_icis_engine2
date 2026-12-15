@@ -21,9 +21,9 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationD
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedicationIntake.IntakeRefreshPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.PatientRecordWriter;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStatsService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceQuery;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
@@ -41,7 +41,7 @@ public class MedicationIntakeRefreshService {
         MedicationIntakeService intakeService,
         StatsDayWindowResolver statsDayWindowResolver,
         PatientMonMetaService patientMonMetaService,
-        PatientMonitoringService patMonService,
+        BalanceStatsService balanceStats,
         PatientRecordWriter recordWriter,
         PatientDrainageReader patientDrainageReader,
         AdministrationReader administrationReader
@@ -49,7 +49,7 @@ public class MedicationIntakeRefreshService {
         this.intakeService = intakeService;
         this.statsDayWindowResolver = statsDayWindowResolver;
         this.patientMonMetaService = patientMonMetaService;
-        this.patMonService = patMonService;
+        this.balanceStats = balanceStats;
         this.recordWriter = recordWriter;
         this.patientDrainageReader = patientDrainageReader;
         this.administrationReader = administrationReader;
@@ -171,7 +171,7 @@ public class MedicationIntakeRefreshService {
         }
         intakeService.rebuildMedicationIntake(
             pid, refresh.getDeptId(), range, calcTimeUtc, accountId);
-        patMonService.rebuildBalanceStatsForMedication(pid, refresh.getDeptId(), range,
+        balanceStats.rebuildAfterMedicationChange(pid, refresh.getDeptId(), range,
             prepared.days(), refresh.getGroupsList(), accountId);
     }
 
@@ -187,7 +187,7 @@ public class MedicationIntakeRefreshService {
     private final MedicationIntakeService intakeService;
     private final StatsDayWindowResolver statsDayWindowResolver;
     private final PatientMonMetaService patientMonMetaService;
-    private final PatientMonitoringService patMonService;
+    private final BalanceStatsService balanceStats;
     private final PatientRecordWriter recordWriter;
     private final PatientDrainageReader patientDrainageReader;
     private final AdministrationReader administrationReader;

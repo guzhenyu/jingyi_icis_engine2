@@ -25,6 +25,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.util.AopTestUtils;
+import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationExecutionRecord;
@@ -54,14 +55,12 @@ import com.jingyicare.jingyi_icis_engine.service.WebApiService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.device.DeviceRecordCollector;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceQuery;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.ObservationQuery;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
@@ -69,7 +68,6 @@ import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.testutils.MedicationTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
-import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
@@ -202,12 +200,8 @@ class MonitoringRecordPreparationTests extends TestsBase {
     }
 
     @Test
-    void typedQueriesSelectTheirWindowsBeforeInitializingPatientGroups() {
+    void reportSelectsItsWindowBeforeInitializingPatientGroups() {
         long pid = seedCompletedMedication(664);
-        GetPatientMonitoringRecordsReq observation =
-            request(pid, MonEnums.GROUP_TYPE_MONITORING, true, false);
-        GetPatientMonitoringRecordsReq balance =
-            request(pid, MonEnums.GROUP_TYPE_BALANCE, false, true);
         LocalDateTime dayStart = start.minusHours(4);
         LocalDateTime dayEnd = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalDateTimeFromUtc(dayStart, config.getZoneId()).plusDays(1),
@@ -216,29 +210,15 @@ class MonitoringRecordPreparationTests extends TestsBase {
             TimeUtils.getLocalMidnightUtc(dayStart, config.getZoneId()),
             start, dayEnd.plusHours(4), dayStart, dayEnd, 8, 12, 12);
 
-        Pair<StatusCode, ObservationQuery> observationResult =
-            monitoring.prepareObservationQuery(observation);
-        Pair<StatusCode, BalanceQuery> balanceResult =
-            monitoring.prepareBalanceQueryForStatsDay(balance, day);
-        assertThat(observationResult.getFirst()).isEqualTo(StatusCode.OK);
-        assertThat(balanceResult.getFirst()).isEqualTo(StatusCode.OK);
-        ObservationQuery observationQuery = observationResult.getSecond();
-        BalanceQuery balanceQuery = balanceResult.getSecond();
-        assertThat(observationQuery.context().preparation())
-            .isEqualTo(observation.getPreparation());
-        assertThat(balanceQuery.context().preparation()).isEqualTo(balance.getPreparation());
-        assertThat(observationQuery.requestRange())
-            .isEqualTo(new RecordTimeRange(start, start.plusHours(2)));
+        BalanceQuery balanceQuery = BalanceQuery.forMedicationStatsDay(pid, DEPT, "admin", day);
+        assertThat(balanceQuery.context().preparation().getSyncMedicationIntake()).isTrue();
+        assertThat(balanceQuery.context().preparation().getSyncDeviceData()).isFalse();
         assertThat(balanceQuery.requestRange()).isEqualTo(new RecordTimeRange(dayStart, dayEnd));
         assertThat(balanceQuery.statsDays()).containsExactly(day);
-        assertThat(monitoring.prepareObservationQuery(balance).getFirst())
-            .isEqualTo(StatusCode.INVALID_PARAM_VALUE);
-        assertThat(monitoring.prepareBalanceQueryForStatsDay(observation, day).getFirst())
-            .isEqualTo(StatusCode.INVALID_PARAM_VALUE);
         assertThat(patientGroups.findByPid(pid)).isEmpty();
 
         PatientMonMetaService.BalanceGroups groups =
-            monitoring.loadStatsBalanceGroups(balanceQuery);
+            patientMetadata.loadBalanceGroups(balanceQuery, balanceQuery.readRange());
         assertThat(patientGroups.findByPidAndIsDeletedFalse(pid)).isNotEmpty();
         assertThat(groups.displayGroups()).isNotEmpty().isEqualTo(groups.statsGroups());
         assertThatThrownBy(() -> groups.statsGroups().clear())
@@ -264,12 +244,10 @@ class MonitoringRecordPreparationTests extends TestsBase {
         List<MonitoringGroupBetaPB> balanceGroups = deptMetadata.listDeptMonitoringGroups(
             DEPT, MonEnums.GROUP_TYPE_BALANCE, List.of(), false);
 
-        lockExecutor.execute(List.of(
-            LockKeys.medicationOrderGroup(pid), LockKeys.patientMonitoringRecord(pid),
-            LockKeys.patientNursingReport(pid)), () -> {
+        BalanceQuery query = BalanceQuery.forMedicationStatsDay(pid, DEPT, "admin", day);
+        lockExecutor.execute(MonitoringRecordLocks.balance(query), () -> {
             BalanceCalculationInput input =
-                monitoring.collectBalanceForStatsDayInTransaction(
-                    pid, DEPT, "admin", day, balanceGroups).input();
+                balanceStats.calculateAndStore(query, balanceGroups).input();
             assertThat(input.range()).isEqualTo(new RecordTimeRange(start, end));
             assertThat(input.groups()).isEqualTo(balanceGroups);
             assertThat(input.recordsByCode().get(DEVICE_CODE))
@@ -297,6 +275,33 @@ class MonitoringRecordPreparationTests extends TestsBase {
                 assertThat(ProtoUtils.decodeGenericValue(row.getParamValue()).getFloatVal())
                     .isEqualTo(45f);
             });
+    }
+
+    @Test
+    void callerRollbackUndoesMedicationAndStatisticsButKeepsPreparedGroups() {
+        long pid = seedCompletedMedication(667);
+        LocalDateTime end = start.plusDays(1);
+        StatsDayWindow day = new StatsDayWindow(
+            TimeUtils.getLocalMidnightUtc(start, config.getZoneId()),
+            start, end, start, end, 12, 12, 12);
+        BalanceQuery query = BalanceQuery.forMedicationStatsDay(pid, DEPT, "admin", day);
+        PatientMonMetaService.BalanceGroups layout =
+            patientMetadata.loadBalanceGroups(query, query.readRange());
+
+        assertThatThrownBy(() -> balanceStats.calculateForDisplay(query, layout))
+            .isInstanceOf(IllegalTransactionStateException.class);
+        assertThatThrownBy(() -> lockExecutor.execute(MonitoringRecordLocks.balance(query), () -> {
+            balanceStats.calculateForDisplay(query, layout);
+            assertThat(records.findByPidAndIsDeletedFalse(pid))
+                .extracting(PatientMonitoringRecord::getMonitoringParamCode)
+                .contains(MEDICATION_CODE, MonEnums.NET_HOURLY_IN_CODE);
+            assertThat(dailyStats.findByPidAndIsDeletedFalse(pid)).isNotEmpty();
+            throw new IllegalStateException("模拟读取统计后调用方失败");
+        })).isInstanceOf(IllegalStateException.class).hasMessage("模拟读取统计后调用方失败");
+
+        assertThat(patientGroups.findByPidAndIsDeletedFalse(pid)).isNotEmpty();
+        assertThat(records.findByPidAndIsDeletedFalse(pid)).isEmpty();
+        assertThat(dailyStats.findByPidAndIsDeletedFalse(pid)).isEmpty();
     }
 
     @Test
@@ -523,7 +528,8 @@ class MonitoringRecordPreparationTests extends TestsBase {
     @Autowired private WebApiService webApi;
     @Autowired private TransactionTemplate transactions;
     @Autowired private LockExecutor lockExecutor;
-    @Autowired private PatientMonitoringService monitoring;
+    @Autowired private PatientMonMetaService patientMetadata;
+    @Autowired private BalanceStatsService balanceStats;
     @Autowired private DeptMonMetaReader deptMetadata;
     @Autowired private DeptMonMetaService metadata;
     @Autowired private ObservationRecordReader observations;

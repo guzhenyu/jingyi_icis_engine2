@@ -60,7 +60,7 @@ message CompactReportTemplatePB {
 - `total_intake.acc_ml` 直接使用 `BalanceRecordMapper` 返回的最后一个虚拟累计值，累计范围跟随当前请求时间窗 `[startTime, endTime)`
 - `NET_ACCUMULATED_IN_CODE`、`NET_ACCUMULATED_OUT_CODE`、`NET_ACCUMULATED_NET_CODE` 这三行的 `acc_ml` 等于该行最后一个累计值
 - 其他入量或出量参数的 `acc_ml` 复用 `BalanceRecordMapper` 返回的项目合计值
-- 生成报表时由 `PatientMonitoringService.collectBalanceForStatsDayInTransaction` 写回选中统计日的小时和日汇总
+- 生成报表时由 `BalanceStatsService.calculateAndStore` 写回选中统计日的小时和日汇总
 - 小时列严格按照整点匹配，只接受 `effective_time` 严格落在对应整点的值
 - Compact 报表使用当前用户的 `accountId` 作为汇总记录的 `modifiedBy`
 - 需要包含患者 tube/drainage 相关动态出量参数，按前端 Balance 流程调用 `PatientDrainageReader.listParamCodes(...)`，但只在模板显式配置占位值的位置输出
@@ -350,7 +350,7 @@ data_sources {
   - `getPatientMonitoringRecords`
 - 后端
   - `PatientMonitoringService.getPatientMonitoringRecords`
-  - `PatientMonitoringService.collectBalanceForStatsDayInTransaction`
+  - `BalanceStatsService.calculateAndStore`
   - `BalanceStatsCalculator.aggregate`
   - `BalanceStatsWriter.storeForQuery`
   - `BalanceRecordMapper.toGroupRecords`
@@ -422,7 +422,7 @@ jingyi.report.compact.patient-balance-records.drainage-tube-params
 2. 调用 `PatientDrainageReader.listParamCodes(pid, balanceStartUtc, balanceEndUtc)` 获取引流管参数
 3. 根据 `balance_param_codes`、引流管占位配置和引流管参数展开有效输出参数列表
 4. 通过 `PatientMonMetaService` 获取 `GROUP_TYPE_BALANCE` 分组，批量生成时复用已有的患者分组锁
-5. 在外层用药、监护和护理单锁事务内调用 `PatientMonitoringService.collectBalanceForStatsDayInTransaction`
+5. 在外层用药、监护和护理单锁事务内调用 `BalanceStatsService.calculateAndStore`
 6. 该方法只同步药液，读取选中统计日的原始记录，写回汇总并返回整日 `BalanceStats`
 7. 调用 `balanceMapper.toGroupRecords(stats, paramMap)` 得到参数行、合计行、平衡量行和累计行
 8. 根据展开后的 `param_code` 顺序筛选输出行
@@ -458,7 +458,7 @@ jingyi.report.compact.patient-balance-records.drainage-tube-params
 - 需要重复实现 `BalanceStatsCalculator` 已经存在的规则
 - tube 参数、组内合计、虚拟记录、累计记录容易漏
 
-建议采用方案 A，最大化复用 `PatientMonitoringService` 和 `BalanceStatsCalculator` 内已有计算逻辑。
+建议采用方案 A，最大化复用 `BalanceStatsService` 和 `BalanceStatsCalculator` 内已有计算逻辑。
 
 ## 输出组织规则
 

@@ -1905,6 +1905,10 @@ monitoring_report {
 
         header {
             height: 62.0
+            monitoring_report_title: "观察项单"
+            balance_report_title: "平衡单"
+            title_font_size: 16
+            title_y: 558.0
         }
 
         chart {

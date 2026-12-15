@@ -23,7 +23,7 @@ import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitorin
 import com.jingyicare.jingyi_icis_engine.repository.patients.*;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordLocks;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.ObservationQuery;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordQueryContext;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
@@ -439,7 +439,7 @@ class DeviceRecordCollectorTests extends TestsBase {
                 ValueMetaPB.newBuilder().setValueType(type).setDecimalPlaces(1)));
         }
         List<MonitoringGroupBetaPB> groups = List.of(group.build());
-        locks.execute(PatientMonitoringService.recordLockKeys(query), () -> {
+        locks.execute(MonitoringRecordLocks.observation(query), () -> {
             collector.collect(query, settings, groups, customTimes);
             return null;
         });
