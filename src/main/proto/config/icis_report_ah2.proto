@@ -160,6 +160,7 @@ message Ah2PageDataPB {
     string balance_end_utc_iso8601 = 4;  // 缓存使用的出入量统计终点。
     string balance_half_day_end_utc_iso8601 = 5;  // 缓存使用的半日汇总切点。
     string row_start_utc_iso8601 = 6;  // 缓存使用的正文起点。
+    bytes balance_exclusions_sha256 = 7;  // 规范化药品排除名单的摘要。缺失表示旧缓存。
 }
 
 message Ah2RowBlockPB {

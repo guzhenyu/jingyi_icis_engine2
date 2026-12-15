@@ -2,12 +2,18 @@ package com.jingyicare.jingyi_icis_engine.service.reports.ah2report.impl;
 
 import static com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2ReportCodes.*;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -15,6 +21,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+
+import com.google.protobuf.ByteString;
 
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.DeptMonitoringGroup;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
@@ -24,6 +32,9 @@ import com.jingyicare.jingyi_icis_engine.entity.reports.PatientNursingReport;
 import com.jingyicare.jingyi_icis_engine.entity.settings.BalanceStatsShift;
 import com.jingyicare.jingyi_icis_engine.entity.users.RbacDepartment;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosageGroupPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosagePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.Ah2CodeValPB;
@@ -47,6 +58,9 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonMapper;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.BalanceExclusions;
+import com.jingyicare.jingyi_icis_engine.service.orders.meta.settings.MedOrderGroupSettingsService;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2PageData;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2PdfContext;
@@ -97,9 +111,9 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
             .deptId(deptId).name("出入量")
             .groupType(MonEnums.GROUP_TYPE_BALANCE).balanceRole(MonEnums.BALANCE_TYPE_IN)
             .displayOrder(1).sumTypePb("").isDeleted(false).build());
-        saveCachedSummary(patientId, date, "缓存汇总", true);
-        saveCachedSummary(patientId, date.plusDays(1), "旧版缓存", false);
-        saveCachedSummary(patientId, date.plusDays(2), "后续缓存", true);
+        saveCachedSummary(patientId, deptId, date, "缓存汇总", true);
+        saveCachedSummary(patientId, deptId, date.plusDays(1), "旧版缓存", false);
+        saveCachedSummary(patientId, deptId, date.plusDays(2), "后续缓存", true);
         assertThat(patientGroupRepo.findByPidAndIsDeletedFalse(patientId)).isEmpty();
 
         Ah2PdfContext ctx = new Ah2PdfContext();
@@ -143,6 +157,7 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
 
         LocalDateTime rowBoundary = at(date, 8);
         Ah2PageDataPB previousCache = Ah2PageDataPB.newBuilder()
+            .setBalanceExclusionsSha256(currentDigest(deptId))
             .setBalanceStartUtcIso8601(iso(at(previous, 8)))
             .setBalanceEndUtcIso8601(iso(rowBoundary))
             .setBalanceHalfDayEndUtcIso8601(iso(at(previous, 20)))
@@ -150,6 +165,7 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
             .addRowBlocks(Ah2RowBlockPB.newBuilder().setTsIso8601(iso(rowBoundary))
                 .setIsSummaryRow(true).addSummary("当前末行")).build();
         Ah2PageDataPB nextCache = Ah2PageDataPB.newBuilder()
+            .setBalanceExclusionsSha256(currentDigest(deptId))
             .setBalanceStartUtcIso8601(iso(at(date, 6)))
             .setBalanceEndUtcIso8601(iso(at(date.plusDays(1), 6)))
             .setBalanceHalfDayEndUtcIso8601(iso(at(date, 7)))
@@ -168,6 +184,17 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
 
         assertThat(reportRows(pid, deptId, at(previous, 12), rowBoundary))
             .flatExtracting(row -> row.summary).containsExactly("当前末行", "后续补齐行");
+
+        // 后续补页也必须校验名单，不匹配时跳过，不能越过查询范围重新生成。
+        PatientNursingReport future = reportRepo.findByPidAndEffectiveTimeMidnight(
+            pid, at(date, 0)).orElseThrow();
+        future.setDataPb(ProtoUtils.encodeAh2PageData(nextCache.toBuilder()
+            .setBalanceExclusionsSha256(ByteString.copyFromUtf8("旧的药品名单")).build()));
+        reportRepo.save(future);
+        assertThat(reportRows(pid, deptId, at(previous, 12), rowBoundary))
+            .flatExtracting(row -> row.summary).containsExactly("当前末行");
+        assertThat(readCache(pid, date).getBalanceExclusionsSha256())
+            .isEqualTo(ByteString.copyFromUtf8("旧的药品名单"));
     }
 
     @Test
@@ -269,6 +296,145 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
     }
 
     @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void changingExclusionsRebuildsCachedSummariesEvenWhenTheTotalStaysTheSame() {
+        String deptId = "ah2-exclusions";
+        LocalDate date = LocalDate.of(2025, 8, 8);
+        long pid = seedPatient(deptId, at(date, 8));
+        shifts.save(shift(deptId, date, 8, 12));
+        saveMonitoringValue(pid, deptId, "test_param1_in", at(date, 10), 5);
+        saveDrug(pid, deptId, at(date, 10), "甲", "intravenous_intake");
+        saveDrug(pid, deptId, at(date, 10), "乙", "gastric_intake");
+
+        exclude(deptId, "乙");
+        assertIntakeSummary(pid, deptId, date, "入量 25ml", "静脉入量: 20ml");
+        exclude(deptId, "甲");
+        assertIntakeSummary(pid, deptId, date, "入量 25ml", "胃肠入量: 20ml");
+        exclude(deptId, "甲", "乙");
+        assertIntakeSummary(pid, deptId, date, "入量 5ml");
+        ByteString both = readCache(pid, date).getBalanceExclusionsSha256();
+        exclude(deptId, " 乙 ", "甲", "乙");
+        assertThat(currentDigest(deptId)).isEqualTo(both);
+        exclude(deptId);
+        assertIntakeSummary(pid, deptId, date, "入量 45ml", "静脉入量: 20ml", "胃肠入量: 20ml");
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void waitingForPatientLockRechecksTheExclusionsBeforeWriting() throws Exception {
+        String deptId = "ah2-exclusion-race";
+        LocalDate date = LocalDate.of(2025, 8, 10);
+        long pid = seedPatient(deptId, at(date, 8));
+        shifts.save(shift(deptId, date, 8, 12));
+        saveMonitoringValue(pid, deptId, "test_param1_in", at(date, 10), 5);
+        saveDrug(pid, deptId, at(date, 10), "甲", "intravenous_intake");
+        exclude(deptId);
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<?> report = lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(pid)),
+                () -> {
+                    int holder = jdbcTemplate.queryForObject(
+                        "SELECT pg_backend_pid()", Integer.class);
+                    Future<?> task = pool.submit(() ->
+                        assertIntakeSummary(pid, deptId, date, "入量 5ml"));
+                    // 等出单已读到空名单、正在等待患者锁，再由另一事务排除甲。
+                    await().atMost(10, TimeUnit.SECONDS).until(() -> jdbcTemplate.queryForObject("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+                            AND ? = ANY(pg_blocking_pids(pid))
+                            AND query ILIKE '%app_transaction_locks%'
+                        )
+                        """, Boolean.class, holder));
+                    CompletableFuture.runAsync(() -> exclude(deptId, "甲"), pool)
+                        .orTimeout(10, TimeUnit.SECONDS).join();
+                    return task;
+                });
+            report.get(10, TimeUnit.SECONDS);
+        }
+        assertThat(records.findByPidAndIsDeletedFalse(pid))
+            .noneMatch(record -> "medication".equals(record.getSource()));
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void missingDigestIsNotAnEmptyExclusionList() {
+        String deptId = "ah2-no-digest";
+        LocalDate date = LocalDate.of(2025, 8, 9);
+        long pid = seedPatient(deptId, at(date, 8));
+        shifts.save(shift(deptId, date, 8, 12));
+        exclude(deptId);
+        saveMonitoringValue(pid, deptId, "test_param1_in", at(date, 10), 5);
+        saveCachedSummary(pid, deptId, date, "旧缓存", true);
+        PatientNursingReport old = reportRepo.findByPidAndEffectiveTimeMidnight(
+            pid, at(date, 0)).orElseThrow();
+        old.setDataPb(ProtoUtils.encodeAh2PageData(readCache(pid, date).toBuilder()
+            .clearBalanceExclusionsSha256().build()));
+        reportRepo.save(old);
+        assertIntakeSummary(pid, deptId, date, "入量 5ml");
+        assertThat(readCache(pid, date).getBalanceExclusionsSha256())
+            .isNotEqualTo(ByteString.EMPTY).isEqualTo(currentDigest(deptId));
+    }
+
+    private void assertIntakeSummary(
+        long pid, String deptId, LocalDate date, String... expected
+    ) {
+        assertThat(reportRows(pid, deptId, at(date, 8), at(date, 21)))
+            .filteredOn(row -> row.isSummaryRow).hasSize(2)
+            .allSatisfy(row -> assertThat(String.join("", row.summary)).contains(expected));
+        assertThat(readCache(pid, date).getBalanceExclusionsSha256())
+            .isEqualTo(currentDigest(deptId));
+    }
+
+    private void exclude(String deptId, String... names) {
+        MedOrderGroupSettingsPB updated = settings.get(deptId).toBuilder()
+            .clearMedicationNamesExcludedFromBalanceIn()
+            .addAllMedicationNamesExcludedFromBalanceIn(List.of(names)).build();
+        assertThat(settings.update(deptId, updated,
+            List.of("medicationNamesExcludedFromBalanceIn"), "admin")).isEqualTo(StatusCode.OK);
+    }
+
+    private ByteString currentDigest(String deptId) {
+        return AnhuiSecondHospitalAh2ReportData.exclusionsDigest(
+            BalanceExclusions.from(settings.get(deptId)));
+    }
+
+    private void saveDrug(
+        long pid, String deptId, LocalDateTime time, String name, String code
+    ) {
+        int type = protoService.getConfig().getMedication().getIntakeTypes().getIntakeTypeList()
+            .stream().filter(t -> code.equals(t.getMonitoringParamCode()))
+            .findFirst().orElseThrow().getId();
+        jdbcTemplate.update("""
+            INSERT INTO administration_routes
+                (dept_id, code, name, is_continuous, group_id, intake_type_id, is_valid)
+            VALUES (?, ?, ?, FALSE, ?, ?, TRUE)
+            """, deptId, code, code, MedicationOrderEnums.ADMINISTRATION_ROUTE_GROUP_OTHERS, type);
+        MedicationDosageGroupPB dosage = MedicationDosageGroupPB.newBuilder()
+            .addMd(MedicationDosagePB.newBuilder().setName(name).setIntakeVolMl(20)).build();
+        long group = jdbcTemplate.queryForObject("""
+            INSERT INTO medication_order_groups
+                (patient_id, dept_id, his_patient_id, group_id, order_type, status, order_time,
+                 order_validity, is_superseded, from_manual, medication_dosage_group,
+                 order_duration_type, plan_time, freq_code, administration_route_code,
+                 administration_route_name, created_at)
+            VALUES (?, ?, 'his', ?, '', '', ?, 0, FALSE, FALSE, ?, 0, ?, 'once', ?, ?, ?)
+            RETURNING id
+            """, Long.class, pid, deptId, code, time, ProtoUtils.encodeDosageGroup(dosage),
+            time, code, code, time);
+        long execution = jdbcTemplate.queryForObject("""
+            INSERT INTO medication_execution_records
+                (medication_order_group_id, his_order_group_id, patient_id, plan_time, start_time,
+                 end_time, is_continuous, is_deleted, user_touched, create_account_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, FALSE, FALSE, TRUE, 'admin', ?) RETURNING id
+            """, Long.class, group, code, pid, time, time, time, time);
+        jdbcTemplate.update("""
+            INSERT INTO medication_execution_actions
+                (medication_execution_record_id, create_account_id, created_at, action_type,
+                 intake_vol_ml, is_deleted)
+            VALUES (?, 'admin', ?, ?, 20, FALSE)
+            """, execution, time, MedicationOrderEnums.ACTION_TYPE_COMPLETE);
+    }
+
+    @Test
     void rebuildsOnlyOldOrMismatchedCachesContainingMedicationVolumes() {
         for (String code : List.of(AH2P_MEDICATION_ML, AH2P_NASOGASTRIC_ML)) {
             Ah2PageDataPB old = Ah2PageDataPB.newBuilder().addRowBlocks(
@@ -283,12 +449,15 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
             Ah2PageDataPB.getDefaultInstance(), 1)).isTrue();
     }
 
-    private void saveCachedSummary(long pid, LocalDate date, String summary, boolean current) {
+    private void saveCachedSummary(
+        long pid, String deptId, LocalDate date, String summary, boolean current
+    ) {
         LocalDateTime end = at(date.plusDays(1), 8);
         Ah2PageDataPB.Builder data = Ah2PageDataPB.newBuilder()
             .addRowBlocks(Ah2RowBlockPB.newBuilder().setTsIso8601(iso(at(date, 12)))
                 .setIsSummaryRow(true).addSummary(summary));
         if (current) {
+            data.setBalanceExclusionsSha256(currentDigest(deptId));
             data.setBalanceStartUtcIso8601(iso(at(date, 8))).setBalanceEndUtcIso8601(iso(end))
                 .setBalanceHalfDayEndUtcIso8601(iso(at(date, 20)))
                 .setRowStartUtcIso8601(iso(at(date, 8)));
@@ -416,6 +585,7 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
 
     private boolean seededHourlyOutput;
     @Autowired private AnhuiSecondHospitalAh2ReportData reportData;
+    @Autowired private MedOrderGroupSettingsService settings;
     @Autowired private ConfigProtoService protoService;
     @Autowired private DeptMonitoringGroupRepository deptGroupRepo;
     @Autowired private PatientMonitoringGroupRepository patientGroupRepo;

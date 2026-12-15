@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -100,7 +101,8 @@ class NursingRecordShortcutsTests extends TestsBase {
         doAnswer(invocation -> {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
             return invocation.callRealMethod();
-        }).when(intake).refreshMedicationIntake(eq(pid), eq(DEPT_ID), eq(readRange), anyString());
+        }).when(intake).refreshMedicationIntake(
+            eq(pid), eq(DEPT_ID), eq(readRange), anyString(), isNull());
 
         GetNursingRecordShortcutsReq request = GetNursingRecordShortcutsReq.newBuilder()
             .setPid(pid).setQueryStartIso8601(iso(start)).setQueryEndIso8601(iso(end)).build();
@@ -134,7 +136,8 @@ class NursingRecordShortcutsTests extends TestsBase {
 
         verify(medicationReports).generateMedExeRecordSummaryList(
             eq(pid), eq(DEPT_ID), eq(start), eq(end), any(LocalDateTime.class), eq(false));
-        verify(intake).refreshMedicationIntake(eq(pid), eq(DEPT_ID), eq(readRange), anyString());
+        verify(intake).refreshMedicationIntake(
+            eq(pid), eq(DEPT_ID), eq(readRange), anyString(), isNull());
         DeviceRecordCollector collector = AopTestUtils.getUltimateTargetObject(deviceCollector);
         verifyNoInteractions(collector);
 

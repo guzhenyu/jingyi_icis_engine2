@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -94,7 +95,7 @@ class NursingRecordShortcutStatsDayTests extends TestsBase {
         List<NrShortcutBalancesPB> rows = shortcuts(pid, at(DAY, 6));
         MedicationIntakeService intake = AopTestUtils.getUltimateTargetObject(medication);
         verify(intake).refreshMedicationIntake(
-            eq(pid), eq(DEPT_ID), eq(new RecordTimeRange(start, end)), anyString());
+            eq(pid), eq(DEPT_ID), eq(new RecordTimeRange(start, end)), anyString(), isNull());
         DeviceRecordCollector collector = AopTestUtils.getUltimateTargetObject(deviceCollector);
         verifyNoInteractions(collector);
         assertThat(rows).extracting(row ->

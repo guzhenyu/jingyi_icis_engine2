@@ -14,6 +14,7 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceReco
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceQuery;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordQueryContext;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.BalanceExclusions;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 
@@ -25,17 +26,19 @@ public class BalanceStatsService {
     public BalanceStats calculateAndStore(
         BalanceQuery query, List<MonitoringGroupBetaPB> statsGroups
     ) {
-        return calculateAndStore(query, PatientMonMetaService.BalanceGroups.shared(statsGroups));
+        return calculateAndStore(
+            query, PatientMonMetaService.BalanceGroups.shared(statsGroups), null);
     }
 
-    private BalanceStats calculateAndStore(
-        BalanceQuery query, PatientMonMetaService.BalanceGroups groups
+    // 护理单可传入本次出单的排除名单，其他查询在同步时读取当前科室配置。
+    public BalanceStats calculateAndStore(
+        BalanceQuery query, PatientMonMetaService.BalanceGroups groups, BalanceExclusions exclusions
     ) {
         RecordQueryContext context = query.context();
         RecordTimeRange range = query.readRange();
         if (context.preparation().getSyncMedicationIntake()) {
             medication.refreshMedicationIntake(
-                context.pid(), context.deptId(), range, context.accountId());
+                context.pid(), context.deptId(), range, context.accountId(), exclusions);
         }
         BalanceStats stats = calculate(context.pid(), range, groups);
         writer.storeForQuery(stats, query.statsDays(), context.deptId(), context.accountId());
@@ -46,7 +49,7 @@ public class BalanceStatsService {
     public BalanceStats calculateForDisplay(
         BalanceQuery query, PatientMonMetaService.BalanceGroups groups
     ) {
-        BalanceStats full = calculateAndStore(query, groups);
+        BalanceStats full = calculateAndStore(query, groups, null);
         BalanceCalculationInput visible =
             full.input().forDisplay(query.requestRange(), groups.displayGroups());
         return visible == full.input() ? full : BalanceStatsCalculator.aggregate(visible);

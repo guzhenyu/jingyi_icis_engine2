@@ -65,12 +65,14 @@ public class MedicationIntakeService {
         this.settingsStore = settingsStore;
     }
 
-    // 出入量查询按当前时刻同步药液，调用方持有患者用药锁及监护记录锁。
+    // 调用方持患者用药锁及监护记录锁。护理单传本次出单的名单，未传时按当前科室配置。
     @Transactional(propagation = Propagation.MANDATORY)
     public void refreshMedicationIntake(
-        long patientId, String deptId, RecordTimeRange range, String accountId
+        long patientId, String deptId, RecordTimeRange range, String accountId,
+        BalanceExclusions exclusions
     ) {
-        rebuildMedicationIntake(patientId, deptId, range, TimeUtils.getNowUtc(), accountId);
+        rebuildMedicationIntake(patientId, deptId, range, TimeUtils.getNowUtc(), accountId,
+            exclusions);
     }
 
     // 执行变更后使用派生事务确定的截止时刻，与清除旧药液和重建出入量统计共同回滚。
@@ -79,7 +81,14 @@ public class MedicationIntakeService {
         long patientId, String deptId, RecordTimeRange range,
         LocalDateTime calcTimeUtc, String accountId
     ) {
-        IntakeHours batch = collectHours(patientId, deptId, range, calcTimeUtc);
+        rebuildMedicationIntake(patientId, deptId, range, calcTimeUtc, accountId, null);
+    }
+
+    private void rebuildMedicationIntake(
+        long patientId, String deptId, RecordTimeRange range, LocalDateTime calcTimeUtc,
+        String accountId, BalanceExclusions exclusions
+    ) {
+        IntakeHours batch = collectHours(patientId, deptId, range, calcTimeUtc, exclusions);
         recordWriter.deleteMedicationHours(patientId, batch.excludedOnly(), accountId);
         List<MedicationIntakeProjection.Hour> hours = batch.included();
         if (hours.isEmpty()) return;
@@ -113,7 +122,7 @@ public class MedicationIntakeService {
     public List<MedicationIntakeProjection.Hour> readHours(
         long patientId, String deptId, RecordTimeRange range, LocalDateTime calcTimeUtc
     ) {
-        return List.copyOf(collectHours(patientId, deptId, range, calcTimeUtc).included());
+        return List.copyOf(collectHours(patientId, deptId, range, calcTimeUtc, null).included());
     }
 
     private record IntakeHours(
@@ -137,7 +146,8 @@ public class MedicationIntakeService {
     }
 
     private IntakeHours collectHours(
-        long patientId, String deptId, RecordTimeRange range, LocalDateTime calcTimeUtc
+        long patientId, String deptId, RecordTimeRange range, LocalDateTime calcTimeUtc,
+        BalanceExclusions suppliedExclusions
     ) {
         Objects.requireNonNull(calcTimeUtc, "calcTimeUtc");
         LocalDateTime startUtc = range.startUtc();
@@ -192,8 +202,8 @@ public class MedicationIntakeService {
         Map<String, RouteDetails> routeDetailsMap =
             administrationReader.indexRouteDetailsByCode(deptId);
 
-        BalanceExclusions exclusions = BalanceExclusions.from(settingsStore
-            .getMedOrderGroupSettingsPB(deptId).getMedicationNamesExcludedFromBalanceInList());
+        BalanceExclusions exclusions = suppliedExclusions != null ? suppliedExclusions
+            : BalanceExclusions.from(settingsStore.getMedOrderGroupSettingsPB(deptId));
 
         // 已完成执行优先读取已存小时统计，其余执行回放有效动作。
         List<MedicationIntakeProjection.Hour> included = new ArrayList<>();

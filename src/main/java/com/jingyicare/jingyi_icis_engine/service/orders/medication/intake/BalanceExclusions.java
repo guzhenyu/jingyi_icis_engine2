@@ -1,17 +1,22 @@
 package com.jingyicare.jingyi_icis_engine.service.orders.medication.intake;
 
-import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosageGroupPB;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 
 /** 实时计算和快照读取共用的科室单药排除规则。 */
-record BalanceExclusions(Set<String> names) {
-    static BalanceExclusions from(List<String> names) {
-        return new BalanceExclusions(names.stream().filter(name -> !StrUtils.isBlank(name))
-            .map(String::trim).collect(Collectors.toUnmodifiableSet()));
+public record BalanceExclusions(Set<String> names) {
+    public BalanceExclusions {
+        names = Set.copyOf(names);
+    }
+
+    public static BalanceExclusions from(MedOrderGroupSettingsPB settings) {
+        return new BalanceExclusions(settings.getMedicationNamesExcludedFromBalanceInList().stream()
+            .filter(name -> !StrUtils.isBlank(name)).map(String::trim)
+            .collect(Collectors.toUnmodifiableSet()));
     }
 
     boolean excludes(MedicationDosageGroupPB dosage) {

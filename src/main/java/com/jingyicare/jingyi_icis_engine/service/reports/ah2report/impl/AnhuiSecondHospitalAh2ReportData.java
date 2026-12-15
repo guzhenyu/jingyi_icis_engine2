@@ -1,5 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.service.reports.ah2report.impl;
 
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -10,6 +12,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.stereotype.Component;
 
+import com.google.protobuf.ByteString;
 import lombok.*;
 import lombok.extern.slf4j.Slf4j;
 
@@ -229,7 +232,19 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         }
 
         try {
-            return collectPatientPages(ctx, pid, deptId, queryStartUtc, queryEndUtc, accountId);
+            // 多日出单期间名单可能改变。整次重试一次，避免拼接两种口径的护理单。
+            for (int attempt = 0; attempt < 2; attempt++) {
+                try {
+                    return collectPatientPages(
+                        ctx, pid, deptId, queryStartUtc, queryEndUtc, accountId);
+                } catch (ExclusionsChanged e) {
+                    log.info("出单期间药品排除名单变更，deptId={}, pid={}, attempt={}",
+                        deptId, pid, attempt + 1);
+                }
+            }
+            return new Pair<>(ReturnCodeUtils.getReturnCode(
+                statusCodeMsgs, StatusCode.INTERNAL_EXCEPTION, "药品排除名单已变更，请重新生成护理单"),
+                null);
         } finally {
             release(pid);
         }
@@ -268,7 +283,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         }
 
         ctx.medOrderGroupSettings = settingsStore.getMedOrderGroupSettingsPB(deptId);
-        int doseDecimalPlaces = Math.max(0, ctx.medOrderGroupSettings.getDoseDecimalPlaces());
+        MedicationRules rules = MedicationRules.from(ctx.medOrderGroupSettings);
 
         // 读取旧护理单缓存。迁移到 patient_snapshots 时，由缓存服务提供日数据。
         Map<LocalDateTime, PatientNursingReport> cachedReports = new HashMap<>();
@@ -304,15 +319,14 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
             setLastProcessedAt(pid, midnightUtc);
 
             // 获取或补齐护理单数据
-            Ah2PageData pageData = readCachedDay(cachedReports.get(midnightUtc), day,
-                doseDecimalPlaces);
+            Ah2PageData pageData = readCachedDay(cachedReports.get(midnightUtc), day, rules);
             if (pageData == null) {
                 log.info(
                     "\n\n(debug) AH2 dailyData fetch start pid={}, midnightUtc={}",
                     pid, midnightUtc
                 );
                 Pair<StatusCode, Ah2PageData> pageDataPair = fetchDailyData(
-                    ctx, pid, deptId, day, accountId, nowUtc, dischargeTimeUtc
+                    ctx, pid, deptId, day, accountId, nowUtc, dischargeTimeUtc, rules
                 );
                 log.info(
                     "\n\n(debug) AH2 dailyData fetch end pid={}, midnightUtc={}, statusCode={}, hasData={}",
@@ -372,7 +386,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
             .toList();
         for (LocalDateTime midnightUtc : cachedFutureMidnights) {
             Ah2PageData cachedDailyData = readCachedDay(cachedReports.get(midnightUtc),
-                reportDays.cachedDays().get(midnightUtc), doseDecimalPlaces);
+                reportDays.cachedDays().get(midnightUtc), rules);
             if (cachedDailyData == null) continue;
             cachedDailyData.rowBlocks = cachedDailyData.rowBlocks.stream()
                 .filter(row -> row.timestamp != null && !row.timestamp.isBefore(lastRequiredRowUtc))
@@ -580,13 +594,40 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
                 || AH2P_NASOGASTRIC_ML.equals(column.getCode()));
     }
 
+    private static final class ExclusionsChanged extends RuntimeException {}
+
+    // 同次出单按同一份科室规则校验缓存、计算入量和写入缓存。
+    private record MedicationRules(
+        int doseDecimalPlaces, BalanceExclusions exclusions, ByteString digest
+    ) {
+        static MedicationRules from(MedOrderGroupSettingsPB settings) {
+            BalanceExclusions exclusions = BalanceExclusions.from(settings);
+            return new MedicationRules(Math.max(0, settings.getDoseDecimalPlaces()), exclusions,
+                exclusionsDigest(exclusions));
+        }
+    }
+
+    static ByteString exclusionsDigest(BalanceExclusions exclusions) {
+        // 只编码排序后的有效药名，PB 的长度前缀可区分不同药名组合。空名单也生成摘要。
+        List<String> sorted = exclusions.names().stream().sorted().toList();
+        byte[] names = MedOrderGroupSettingsPB.newBuilder()
+            .addAllMedicationNamesExcludedFromBalanceIn(sorted)
+            .build().toByteArray();
+        try {
+            return ByteString.copyFrom(MessageDigest.getInstance("SHA-256").digest(names));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("无法计算用药排除名单摘要", e);
+        }
+    }
+
     private Ah2PageData readCachedDay(
-        PatientNursingReport report, ReportDay day, int doseDecimalPlaces
+        PatientNursingReport report, ReportDay day, MedicationRules rules
     ) {
         if (report == null || day == null) return null;
         Ah2PageDataPB data = ProtoUtils.decodeAh2PageData(report.getDataPb());
         if (data == null || !matchesReportDay(data, day)
-            || !matchesDosePrecision(data, doseDecimalPlaces)) return null;
+            || !data.getBalanceExclusionsSha256().equals(rules.digest())
+            || !matchesDosePrecision(data, rules.doseDecimalPlaces())) return null;
 
         Ah2PageData page = new Ah2PageData();
         page.fromProto(data);
@@ -607,7 +648,8 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     private Pair<StatusCode, Ah2PageData> fetchDailyData(
         Ah2PdfContext ctx,
         long pid, String deptId, ReportDay day,
-        String accountId, LocalDateTime nowUtc, LocalDateTime dischargeTimeUtc
+        String accountId, LocalDateTime nowUtc, LocalDateTime dischargeTimeUtc,
+        MedicationRules rules
     ) {
         StatsDayWindow window = day.window();
         log.info(
@@ -634,15 +676,21 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         PatientMonMetaService.BalanceGroups groups =
             patientMonMetaService.loadBalanceGroups(query, query.readRange());
         return lockExecutor.execute(MonitoringRecordLocks.balance(query), () -> {
-            BalanceStats full = balanceStatsService.calculateAndStore(query, groups.statsGroups());
-            return new Pair<>(StatusCode.OK,
-                generateDailyData(ctx, pid, deptId, day, nowUtc, dischargeTimeUtc, full));
+            // 等待患者锁期间，其他请求可能已经按新名单刷新统计，禁止用旧口径覆盖。
+            BalanceExclusions current = BalanceExclusions.from(
+                settingsStore.getMedOrderGroupSettingsPB(deptId));
+            if (!current.equals(rules.exclusions())) throw new ExclusionsChanged();
+            BalanceStats full = balanceStatsService.calculateAndStore(
+                query, groups, rules.exclusions());
+            return new Pair<>(StatusCode.OK, generateDailyData(
+                ctx, pid, deptId, day, nowUtc, dischargeTimeUtc, full, rules));
         });
     }
 
     private Ah2PageData generateDailyData(
         Ah2PdfContext ctx, long pid, String deptId, ReportDay day,
-        LocalDateTime nowUtc, LocalDateTime dischargeTimeUtc, BalanceStats full
+        LocalDateTime nowUtc, LocalDateTime dischargeTimeUtc, BalanceStats full,
+        MedicationRules rules
     ) {
         LocalDateTime midnightUtc = day.window().dayMidnightUtc();
         Map<LocalDateTime, PatientData> patientDataMap = new HashMap<>();
@@ -662,7 +710,8 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
 
         Ah2PageData ah2PageData = convertToAh2PageData(ctx, patientDataMap, cutOffUtc);
         Ah2PageDataPB ah2PageDataPb = ah2PageData.toProto().toBuilder()
-            .setDoseDecimalPlaces(Math.max(0, ctx.medOrderGroupSettings.getDoseDecimalPlaces()))
+            .setDoseDecimalPlaces(rules.doseDecimalPlaces())
+            .setBalanceExclusionsSha256(rules.digest())
             .setBalanceStartUtcIso8601(cacheTime(day.window().balanceStartUtc()))
             .setBalanceEndUtcIso8601(cacheTime(day.window().balanceEndUtc()))
             .setBalanceHalfDayEndUtcIso8601(cacheTime(day.halfDayEndUtc()))

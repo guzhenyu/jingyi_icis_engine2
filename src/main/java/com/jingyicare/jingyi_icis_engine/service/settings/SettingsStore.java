@@ -157,14 +157,11 @@ public class SettingsStore {
     }
 
     public MedOrderGroupSettingsPB getMedOrderGroupSettingsPB(String deptId) {
-        try {
-            MedOrderGroupSettingsPB settings = getDeptSettings(deptId, GET_MEDICAL_ORDER_SETTINGS,
-                ProtoUtils::decodeMedOrderGroupSettings);
-            if (settings != null) return settings;
-        } catch (DecodeException e) {
-            // 科室医嘱分组配置无法解码时，使用系统默认配置。
-        }
-        return protoConfig.getConfig().getMedication().getOrderGroupSettings();
+        DeptSystemSettingsId id = new DeptSystemSettingsId(deptId, GET_MEDICAL_ORDER_SETTINGS);
+        // 不存在或解码失败时，沿用系统默认配置。
+        return deptSettingsRepo.findSettingsPbById(id)
+            .map(ProtoUtils::decodeMedOrderGroupSettings)
+            .orElseGet(() -> protoConfig.getConfig().getMedication().getOrderGroupSettings());
     }
 
     public StatusCode saveMedOrderGroupSettingsPB(

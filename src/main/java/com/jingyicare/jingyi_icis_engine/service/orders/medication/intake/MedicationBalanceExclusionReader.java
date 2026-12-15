@@ -38,9 +38,8 @@ public class MedicationBalanceExclusionReader {
 
         List<MedicationExecutionRecordRepository.ActualExecution> executions =
             records.findActualExecutions(pid, Set.copyOf(byId.keySet()));
-        List<String> names = settings.getMedOrderGroupSettingsPB(deptId)
-            .getMedicationNamesExcludedFromBalanceInList();
-        BalanceExclusions exclusions = BalanceExclusions.from(names);
+        BalanceExclusions exclusions = BalanceExclusions.from(
+            settings.getMedOrderGroupSettingsPB(deptId));
         Set<Long> excluded = new HashSet<>();
         for (MedicationExecutionRecordRepository.ActualExecution row : executions) {
             long id = row.getExecutionId();
