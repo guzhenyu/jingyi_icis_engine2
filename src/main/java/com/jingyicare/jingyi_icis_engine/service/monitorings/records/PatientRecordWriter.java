@@ -300,6 +300,12 @@ public class PatientRecordWriter {
     ) throws SQLException {
         if (existing != null) {
             if (!MonitoringRecordUtils.hasRecordChanged(existing, next)) return existing;
+            // 只有手录能替换设备值。先判定实际变更，原采样信息仅留在历史行。
+            if (existing.getSource().startsWith("dev-")) {
+                next.setSource("");
+                next.setDeviceId(null);
+                next.setNote("");
+            }
             // 构造历史行，避免同时修改 JPA 管理的旧实体并触发第二次 UPDATE。
             PatientMonitoringRecord history = existing.toBuilder()
                 .deleteReason(MonitoringRecordUtils.DELETED_REASON_UPDATED)

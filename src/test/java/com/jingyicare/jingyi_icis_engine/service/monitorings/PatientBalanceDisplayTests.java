@@ -59,6 +59,47 @@ class PatientBalanceDisplayTests extends TestsBase {
     }
 
     @Test
+    void pageKeepsTheLayoutAndRecordedZeroButReturnsNoRowsAfterDeletingTheLastOutput() {
+        String deptId = "page-balance-empty";
+        long pid = seedPatient(deptId, 608L);
+        saveStatsShift(deptId, DAY, 8);
+        GetPatientMonitoringGroupsReq request = balanceQuery(pid, deptId, at(8, 0), at(16, 0));
+        MonitoringGroupBetaPB output = pageOutputGroup(request);
+        assertThat(output.getParamList()).extracting(MonitoringParamPB::getCode)
+            .contains(FIXED_OUTPUT);
+        assertThat(pageRecords(request).getGroupRecordsList()).isEmpty();
+
+        LocalDateTime time = at(9, 0);
+        addOutput(pid, deptId, "temperature", 36.5f, time);
+        assertThat(pageRecords(request).getGroupRecordsList()).isEmpty();
+        long id = addOutput(pid, deptId, FIXED_OUTPUT, 0, time);
+        assertFixedPageOutput(request, output.getId(), tuple(iso(time), 0f), tuple("", 0f));
+        assertHourlyOutput(pid, at(8, 0), at(16, 0), tuple(time, 0f));
+        assertDailyOutput(pid, DAY, 0);
+
+        // 删掉唯一一条出量后，旧合计和同刻的普通观察都不能生成虚拟零合计。
+        DeletePatientMonitoringRecordReq delete =
+            DeletePatientMonitoringRecordReq.newBuilder().setId(id).build();
+        assertThat(webApi.deletePatientMonitoringRecord(ProtoUtils.protoToJson(delete))
+            .getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        GetPatientMonitoringRecordsResp empty = pageRecords(request);
+        assertThat(empty.getGroupRecordsList()).isEmpty();
+        assertThat(ProtoUtils.protoToJson(empty)).doesNotContain("groupRecords");
+        assertThat(pageOutputGroup(request)).isEqualTo(output);
+        assertThat(records.findByPidAndIsDeletedFalse(pid))
+            .extracting(PatientMonitoringRecord::getMonitoringParamCode)
+            .containsExactly("temperature");
+        assertThat(dailyStats.findByPidAndIsDeletedFalse(pid)).isEmpty();
+
+        GetNursingRecordShortcuts2Req shortcuts = GetNursingRecordShortcuts2Req.newBuilder()
+            .setPid(pid).setShiftStartIso8601(iso(at(8, 0))).build();
+        GetNursingRecordShortcuts2Resp response =
+            webApi.getNursingRecordShortcuts2(ProtoUtils.protoToJson(shortcuts));
+        assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(response.getBalanceList()).isEmpty();
+    }
+
+    @Test
     void pageHidesTubeRemovedBeforeClinicalDayWithoutDroppingItsStoredOutput() {
         long pid = seedPatient(DEPT_ID, 607L);
         saveStatsShift(DEPT_ID, DAY, 7);
@@ -281,12 +322,14 @@ class PatientBalanceDisplayTests extends TestsBase {
         addOutput(pid, DEPT_ID, code, value, utc);
     }
 
-    private void addOutput(long pid, String deptId, String code, float value, LocalDateTime utc) {
+    private long addOutput(long pid, String deptId, String code, float value, LocalDateTime utc) {
         AddPatientMonitoringRecordReq request = AddPatientMonitoringRecordReq.newBuilder()
             .setPid(pid).setDeptId(deptId).setParamCode(code).setRecordedAtIso8601(iso(utc))
             .setValue(GenericValuePB.newBuilder().setFloatVal(value)).build();
-        assertThat(webApi.addPatientMonitoringRecord(ProtoUtils.protoToJson(request))
-            .getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        AddPatientMonitoringRecordResp response =
+            webApi.addPatientMonitoringRecord(ProtoUtils.protoToJson(request));
+        assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        return response.getId();
     }
 
     private MonitoringGroupBetaPB pageOutputGroup(GetPatientMonitoringGroupsReq query) {
@@ -338,6 +381,12 @@ class PatientBalanceDisplayTests extends TestsBase {
     private List<MonitoringCodeRecordsPB> pageOutput(
         GetPatientMonitoringGroupsReq request, int groupId
     ) {
+        return pageRecords(request).getGroupRecordsList().stream()
+            .filter(group -> group.getDeptMonitoringGroupId() == groupId)
+            .findFirst().orElseThrow().getCodeRecordsList();
+    }
+
+    private GetPatientMonitoringRecordsResp pageRecords(GetPatientMonitoringGroupsReq request) {
         GetPatientMonitoringRecordsReq records = GetPatientMonitoringRecordsReq.newBuilder()
             .setPid(request.getPid()).setDeptId(request.getDeptId())
             .setGroupType(request.getGroupType())
@@ -349,9 +398,7 @@ class PatientBalanceDisplayTests extends TestsBase {
         GetPatientMonitoringRecordsResp response =
             webApi.getPatientMonitoringRecords(ProtoUtils.protoToJson(records));
         assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
-        return response.getGroupRecordsList().stream()
-            .filter(group -> group.getDeptMonitoringGroupId() == groupId)
-            .findFirst().orElseThrow().getCodeRecordsList();
+        return response;
     }
 
     private void assertStoredOutput(long pid) {

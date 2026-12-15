@@ -30,8 +30,8 @@ public class BalanceRecordMapper {
     public List<MonitoringGroupRecordsPB> toGroupRecords(
         BalanceStats stats, Map<String, MonitoringParamPB> params
     ) {
-        if (stats.input().recordsByCode().isEmpty()) return List.of();
         validateDisplayRows(stats.input());
+        if (!hasBalanceRecords(stats)) return List.of();
         List<MonitoringGroupRecordsPB> result = new ArrayList<>();
         for (int role : DISPLAY_ROLES) {
             Group group = stats.lastGroup(role);
@@ -111,7 +111,7 @@ public class BalanceRecordMapper {
                 throw new IllegalStateException("出入量分组 ID 重复 " + group.getId());
             }
         }
-        if (stats.input().recordsByCode().isEmpty()) return List.of();
+        if (!hasBalanceRecords(stats)) return List.of();
         List<BalanceGroupSummaryPB> result = new ArrayList<>();
         for (int role : DISPLAY_ROLES) {
             Group group = stats.lastGroup(role);
@@ -144,6 +144,15 @@ public class BalanceRecordMapper {
             }
         }
         return result;
+    }
+
+    // 看展示分组中有无实际入量或出量时点。实记零仍有时点，普通观察和旧合计不会产生时点。
+    private static boolean hasBalanceRecords(BalanceStats stats) {
+        for (int role : DISPLAY_ROLES) {
+            Group group = stats.lastGroup(role);
+            if (group != null && !group.series().values().isEmpty()) return true;
+        }
+        return false;
     }
 
     // 入、出组在聚合时已校验。旧页面还会读取平衡组等已配置的行，损坏时仍应中止展示。

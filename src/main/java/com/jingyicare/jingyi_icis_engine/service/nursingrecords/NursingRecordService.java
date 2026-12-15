@@ -610,6 +610,7 @@ public class NursingRecordService {
     ) {
         List<MonitoringGroupRecordsPB> groupRecordsList =
             balanceMapper.toGroupRecords(stats, paramMap);
+        if (groupRecordsList.isEmpty()) return List.of();
         Map<Integer, Integer> balanceRolesByGroupId = stats.input().groups().stream()
             .filter(MonitoringGroupBetaPB::hasBalanceRole)
             .collect(Collectors.toMap(

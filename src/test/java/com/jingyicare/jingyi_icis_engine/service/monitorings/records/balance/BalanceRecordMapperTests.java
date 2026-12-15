@@ -75,17 +75,14 @@ class BalanceRecordMapperTests {
     }
 
     @Test
-    void observationWithoutBalanceTypeIsShownButNeverSummed() {
+    void observationAloneInIntakeGroupDoesNotProduceBalanceRows() {
         MonitoringGroupBetaPB intake = group(101, "摄入组", MonEnums.BALANCE_TYPE_IN,
             meta(TypeEnumPB.FLOAT, 4), param("code1", MonEnums.BALANCE_TYPE_NAN, FLOAT));
         BalanceStats stats = aggregate(List.of(intake), List.of(
             row(1, "code1", START, decimal(1.23456f), "1.23")));
         assertThat(stats.groups().getFirst().series().values()).isEmpty();
-        MonitoringCodeRecordsPB code = mapper.toGroupRecords(stats, Map.of())
-            .getFirst().getCodeRecords(0);
-        assertThat(code.getParamCode()).isEqualTo("code1");
-        assertThat(code.getRecordValueList()).containsExactly(
-            cell(1, START, decimal(1.23456f), "1.23"));
+        assertThat(mapper.toGroupRecords(stats, Map.of())).isEmpty();
+        assertThat(mapper.toSummaries(stats, Map.of())).isEmpty();
     }
 
     @Test
@@ -288,26 +285,18 @@ class BalanceRecordMapperTests {
     }
 
     @Test
-    void noRecordsUnrelatedRowsAndRecordedZeroKeepDifferentOutputs() {
+    void emptyAndUnrelatedRowsReturnNoBalanceButRecordedZeroIsKept() {
         Map<String, MonitoringParamPB> params = params(GROUPS);
         BalanceStats empty = aggregate(GROUPS, List.of());
         assertThat(mapper.toGroupRecords(empty, params)).isEmpty();
         assertThat(mapper.toSummaries(empty, params)).isEmpty();
 
-        // 仅有普通观察或旧合计行时，仍展示虚拟零合计。
-        for (String code : List.of("other", MonEnums.NET_HOURLY_IN_CODE)) {
+        for (String code : List.of("other", MonEnums.NET_HOURLY_IN_CODE,
+            MonEnums.NET_HOURLY_OUT_CODE, MonEnums.NET_HOURLY_NET_CODE)) {
             BalanceStats unrelated = aggregate(GROUPS, List.of(
                 row(1, code, START, decimal(50), "50")));
-            List<MonitoringGroupRecordsPB> groups = mapper.toGroupRecords(unrelated, params);
-            assertThat(groups).hasSize(3);
-            MonitoringGroupRecordsPB intake = groups.getFirst();
-            assertThat(intake.getCodeRecordsCount()).isEqualTo(1);
-            assertThat(intake.getCodeRecords(0).getParamCode())
-                .isEqualTo(MonEnums.PARAM_CODE_SUMMARY);
-            assertThat(intake.getCodeRecords(0).getRecordValueList())
-                .containsExactly(cell(VIRTUAL, null, decimal(0), "0"));
-            assertThat(mapper.toSummaries(unrelated, params).getFirst().getParamRecordList())
-                .isEmpty();
+            assertThat(mapper.toGroupRecords(unrelated, params)).isEmpty();
+            assertThat(mapper.toSummaries(unrelated, params)).isEmpty();
         }
 
         BalanceStats zero = aggregate(GROUPS, List.of(row(9, "code1", START, decimal(0), "0")));
@@ -337,8 +326,8 @@ class BalanceRecordMapperTests {
 
         BalanceStats unrelated = aggregate(GROUPS, List.of(
             broken.toBuilder().monitoringParamCode("other").build()));
-        assertThat(mapper.toGroupRecords(unrelated, Map.of())).hasSize(3);
-        assertThat(mapper.toSummaries(unrelated, Map.of())).hasSize(2);
+        assertThat(mapper.toGroupRecords(unrelated, Map.of())).isEmpty();
+        assertThat(mapper.toSummaries(unrelated, Map.of())).isEmpty();
     }
 
     @Test

@@ -87,6 +87,18 @@ class StandardBalanceReportStatisticsTests extends TestsBase {
     }
 
     @Test
+    void balancePdfKeepsItsLayoutWithoutTotalsWhenThereAreOnlyObservations(
+        @TempDir Path directory
+    ) throws IOException {
+        PatientRecord patient = seedPatient(7, 613L);
+        recordValue(patient, "test_param5_in", 73.5f, at(DAY, 9));
+        String pdf = printDay(directory, patient, DAY, MonEnums.GROUP_TYPE_BALANCE);
+        assertThat(pdf.replaceAll("\\s+", "")).contains("平衡单", "测试参数3")
+            .doesNotContain("合计", "73.5");
+        assertThat(dailyStats.findByPidAndIsDeletedFalse(patient.getId())).isEmpty();
+    }
+
+    @Test
     void observationPdfUsesTheObservationLayoutAndLeavesBalancesUntouched(
         @TempDir Path directory
     ) throws IOException {

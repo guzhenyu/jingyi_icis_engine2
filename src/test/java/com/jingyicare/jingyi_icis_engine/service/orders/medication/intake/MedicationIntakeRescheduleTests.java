@@ -582,6 +582,119 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     }
 
     @Test
+    void firstActionFreezesExclusionEvenWhenBackfilledIntoTheSameHour() {
+        String name = "排除规则测试药";
+        long old = newExecution(false, 300, List.of(name));
+        long planned = newExecution(false, 300, List.of(name));
+        saveAction(old, 0, ACTION_TYPE_COMPLETE, at(14, 21), 100, 0);
+        assertThat(recordRepo.findById(old).orElseThrow().getExcludedFromBalanceIn()).isFalse();
+        assertThat(recordRepo.findById(planned).orElseThrow().getExcludedFromBalanceIn()).isNull();
+        MedOrderGroupSettingsPB initial = settingsStore.getMedOrderGroupSettingsPB(DEPT_ID);
+        try {
+            setExclusions(initial.toBuilder()
+                .addMedicationNamesExcludedFromBalanceIn(name).build());
+            assertBalance(Map.of(at(14, 0), 100.0));
+            MedicationExecutionRecordViewPB excluded = saveAction(
+                planned, 0, ACTION_TYPE_COMPLETE, at(14, 12), 50, 0);
+            assertThat(recordRepo.findById(planned).orElseThrow().getExcludedFromBalanceIn())
+                .isTrue();
+            saveAction(newExecution(false, 100), 0, ACTION_TYPE_COMPLETE, at(14, 35), 20, 0);
+            assertBalance(Map.of(at(14, 0), 120.0));
+
+            setExclusions(initial);
+            MedicationExecutionRecordViewPB edited = saveAction(
+                planned, lastActionId(excluded), ACTION_TYPE_COMPLETE, at(14, 10), 65, 0);
+            assertBalance(Map.of(at(14, 0), 120.0));
+
+            withdrawAction(edited);
+            assertThat(recordRepo.findById(planned).orElseThrow().getExcludedFromBalanceIn())
+                .isNull();
+            saveAction(planned, 0, ACTION_TYPE_COMPLETE, at(14, 10), 65, 0);
+            assertBalance(Map.of(at(14, 0), 185.0));
+        } finally {
+            setExclusions(initial);
+        }
+    }
+
+    @Test
+    void runningInfusionKeepsItsDecisionUntilCompletion() {
+        String name = "持续执行测试药";
+        long id = newExecution(true, 300, List.of(name));
+        MedOrderGroupSettingsPB initial = settingsStore.getMedOrderGroupSettingsPB(DEPT_ID);
+        LocalDateTime start = at(14, 0);
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            clock.when(TimeUtils::getNowUtc).thenReturn(start.plusMinutes(15));
+            saveAction(id, 0, ACTION_TYPE_START, at(14, 0), 0, 60);
+            assertBalance(Map.of(at(14, 0), 15.0));
+            setExclusions(initial.toBuilder()
+                .addMedicationNamesExcludedFromBalanceIn(name).build());
+            clock.when(TimeUtils::getNowUtc).thenReturn(start.plusMinutes(30));
+            readBalance();
+            assertStoredBalance(Map.of(at(14, 0), 30.0));
+            clock.when(TimeUtils::getNowUtc).thenReturn(start.plusMinutes(75));
+            saveAction(id, 0, ACTION_TYPE_COMPLETE, at(15, 15), 0, 0);
+            assertBalance(Map.of(at(14, 0), 60.0, at(15, 0), 15.0));
+        } finally {
+            setExclusions(initial);
+        }
+    }
+
+    @Test
+    void backfilledManualOrderRetainsItsExclusionWhenTheListIsCleared() {
+        String name = "补录测试药";
+        MedOrderGroupSettingsPB initial = settingsStore.getMedOrderGroupSettingsPB(DEPT_ID);
+        try {
+            setExclusions(initial.toBuilder()
+                .addMedicationNamesExcludedFromBalanceIn(name).build());
+            String time = TimeUtils.toIso8601String(at(14, 0), "UTC");
+            NewOrderGroupReq request = NewOrderGroupReq.newBuilder().setPatientId(patient.getId())
+                .setAdministrationRouteCode(routeCode(false))
+                .setAdministrationRouteName(routeCode(false))
+                .setDosageGroup(MedicationDosageGroupPB.newBuilder().setDisplayName(name)
+                    .addMd(MedicationDosagePB.newBuilder().setName(name)
+                        .setCode("manual_exclusion").setIntakeVolMl(100)))
+                .setOrderTimeIso8601(time).setPlanTimeIso8601(time)
+                .setFinishTimeIso8601(time).setIntakeVolMl(50).build();
+            NewOrderGroupResp result = webApiService.newOrderGroup(ProtoUtils.protoToJson(request));
+            assertThat(result.getRt().getCode()).as(result.getRt().getMsg())
+                .isEqualTo(StatusCode.OK_VALUE);
+            long id = result.getOrderGroup().getExeRecord(0).getMedExeRec().getId();
+            assertThat(recordRepo.findById(id).orElseThrow().getExcludedFromBalanceIn()).isTrue();
+            setExclusions(initial);
+            assertThat(readBalance().getGroupRecordsList()).isEmpty();
+            assertStoredBalance(Map.of());
+        } finally {
+            setExclusions(initial);
+        }
+    }
+
+    @Test
+    void legacyExecutionWithoutFlagUsesOriginalDepartmentListAfterRepeatedUpdates() {
+        String name = "历史测试药";
+        long old = newExecution(false, 300, List.of(name));
+        saveAction(old, 0, ACTION_TYPE_COMPLETE, at(14, 21), 100, 0);
+        jdbc.update("UPDATE medication_execution_records SET excluded_from_balance_in=NULL "
+            + "WHERE id=?", old);
+        MedOrderGroupSettingsPB initial = settingsStore.getMedOrderGroupSettingsPB(DEPT_ID);
+        try {
+            MedOrderGroupSettingsPB excluded = initial.toBuilder()
+                .addMedicationNamesExcludedFromBalanceIn(name).build();
+            setExclusions(excluded);
+            setExclusions(excluded.toBuilder()
+                .addMedicationNamesExcludedFromBalanceIn("药二").build());
+            saveAction(newExecution(false, 100), 0, ACTION_TYPE_COMPLETE, at(14, 35), 20, 0);
+            assertBalance(Map.of(at(14, 0), 120.0));
+        } finally {
+            setExclusions(initial);
+        }
+    }
+
+    private void setExclusions(MedOrderGroupSettingsPB settings) {
+        assertThat(settingsStore.saveMedOrderGroupSettingsPB(DEPT_ID, settings, "admin"))
+            .isEqualTo(StatusCode.OK);
+    }
+
+    @Test
     void departmentExcludesOnlyExactSingleMedicationFromBalance() {
         String medicationName = "甘露醇注射液";
         MedOrderGroupSettingsPB original = settingsStore.getMedOrderGroupSettingsPB(DEPT_ID);

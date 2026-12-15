@@ -272,8 +272,6 @@ public class MedicationManualOrderCommand {
                     actionMap.get(medExeRecId).add(completeAction);
                     medExeRec.setEndTime(finishTime);
                 }
-
-                executionStore.updateExeRecord(medExeRec);
             }
         } else {
             // 非持续给药（一次性给药）校验
@@ -292,13 +290,19 @@ public class MedicationManualOrderCommand {
 
                 medExeRec.setStartTime(finishTime);
                 medExeRec.setEndTime(finishTime);
-                executionStore.updateExeRecord(medExeRec);
             }
+        }
+        // 手工开单可同时登记首个动作，只有计划、尚未执行的医嘱留待首次登记。
+        if (!newlyAddedActions.isEmpty()) {
+            medExeRec.setExcludedFromBalanceIn(
+                intakeService.excludeFromBalanceIn(deptId, req.getDosageGroup()));
         }
         // 更新给药通道（如果有）
         if (!StrUtils.isBlank(req.getMedicationChannelName())) {
             medExeRec.setMedicationChannel(req.getMedicationChannel());
             medExeRec.setMedicationChannelName(req.getMedicationChannelName());
+        }
+        if (!newlyAddedActions.isEmpty() || !StrUtils.isBlank(req.getMedicationChannelName())) {
             executionStore.updateExeRecord(medExeRec);
         }
         // 组装返回的 PB

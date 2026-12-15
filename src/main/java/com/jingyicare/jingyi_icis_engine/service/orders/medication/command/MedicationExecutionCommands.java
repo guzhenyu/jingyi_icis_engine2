@@ -240,6 +240,12 @@ public class MedicationExecutionCommands {
 
         // 更新exeRecord统计信息，兼容历史脏数据：有active actions但start_time为空。
         boolean updateExeRecord = false;
+        if (exeActions.isEmpty() && exeRec.getStartTime() == null
+            && exeRec.getExcludedFromBalanceIn() == null) {
+            exeRec.setExcludedFromBalanceIn(
+                intakeService.excludeFromBalanceIn(orderGroup.getDeptId(), dosageGroupPb));
+            updateExeRecord = true;
+        }
         if (!updatedExeActions.isEmpty()) {
             LocalDateTime expectedStartTime = updatedExeActions.get(0).getCreatedAt();
             if (exeRec.getStartTime() == null || !exeRec.getStartTime().equals(expectedStartTime)) {
@@ -383,7 +389,9 @@ public class MedicationExecutionCommands {
             updateExeRecord = true;
         }
         if (exeActions.isEmpty()) {
+            // 撤回全部动作后允许换药，再次登记按当时的名单判断。
             exeRec.setStartTime(null);
+            exeRec.setExcludedFromBalanceIn(null);
             updateExeRecord = true;
         }
         if (updateExeRecord) {

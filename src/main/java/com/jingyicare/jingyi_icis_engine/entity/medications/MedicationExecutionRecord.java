@@ -106,6 +106,10 @@ public class MedicationExecutionRecord {
     @Column(name = "is_continuous")
     private Boolean isContinuous;
 
+    // 首次登记执行时确定。未登记和升级前无标记的执行保留空值。
+    @Column(name = "excluded_from_balance_in")
+    private Boolean excludedFromBalanceIn;
+
     public Integer getMedicationChannel() {
         return medicationChannel == null ? 0 : medicationChannel;
     }

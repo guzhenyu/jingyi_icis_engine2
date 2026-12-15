@@ -157,6 +157,19 @@ public class SettingsStore {
     }
 
     public MedOrderGroupSettingsPB getMedOrderGroupSettingsPB(String deptId) {
+        MedOrderGroupSettingsPB settings = storedMedOrderGroupSettings(deptId);
+        return settings.hasLegacyBalanceExclusions()
+            ? settings.toBuilder().clearLegacyBalanceExclusions().build() : settings;
+    }
+
+    public List<String> legacyBalanceExclusions(String deptId) {
+        MedOrderGroupSettingsPB settings = storedMedOrderGroupSettings(deptId);
+        return settings.hasLegacyBalanceExclusions()
+            ? settings.getLegacyBalanceExclusions().getMedicationNameList()
+            : settings.getMedicationNamesExcludedFromBalanceInList();
+    }
+
+    private MedOrderGroupSettingsPB storedMedOrderGroupSettings(String deptId) {
         try {
             MedOrderGroupSettingsPB settings = getDeptSettings(deptId, GET_MEDICAL_ORDER_SETTINGS,
                 ProtoUtils::decodeMedOrderGroupSettings);
@@ -179,8 +192,18 @@ public class SettingsStore {
         if (onceCode.codePointCount(0, onceCode.length()) > MAX_FREQUENCY_CODE_LENGTH) {
             return StatusCode.INVALID_PARAM_VALUE;
         }
-        MedOrderGroupSettingsPB normalized = settings.toBuilder().setOnceCode(onceCode).build();
-        saveDeptSettings(deptId, GET_MEDICAL_ORDER_SETTINGS, normalized, modifiedBy,
+        // 旧执行没有逐笔标记。只保存一次变更前名单，禁止客户端覆盖这份基线。
+        MedOrderGroupSettingsPB previous = storedMedOrderGroupSettings(deptId);
+        MedOrderGroupSettingsPB.Builder normalized = settings.toBuilder().setOnceCode(onceCode)
+            .clearLegacyBalanceExclusions();
+        if (previous.hasLegacyBalanceExclusions()) {
+            normalized.setLegacyBalanceExclusions(previous.getLegacyBalanceExclusions());
+        } else if (!previous.getMedicationNamesExcludedFromBalanceInList()
+            .equals(settings.getMedicationNamesExcludedFromBalanceInList())) {
+            normalized.getLegacyBalanceExclusionsBuilder()
+                .addAllMedicationName(previous.getMedicationNamesExcludedFromBalanceInList());
+        }
+        saveDeptSettings(deptId, GET_MEDICAL_ORDER_SETTINGS, normalized.build(), modifiedBy,
             ProtoUtils::encodeMedOrderGroupSettings);
         return StatusCode.OK;
     }

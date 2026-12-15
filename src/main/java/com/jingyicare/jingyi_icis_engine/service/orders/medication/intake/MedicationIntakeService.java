@@ -141,11 +141,10 @@ public class MedicationIntakeService {
         Map<String, MonitoringParamPB> paramsByCode =
             deptMonMetaReader.getMonitoringParams(deptId, paramCodes);
 
-        Set<String> excludedMedicationNames = settingsStore.getMedOrderGroupSettingsPB(deptId)
-            .getMedicationNamesExcludedFromBalanceInList().stream()
-            .filter(name -> !StrUtils.isBlank(name))
-            .map(String::trim)
-            .collect(Collectors.toSet());
+        // 只有旧执行才需要查科室的历史基线，批内只读取一次。
+        Set<String> legacyExclusions = recordMap.values().stream()
+            .anyMatch(record -> record.getExcludedFromBalanceIn() == null)
+            ? exclusionNames(settingsStore.legacyBalanceExclusions(deptId)) : Set.of();
 
         // 按观察项和时间累计用药入量。
         Map<String/*paramCode*/, Map<LocalDateTime, Double>> paramVolMap = new HashMap<>();
@@ -155,7 +154,10 @@ public class MedicationIntakeService {
             final MedicationDosageGroupPB dosagePb = getDosageGroupPBOrDefault(
                 record, groupDosageMap.get(record.getMedicationOrderGroupId())
             );
-            if (isExcludedFromBalanceIn(dosagePb, excludedMedicationNames)) continue;
+            Boolean excluded = record.getExcludedFromBalanceIn();
+            if (excluded != null ? excluded : isExcludedFromBalanceIn(dosagePb, legacyExclusions)) {
+                continue;
+            }
 
             // 获取用药途径信息
             final String routeCode = StrUtils.isBlank(record.getAdministrationRouteCode())
@@ -335,7 +337,19 @@ public class MedicationIntakeService {
         return defaultDosageGroup;
     }
 
-    private boolean isExcludedFromBalanceIn(
+    // 首次登记动作时调用。后续调速、改时、结束或同小时其他用药重建均复用该结果。
+    public boolean excludeFromBalanceIn(String deptId, MedicationDosageGroupPB dosage) {
+        List<String> names = settingsStore.getMedOrderGroupSettingsPB(deptId)
+            .getMedicationNamesExcludedFromBalanceInList();
+        return isExcludedFromBalanceIn(dosage, exclusionNames(names));
+    }
+
+    private static Set<String> exclusionNames(List<String> names) {
+        return names.stream().filter(name -> !StrUtils.isBlank(name))
+            .map(String::trim).collect(Collectors.toSet());
+    }
+
+    private static boolean isExcludedFromBalanceIn(
         MedicationDosageGroupPB dosageGroupPb, Set<String> excludedMedicationNames
     ) {
         if (dosageGroupPb == null || dosageGroupPb.getMdCount() != 1) return false;

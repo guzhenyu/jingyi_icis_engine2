@@ -186,7 +186,7 @@ message AdministrationRoutePB {
 }
 
 // dept_system_settings.settings_pb 中的用药规则，function_id = 6。
-// next id: 23
+// next id: 24
 message MedOrderGroupSettingsPB {
     // GET_MEDICAL_ORDER_SETTINGS
     SystemSettingFunctionId function_id = 1;
@@ -277,6 +277,12 @@ message MedOrderGroupSettingsPB {
 
     // 医嘱组只含一项药品且名称命中时，不计入出入量统计中的入量。
     repeated string medication_names_excluded_from_balance_in = 22;
+
+    // 仅供科室配置存储使用。首次变更前的名单用于无逐笔标记的旧执行，空名单也要保留。
+    message LegacyBalanceExclusionsPB {
+        repeated string medication_name = 1;
+    }
+    LegacyBalanceExclusionsPB legacy_balance_exclusions = 23;
 }
 
 // 医嘱入量类型

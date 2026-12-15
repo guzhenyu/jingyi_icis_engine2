@@ -147,6 +147,26 @@ class MedicationOrderRulesTests extends TestsBase {
     }
 
     @Test
+    void oldExecutionsKeepThePreUpgradeExclusionsAcrossLaterUpdates() throws Exception {
+        MedOrderGroupSettingsPB original = defaults().toBuilder()
+            .clearMedicationNamesExcludedFromBalanceIn()
+            .addMedicationNamesExcludedFromBalanceIn("原名单").build();
+        jdbc.update("""
+            INSERT INTO dept_system_settings
+                (dept_id, function_id, settings_pb, modified_at, modified_by)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP, ?)
+            """, DEPT, SETTINGS_ID, ProtoUtils.encodeMedOrderGroupSettings(original), "seed");
+        for (String names : List.of("[]", "[\"新名单\"]")) {
+            assertThat(update("""
+                "settings": {"medicationNamesExcludedFromBalanceIn":%s},
+                "changedField":["medicationNamesExcludedFromBalanceIn"]
+                """.formatted(names)).getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+            assertThat(store.legacyBalanceExclusions(DEPT)).containsExactly("原名单");
+            assertThat(read().getSettings().hasLegacyBalanceExclusions()).isFalse();
+        }
+    }
+
+    @Test
     void savesAndClearsMedicationBalanceExclusionsWithoutChangingOtherRules() throws Exception {
         MedOrderGroupSettingsPB original = read().getSettings();
 

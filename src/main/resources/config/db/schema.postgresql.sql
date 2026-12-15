@@ -964,6 +964,7 @@ CREATE TABLE medication_execution_records (
     administration_route_code VARCHAR(255),
     administration_route_name VARCHAR(255),
     is_continuous BOOLEAN,
+    excluded_from_balance_in BOOLEAN,
     medication_channel INTEGER,
     medication_channel_name VARCHAR(255),
 
@@ -981,6 +982,7 @@ COMMENT ON COLUMN medication_execution_records.his_order_group_id IS 'HIS系统�
 COMMENT ON COLUMN medication_execution_records.patient_id IS '重症系统的病人ID, patient_records.id';
 COMMENT ON COLUMN medication_execution_records.plan_time IS '计划执行时间';
 COMMENT ON COLUMN medication_execution_records.is_continuous IS '是否持续用药: true表示持续用药，false表示单次用药(isOnce = true)';
+COMMENT ON COLUMN medication_execution_records.excluded_from_balance_in IS '首次登记执行时是否排除入量。NULL 表示未登记或旧执行';
 COMMENT ON COLUMN medication_execution_records.is_personal_medications IS '是否为个人药物';
 COMMENT ON COLUMN medication_execution_records.should_calculate_rate IS '是否应计算药速 ug(药)/kg(体重)/min';
 COMMENT ON COLUMN medication_execution_records.start_time IS '开始执行时间';

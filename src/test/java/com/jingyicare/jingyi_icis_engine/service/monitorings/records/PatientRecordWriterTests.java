@@ -15,6 +15,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -78,6 +80,41 @@ class PatientRecordWriterTests extends TestsBase {
         assertThat(records.findByPidAndIsDeletedFalse(pid)).singleElement()
             .satisfies(row -> assertThat(row.getEffectiveTime()).isEqualTo(time));
         assertSingleValue(pid, 70);
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(ints = 87)
+    void manualCorrectionKeepsDeviceMetadataOnlyInHistory(Integer deviceId) {
+        long pid = seedPatient(deviceId == null ? 23991 : 23992);
+        long id = seedOriginalIfNeeded(pid, Operation.UPDATE);
+        String note = "device_data.recorded_at=" + time.minusMinutes(1);
+        PatientMonitoringRecord original = records.save(records.findById(id).orElseThrow()
+            .toBuilder().source("dev-1").deviceId(deviceId).note(note).build());
+
+        // 原值重提仍是原设备记录，包括仅按科室和床号采集的无设备 ID 样本。
+        assertThat(write(Operation.UPDATE, pid, id, 10)).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(records.findByPidAndIsDeletedFalse(pid)).containsExactly(original);
+        assertThat(records.findByPidAndIsDeletedTrue(pid)).isEmpty();
+
+        assertThat(write(Operation.UPDATE, pid, id, 30)).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(records.findByPidAndIsDeletedFalse(pid)).singleElement().satisfies(row -> {
+            assertThat(row.getId()).isNotEqualTo(id);
+            assertThat(row.getEffectiveTime()).isEqualTo(time);
+            assertThat(row.getSource()).isEmpty();
+            assertThat(row.getDeviceId()).isNull();
+            assertThat(row.getNote()).isEmpty();
+            assertThat(ProtoUtils.decodeMonitoringValue(row.getParamValue()).getValue()
+                .getFloatVal()).isEqualTo(30f);
+        });
+        assertThat(records.findByPidAndIsDeletedTrue(pid)).singleElement().satisfies(row -> {
+            assertThat(row.getId()).isEqualTo(id);
+            assertThat(row.getSource()).isEqualTo("dev-1");
+            assertThat(row.getDeviceId()).isEqualTo(deviceId);
+            assertThat(row.getNote()).isEqualTo(note);
+            assertThat(row.getParamValue()).isEqualTo(original.getParamValue());
+            assertThat(row.getDeleteReason()).isEqualTo("updated");
+        });
     }
 
     @ParameterizedTest
