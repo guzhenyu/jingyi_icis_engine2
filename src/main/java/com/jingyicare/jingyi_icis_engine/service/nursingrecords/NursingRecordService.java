@@ -48,6 +48,7 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceRecordsQueryPlan;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordPreparer;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.*;
@@ -611,32 +612,32 @@ public class NursingRecordService {
             pid, plan.readStartUtc(), plan.readEndUtc());
         List<MonitoringGroupBetaPB> groups = patientMonMetaService.listPatientMonitoringGroups(
             pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, accountId);
-        return lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(pid),
-            LockKeys.patientMonitoringRecord(pid), LockKeys.patientNursingReport(pid)), () -> {
-                PatientMonitoringService.GetMonitoringRecordsResult records =
-                    patientMonitoringService.getBalanceRecordsWithMedicationLock(
-                        pid, deptId, plan, true, groups, accountId);
-                if (records.statusCode != StatusCode.OK) {
-                    log.error("Failed to get monitoring records: {}", records.statusCode);
-                    return new Pair<>(records.statusCode, null);
-                }
-
-                BalanceCalculator.GetGroupRecordsListArgs args =
-                    BalanceCalculator.GetGroupRecordsListArgs.builder().pid(pid).deptId(deptId)
-                        .startTime(plan.readStartUtc()).endTime(plan.readEndUtc())
-                        .paramMap(deptMonMetaReader.getMonitoringParams(deptId))
-                        .groupBetaList(groups).recordList(records.recordList)
-                        .modifiedBy(accountId).build();
-                balanceCalculator.storeGroupRecordsStats(args, plan.statsDays());
-                args.recordList = records.recordList.stream()
-                    .filter(record -> !record.getEffectiveTime().isBefore(startUtc)
-                        && record.getEffectiveTime().isBefore(endUtc))
-                    .sorted(Comparator.comparing(PatientMonitoringRecord::getEffectiveTime))
-                    .toList();
-                args.startTime = startUtc;
-                args.endTime = endUtc;
-                return new Pair<>(StatusCode.OK, summarize.apply(args));
-            });
+        try {
+            return lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(pid),
+                LockKeys.patientMonitoringRecord(pid), LockKeys.patientNursingReport(pid)), () -> {
+                    List<PatientMonitoringRecord> records =
+                        patientMonitoringService.getBalanceRecordsWithMedicationLock(
+                            pid, deptId, plan, MonitoringRecordPreparer.DEVICE_AND_MEDICATION,
+                            groups, accountId);
+                    BalanceCalculator.GetGroupRecordsListArgs args =
+                        BalanceCalculator.GetGroupRecordsListArgs.builder().pid(pid).deptId(deptId)
+                            .startTime(plan.readStartUtc()).endTime(plan.readEndUtc())
+                            .paramMap(deptMonMetaReader.getMonitoringParams(deptId))
+                            .groupBetaList(groups).recordList(records)
+                            .modifiedBy(accountId).build();
+                    balanceCalculator.storeGroupRecordsStats(args, plan.statsDays());
+                    args.recordList = records.stream()
+                        .filter(record -> !record.getEffectiveTime().isBefore(startUtc)
+                            && record.getEffectiveTime().isBefore(endUtc))
+                        .sorted(Comparator.comparing(PatientMonitoringRecord::getEffectiveTime))
+                        .toList();
+                    args.startTime = startUtc;
+                    args.endTime = endUtc;
+                    return new Pair<>(StatusCode.OK, summarize.apply(args));
+                });
+        } catch (MonitoringRecordPreparer.PreparationFailure e) {
+            return new Pair<>(e.status(), null);
+        }
     }
 
     private List<NrShortcutBalancesPB> buildShortcutBalances(

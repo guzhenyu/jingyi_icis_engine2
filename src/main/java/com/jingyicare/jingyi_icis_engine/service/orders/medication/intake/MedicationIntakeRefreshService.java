@@ -23,11 +23,11 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringG
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.PatientRecordWriter;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader;
-import com.jingyicare.jingyi_icis_engine.utils.MonitoringRecordUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
@@ -40,7 +40,7 @@ public class MedicationIntakeRefreshService {
         StatsDayWindowResolver statsDayWindowResolver,
         PatientMonMetaService patientMonMetaService,
         PatientMonitoringService patMonService,
-        MonitoringRecordUtils monRecUtils,
+        PatientRecordWriter recordWriter,
         PatientDrainageReader patientDrainageReader,
         AdministrationReader administrationReader
     ) {
@@ -48,7 +48,7 @@ public class MedicationIntakeRefreshService {
         this.statsDayWindowResolver = statsDayWindowResolver;
         this.patientMonMetaService = patientMonMetaService;
         this.patMonService = patMonService;
-        this.monRecUtils = monRecUtils;
+        this.recordWriter = recordWriter;
         this.patientDrainageReader = patientDrainageReader;
         this.administrationReader = administrationReader;
     }
@@ -166,7 +166,7 @@ public class MedicationIntakeRefreshService {
         }
         long pid = refresh.getPatientId();
         String accountId = refresh.getAccountId();
-        monRecUtils.deleteRecordsInTransaction(
+        recordWriter.deleteMedicationRecords(
             pid, monitoringParamCode, startUtc, endUtc.truncatedTo(ChronoUnit.MICROS), accountId);
         // 日期计划在事务外准备，锁内使用最新时点重算这些窗口。
         LocalDateTime cutoffExclusive = afterDatabaseTime(calcTimeUtc);
@@ -191,7 +191,7 @@ public class MedicationIntakeRefreshService {
     private final StatsDayWindowResolver statsDayWindowResolver;
     private final PatientMonMetaService patientMonMetaService;
     private final PatientMonitoringService patMonService;
-    private final MonitoringRecordUtils monRecUtils;
+    private final PatientRecordWriter recordWriter;
     private final PatientDrainageReader patientDrainageReader;
     private final AdministrationReader administrationReader;
 }

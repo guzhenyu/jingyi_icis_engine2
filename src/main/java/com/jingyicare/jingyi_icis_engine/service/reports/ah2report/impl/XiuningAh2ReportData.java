@@ -45,6 +45,7 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceRecordsQueryPlan;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordPreparer;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderRules;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
@@ -681,20 +682,15 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         List<MonitoringGroupBetaPB> groupBetaList, /* OUT */ List<Ah2PageData.RowBlock> rows
     ) {
         StatsDayWindow day = reportDay.window();
-        PatientMonitoringService.GetMonitoringRecordsResult recordsResult =
+        List<PatientMonitoringRecord> recordsResult =
             patientMonitoringService.getBalanceRecordsWithMedicationLock(
-                pid, deptId, BalanceRecordsQueryPlan.forStatsDay(day), false, groupBetaList,
-                accountId);
-        if (recordsResult.statusCode != StatusCode.OK) {
-            log.warn("Xiuning AH2 balance summary skipped, status={}", recordsResult.statusCode);
-            return;
-        }
-
+                pid, deptId, BalanceRecordsQueryPlan.forStatsDay(day),
+                MonitoringRecordPreparer.MEDICATION_ONLY, groupBetaList, accountId);
         BalanceCalculator.GetGroupRecordsListArgs args =
             BalanceCalculator.GetGroupRecordsListArgs.builder().pid(pid).deptId(deptId)
                 .startTime(day.balanceStartUtc()).endTime(day.balanceEndUtc())
                 .paramMap(ctx.mpMap).groupBetaList(groupBetaList)
-                .recordList(recordsResult.recordList).modifiedBy(accountId).build();
+                .recordList(recordsResult).modifiedBy(accountId).build();
         balanceCalculator.storeGroupRecordsStats(args, day);
 
         LocalDateTime shiftEndUtc = day.balanceEndUtc();
@@ -709,7 +705,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         LocalDateTime halfDayEndUtc = reportDay.halfDayEndUtc();
         if (!halfDayEndUtc.isBefore(dataEndUtc)) return;
 
-        args.recordList = recordsResult.recordList.stream()
+        args.recordList = recordsResult.stream()
             .filter(record -> record.getEffectiveTime().isBefore(halfDayEndUtc))
             .toList();
         args.endTime = halfDayEndUtc;

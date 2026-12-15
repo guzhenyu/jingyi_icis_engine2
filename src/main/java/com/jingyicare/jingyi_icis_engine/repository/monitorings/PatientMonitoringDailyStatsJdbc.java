@@ -46,22 +46,6 @@ public final class PatientMonitoringDailyStatsJdbc {
         return records;
     }
 
-    public static void softDelete(Connection conn, PatientMonitoringRecordStatsDaily record)
-        throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(SOFT_DELETE_SQL)) {
-            bindSoftDelete(ps, record);
-            requireUpdatedRow(ps.executeUpdate());
-        }
-    }
-
-    public static void insert(Connection conn, PatientMonitoringRecordStatsDaily record)
-        throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement(INSERT_SQL)) {
-            bindInsert(ps, record);
-            ps.executeUpdate();
-        }
-    }
-
     public static void applyChanges(
         Connection conn, List<PatientMonitoringRecordStatsDaily> removals,
         List<PatientMonitoringRecordStatsDaily> adds
@@ -121,7 +105,7 @@ public final class PatientMonitoringDailyStatsJdbc {
     private static final String SOFT_DELETE_SQL = """
         UPDATE patient_monitoring_record_stats_daily
         SET is_deleted = true, deleted_by = ?, deleted_at = ?, delete_reason = ?
-        WHERE id = ?
+        WHERE id = ? AND is_deleted = false
         """;
 
     private static final String INSERT_SQL = """

@@ -16,18 +16,44 @@ import com.jingyicare.jingyi_icis_engine.entity.monitorings.DeptMonitoringParamI
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.MonitoringParam;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.MonitoringParamHistory;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringGroupParam;
+import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
+import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringTimePoint;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DeptMonitoringParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringRecordValPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.PatientMonitoringTimePointPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
+import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 @Slf4j
 public final class MonMapper {
     private MonMapper() {}
+
+    public static MonitoringRecordValPB toMonitoringRecordValPB(
+        PatientMonitoringRecord record, String zoneId
+    ) {
+        MonitoringValuePB value = ProtoUtils.decodeMonitoringValue(record.getParamValue());
+        if (value == null) return null;
+        return MonitoringRecordValPB.newBuilder().setId(record.getId())
+            .setValue(value.getValue()).addAllValues(value.getValuesList())
+            .setValueStr(record.getParamValueStr())
+            .setRecordedAtIso8601(TimeUtils.toIso8601String(record.getEffectiveTime(), zoneId))
+            .build();
+    }
+
+    public static PatientMonitoringTimePointPB toPatientMonitoringTimePointPB(
+        PatientMonitoringTimePoint point, String zoneId
+    ) {
+        return PatientMonitoringTimePointPB.newBuilder().setId(point.getId())
+            .setTimePointIso8601(TimeUtils.toIso8601String(point.getTimePoint(), zoneId))
+            .build();
+    }
 
     public static MonitoringGroupParamPB toMonitoringGroupParamPB(DeptMonitoringGroupParam param) {
         if (param == null) return MonitoringGroupParamPB.getDefaultInstance();

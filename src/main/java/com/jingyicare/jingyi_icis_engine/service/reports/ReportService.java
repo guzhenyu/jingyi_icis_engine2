@@ -518,7 +518,6 @@ public class ReportService {
         }
 
         MonitoringReportRequest reportRequest = MonitoringReportRequest.builder()
-            .rawRequestJson(getMonitoringReportReqJson)
             .pid(pid)
             .deptId(deptId)
             .groupType(groupType)

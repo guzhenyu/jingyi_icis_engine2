@@ -10,7 +10,6 @@ import lombok.Data;
 @Data
 @Builder
 public class MonitoringReportRequest {
-    private String rawRequestJson;
     private Long pid;
     private String deptId;
     private Integer groupType;

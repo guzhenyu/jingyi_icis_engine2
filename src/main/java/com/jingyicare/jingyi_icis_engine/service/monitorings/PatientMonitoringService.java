@@ -1,122 +1,65 @@
 package com.jingyicare.jingyi_icis_engine.service.monitorings;
 
 import java.time.LocalDateTime;
-import java.time.temporal.ChronoUnit;
-import java.util.*;
-import java.util.function.Supplier;
-import java.util.stream.Collectors;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.google.protobuf.util.JsonFormat;
-import lombok.*;
+import com.google.protobuf.Message;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import com.jingyicare.jingyi_icis_engine.entity.monitorings.*;
+import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.*;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisShift.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisShift.ShiftSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
-
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.*;
-import com.jingyicare.jingyi_icis_engine.entity.patients.*;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceDisplayRangeResolver;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceRecordsQueryPlan;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordsQueryRange;
-import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
-import com.jingyicare.jingyi_icis_engine.service.patients.*;
-import com.jingyicare.jingyi_icis_engine.service.reports.*;
-import com.jingyicare.jingyi_icis_engine.service.reports.common.PatientNursingReportInvalidationService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.*;
+import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingService;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
-import com.jingyicare.jingyi_icis_engine.service.tubes.*;
+import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
 @Service
+@RequiredArgsConstructor
 @Slf4j
 public class PatientMonitoringService {
-    public PatientMonitoringService(
-        @Autowired ConfigProtoService protoService,
-        @Autowired UserQuery userQuery,
-        @Autowired PatientReader patientReader,
-        @Autowired PatientDrainageReader patientDrainageReader,
-        BalanceDisplayRangeResolver balanceDisplayRangeResolver,
-        StatsDayWindowResolver statsDayWindowResolver,
-        @Autowired MedicationIntakeService medMonitoringService,
-        @Autowired DeptMonMetaReader deptMonMetaReader,
-        @Autowired PatientMonMetaService patientMonMetaService,
-        @Autowired SettingService settingService,
-        @Autowired BalanceCalculator balanceCalculator,
-        @Autowired DeviceDataFetcher deviceDataFetcher,
-        @Autowired MonitoringRecordUtils monitoringRecordUtils,
-        @Autowired PatientNursingReportInvalidationService pnrUtils,
-        @Autowired PatientMonitoringRecordRepository recordRepository,
-        @Autowired PatientTargetDailyBalanceRepository targetDailyBalanceRepo,
-        @Autowired PatientMonitoringTimePointRepository timePointRepository,
-        @Autowired PatientMonitoringRecordStatsDailyRepository dailyStatsRepository,
-        LockExecutor lockExecutor,
-        JdbcTemplate jdbcTemplate
-    ) {
-        this.ZONE_ID = protoService.getConfig().getZoneId();
-        this.protoService = protoService;
-        this.userQuery = userQuery;
-        this.patientReader = patientReader;
-        this.patientDrainageReader = patientDrainageReader;
-        this.balanceDisplayRangeResolver = balanceDisplayRangeResolver;
-        this.statsDayWindowResolver = statsDayWindowResolver;
-        this.medMonitoringService = medMonitoringService;
-        this.deptMonMetaReader = deptMonMetaReader;
-        this.patientMonMetaService = patientMonMetaService;
-        this.settingService = settingService;
-        this.balanceCalculator = balanceCalculator;
-        this.deviceDataFetcher = deviceDataFetcher;
-        this.monitoringRecordUtils = monitoringRecordUtils;
-        this.pnrUtils = pnrUtils;
-
-        this.recordRepository = recordRepository;
-        this.targetDailyBalanceRepo = targetDailyBalanceRepo;
-        this.timePointRepository = timePointRepository;
-        this.dailyStatsRepository = dailyStatsRepository;
-        this.lockExecutor = lockExecutor;
-        this.jdbcTemplate = jdbcTemplate;
-    }
-
-    public static class GetMonitoringRecordsResult {
-        public StatusCode statusCode;
-        public boolean isBalanceGroups;
-        public LocalDateTime recordsQueryStartUtc;
-        public LocalDateTime recordsQueryEndUtc;
-        public List<MonitoringGroupBetaPB> groupBetaList;
-        public List<PatientMonitoringTimePointPB> customTimePoints;
-        public List<PatientMonitoringRecord> recordList;
-
-        public GetMonitoringRecordsResult() {
-            this.statusCode = StatusCode.OK;
-            this.isBalanceGroups = false;
-            this.recordsQueryStartUtc = null;
-            this.recordsQueryEndUtc = null;
-            this.groupBetaList = new ArrayList<>();
-            this.customTimePoints = new ArrayList<>();
-            this.recordList = new ArrayList<>();
-        }
-    }
-
     public GetPatientMonitoringRecordsResp getPatientMonitoringRecords(String requestJson) {
+        GetPatientMonitoringRecordsReq req;
+        try {
+            req = ProtoUtils.parseJsonToProto(
+                requestJson, GetPatientMonitoringRecordsReq.newBuilder());
+        } catch (Exception e) {
+            log.error("解析患者监护记录查询请求失败: {}", e.getMessage());
+            return GetPatientMonitoringRecordsResp.newBuilder()
+                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED)).build();
+        }
         Pair<StatusCode, PreparedMonitoringRecordsQuery> prepared =
-            prepareMonitoringRecordsQuery(requestJson);
+            prepareMonitoringRecordsQuery(req);
         if (prepared.getFirst() != StatusCode.OK) {
             return GetPatientMonitoringRecordsResp.newBuilder()
                 .setRt(protoService.getReturnCode(prepared.getFirst()))
@@ -124,37 +67,41 @@ public class PatientMonitoringService {
         }
         PreparedMonitoringRecordsQuery query = prepared.getSecond();
         long pid = query.pid();
-        List<String> keys = new ArrayList<>(List.of(
-            LockKeys.medicationOrderGroup(pid), LockKeys.patientMonitoringRecord(pid)));
+        List<String> keys = new ArrayList<>();
+        keys.add(LockKeys.patientMonitoringRecord(pid));
+        if (query.preparation().getSyncMedicationIntake()) {
+            keys.add(LockKeys.medicationOrderGroup(pid));
+        }
         if (query.groupType() == MonEnums.GROUP_TYPE_BALANCE) {
             keys.add(LockKeys.patientNursingReport(pid));
         }
-        return lockExecutor.execute(keys, () -> collectMonitoringRecordsWithMedicationLock(query));
+        try {
+            return lockExecutor.execute(keys,
+                () -> collectMonitoringRecordsWithMedicationLock(query));
+        } catch (MonitoringRecordPreparer.PreparationFailure e) {
+            return GetPatientMonitoringRecordsResp.newBuilder()
+                .setRt(protoService.getReturnCode(e.status())).build();
+        }
     }
 
     // 事务外准备布局，记录处理可以在调用方的业务事务中执行。
     public Pair<StatusCode, PreparedMonitoringRecordsQuery> prepareMonitoringRecordsQuery(
-        String requestJson
+        GetPatientMonitoringRecordsReq req
     ) {
-        return prepareMonitoringRecordsQuery(requestJson, null);
+        return prepareMonitoringRecordsQuery(req, null);
     }
 
     public Pair<StatusCode, PreparedMonitoringRecordsQuery> prepareBalanceRecordsForStatsDay(
-        String requestJson, StatsDayWindow day
+        GetPatientMonitoringRecordsReq req, StatsDayWindow day
     ) {
-        return prepareMonitoringRecordsQuery(requestJson, Objects.requireNonNull(day));
+        return prepareMonitoringRecordsQuery(req, Objects.requireNonNull(day));
     }
 
     private Pair<StatusCode, PreparedMonitoringRecordsQuery> prepareMonitoringRecordsQuery(
-        String requestJson, StatsDayWindow reportDay
+        GetPatientMonitoringRecordsReq req, StatsDayWindow reportDay
     ) {
-        GetPatientMonitoringGroupsReq req;
-        try {
-            req = ProtoUtils.parseJsonToProto(
-                requestJson, GetPatientMonitoringGroupsReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to parse JSON: {}", e.getMessage());
-            return new Pair<>(StatusCode.PARSE_JSON_FAILED, null);
+        if (!req.hasPreparation()) {
+            return new Pair<>(StatusCode.INVALID_PARAM_VALUE, null);
         }
 
         // 获取用户信息
@@ -171,10 +118,10 @@ public class PatientMonitoringService {
         if (reportDay != null && groupType != MonEnums.GROUP_TYPE_BALANCE) {
             return new Pair<>(StatusCode.INVALID_PARAM_VALUE, null);
         }
-        final boolean syncDeviceData = req.getSyncDeviceData();
+        final MonitoringRecordPreparationPB preparation = req.getPreparation();
 
         // 解析时间范围
-        final LocalDateTime startTime = TimeUtils.fromIso8601String(req.getQueryStartIso8601(), "UTC");
+        LocalDateTime startTime = TimeUtils.fromIso8601String(req.getQueryStartIso8601(), "UTC");
         final LocalDateTime endTime = TimeUtils.fromIso8601String(req.getQueryEndIso8601(), "UTC");
         if (startTime == null || endTime == null || !startTime.isBefore(endTime)) {
             log.error("Invalid time range.");
@@ -193,7 +140,7 @@ public class PatientMonitoringService {
             List<MonitoringGroupBetaPB> groups = patientMonMetaService.listPatientMonitoringGroups(
                 pid, deptId, groupType, List.of(), account.autoAcctId());
             return new Pair<>(StatusCode.OK, new PreparedMonitoringRecordsQuery(
-                pid, deptId, groupType, startTime, endTime, syncDeviceData, groups, groups,
+                pid, deptId, groupType, startTime, endTime, preparation, groups, groups,
                 account.autoAcctId(), null));
         }
 
@@ -204,7 +151,7 @@ public class PatientMonitoringService {
             List<MonitoringGroupBetaPB> groups = patientMonMetaService.listPatientMonitoringGroups(
                 pid, deptId, groupType, tubeCodes, account.autoAcctId());
             return new Pair<>(StatusCode.OK, new PreparedMonitoringRecordsQuery(
-                pid, deptId, groupType, plan.readStartUtc(), plan.readEndUtc(), syncDeviceData,
+                pid, deptId, groupType, plan.readStartUtc(), plan.readEndUtc(), preparation,
                 groups, groups, account.autoAcctId(), plan));
         }
 
@@ -226,167 +173,71 @@ public class PatientMonitoringService {
         PatientMonMetaService.BalanceGroups groups = patientMonMetaService.listPatientBalanceGroups(
             pid, deptId, displayTubeCodes, statsTubeCodes, account.autoAcctId());
         return new Pair<>(StatusCode.OK, new PreparedMonitoringRecordsQuery(
-            pid, deptId, groupType, startTime, endTime, syncDeviceData, groups.statsGroups(),
+            pid, deptId, groupType, startTime, endTime, preparation, groups.statsGroups(),
             groups.displayGroups(), account.autoAcctId(), plan));
     }
 
+    // HTTP 入口和标准报表分别在自己的 LockExecutor 事务内调用。
+    @Transactional(propagation = Propagation.MANDATORY)
     public GetPatientMonitoringRecordsResp collectMonitoringRecordsWithMedicationLock(
         PreparedMonitoringRecordsQuery query
     ) {
         long pid = query.pid();
         String deptId = query.deptId();
-        LocalDateTime startTime = query.startTime();
-        LocalDateTime endTime = query.endTime();
-        String accountId = query.accountId();
-        GetMonitoringRecordsResult recordsResult;
-        BalanceRecordsQueryPlan balancePlan = query.balancePlan();
-        if (balancePlan == null) {
-            recordsResult = getObservationRecordsWithMedicationLock(query);
-        } else {
-            recordsResult = getBalanceRecordsWithMedicationLock(
-                pid, deptId, balancePlan, query.syncDeviceData(), query.statsGroups(), accountId);
-        }
-        if (recordsResult.statusCode != StatusCode.OK) {
-            log.error("Failed to get monitoring records: {}", recordsResult.statusCode);
-            return GetPatientMonitoringRecordsResp.newBuilder()
-                .setRt(protoService.getReturnCode(recordsResult.statusCode))
+        BalanceRecordsQueryPlan plan = query.balancePlan();
+        GetPatientMonitoringRecordsResp.Builder response = GetPatientMonitoringRecordsResp
+            .newBuilder().setRt(protoService.getReturnCode(StatusCode.OK));
+        if (plan == null) {
+            MonitoringRecordsQueryRange range =
+                MonitoringRecordsQueryRange.withCustomTimePointGrace(query.startTime(),
+                    query.endTime(), settingService.getDeptMonitoringSettings(deptId));
+            List<PatientMonitoringTimePointPB> points =
+                observationReader.listTimePoints(pid, range);
+            preparer.prepareObservation(pid, deptId, range, query.preparation(),
+                query.statsGroups(), points, query.accountId());
+            return response.addAllCustomTimePoint(points)
+                .addAllGroupRecords(observationReader.readGroups(pid, range, query.displayGroups()))
                 .build();
         }
 
-        // 获取分组数据
+        preparer.prepareBalance(pid, deptId, plan, query.preparation(),
+            query.statsGroups(), query.accountId());
+        List<PatientMonitoringRecord> records = balanceReader.read(pid, plan);
         BalanceCalculator.GetGroupRecordsListArgs args =
             new BalanceCalculator.GetGroupRecordsListArgs(pid, deptId,
-                recordsResult.recordsQueryStartUtc, recordsResult.recordsQueryEndUtc,
-                deptMonMetaReader.getMonitoringParams(deptId), recordsResult.groupBetaList,
-                recordsResult.recordList, accountId);
-        List<MonitoringGroupRecordsPB> groupRecordsList = null;
-        if (balancePlan != null) {
-            balanceCalculator.storeGroupRecordsStats(args, balancePlan.statsDays());
-            // 将观察项记录集重新限制在[startTime, endTime)之内
-            List<PatientMonitoringRecord> recordList = recordsResult.recordList.stream()
-                .filter(record -> !record.getEffectiveTime().isBefore(startTime) &&
-                    record.getEffectiveTime().isBefore(endTime)
-                ).toList();
-            args.recordList = recordList;
-            args.groupBetaList = query.displayGroups();
-            args.startTime = startTime;
-            args.endTime = endTime;
-            // 统计汇总
-            groupRecordsList = balanceCalculator.getGroupRecordsList(args);
-        } else {  // 观察项组s
-            groupRecordsList = balanceCalculator.getNonBalanceGroupRecordsList(args);
-        }
-
-        return GetPatientMonitoringRecordsResp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
-            .addAllGroupRecords(groupRecordsList)
-            .addAllCustomTimePoint(recordsResult.customTimePoints)
-            .build();
-    }
-
-    // 调用方已在外层事务取得患者用药锁和观察记录锁。
-    private GetMonitoringRecordsResult getObservationRecordsWithMedicationLock(
-        PreparedMonitoringRecordsQuery query
-    ) {
-        MonitoringRecordsQueryRange range = MonitoringRecordsQueryRange.withCustomTimePointGrace(
-            query.startTime(), query.endTime(),
-            settingService.getDeptMonitoringSettings(query.deptId()));
-        GetMonitoringRecordsResult result = new GetMonitoringRecordsResult();
-        result.recordsQueryStartUtc = range.readStartUtc();
-        result.recordsQueryEndUtc = range.readEndUtc();
-        result.groupBetaList = query.statsGroups();
-        return readMonitoringRecords(query.pid(), query.deptId(), range.requestStartUtc(),
-            range.requestEndUtc(), query.syncDeviceData(), query.accountId(), result);
-    }
-
-    // 调用方已取得患者用药锁和观察记录锁，按计划的读取区间补写入量和同步设备。
-    @Transactional(propagation = Propagation.MANDATORY)
-    public GetMonitoringRecordsResult getBalanceRecordsWithMedicationLock(
-        Long pid, String deptId, BalanceRecordsQueryPlan plan, boolean syncDeviceData,
-        List<MonitoringGroupBetaPB> statsGroups, String accountId
-    ) {
-        GetMonitoringRecordsResult result = new GetMonitoringRecordsResult();
-        result.isBalanceGroups = true;
-        result.recordsQueryStartUtc = plan.readStartUtc();
-        result.recordsQueryEndUtc = plan.readEndUtc();
-        result.groupBetaList = statsGroups;
-        return readMonitoringRecords(pid, deptId, plan.readStartUtc(), plan.readEndUtc(),
-            syncDeviceData, accountId, result);
-    }
-
-    // 调用方须先读取患者分组和科室参数，再读写观察项记录，保持锁顺序。
-    private GetMonitoringRecordsResult readMonitoringRecords(
-        Long pid, String deptId, LocalDateTime requestStartUtc, LocalDateTime requestEndUtc,
-        boolean syncDeviceData, String accountId, GetMonitoringRecordsResult result
-    ) {
-        LocalDateTime recordsQueryStartUtc = result.recordsQueryStartUtc;
-        LocalDateTime recordsQueryEndUtc = result.recordsQueryEndUtc;
-        boolean isBalanceGroups = result.isBalanceGroups;
-        List<MonitoringGroupBetaPB> groupBetaList = result.groupBetaList;
-        List<PatientMonitoringTimePointPB> customTimePoints = isBalanceGroups ? new ArrayList<>() : timePointRepository
-            .findByPidAndTimePointBetweenAndIsDeletedFalse(pid, recordsQueryStartUtc, recordsQueryEndUtc)
-            .stream()
-            .sorted(Comparator.comparing(PatientMonitoringTimePoint::getTimePoint))
-            .map(timePoint ->
-                PatientMonitoringTimePointPB.newBuilder()
-                    .setId(timePoint.getId())
-                    .setTimePointIso8601(TimeUtils.toIso8601String(timePoint.getTimePoint(), ZONE_ID))
-                    .build()
-            )
+                plan.readStartUtc(), plan.readEndUtc(),
+                deptMonMetaReader.getMonitoringParams(deptId), query.statsGroups(),
+                records, query.accountId());
+        // 先按完整统计日写回，再按页面原始时段和展示分组生成响应。
+        balanceCalculator.storeGroupRecordsStats(args, plan.statsDays());
+        args.recordList = records.stream()
+            .filter(record -> !record.getEffectiveTime().isBefore(query.startTime())
+                && record.getEffectiveTime().isBefore(query.endTime()))
             .toList();
-        result.customTimePoints = customTimePoints;
-
-        result.recordList = readRecordsWithMedicationIntake(
-            pid, deptId, recordsQueryStartUtc, recordsQueryEndUtc, accountId);
-
-        // 获取设备相关的观察项记录
-        if (syncDeviceData) {
-            Pair<StatusCode, List<PatientMonitoringRecord>> resultPair = deviceDataFetcher.fetch(
-                pid, recordsQueryStartUtc, recordsQueryEndUtc, customTimePoints, groupBetaList, accountId
-            );
-            if (resultPair.getFirst() != StatusCode.OK) {
-                log.error("Failed to fetch device data: {}", resultPair.getFirst());
-                result.statusCode = resultPair.getFirst();
-                return result;
-            }
-            List<PatientMonitoringRecord> recordsToAdd = resultPair.getSecond();
-            recordRepository.saveAll(recordsToAdd);
-            result.recordList.addAll(recordsToAdd);
-
-            if (!isBalanceGroups) {
-                Pair<StatusCode, List<PatientMonitoringRecord>> hourlyApproxResultPair =
-                    deviceDataFetcher.fetchHourlyApproxRecords(
-                        pid, requestStartUtc, requestEndUtc, groupBetaList, accountId
-                    );
-                if (hourlyApproxResultPair.getFirst() != StatusCode.OK) {
-                    log.error("Failed to fetch hourly approx device data: {}", hourlyApproxResultPair.getFirst());
-                    result.statusCode = hourlyApproxResultPair.getFirst();
-                    return result;
-                }
-                List<PatientMonitoringRecord> hourlyApproxRecordsToAdd = hourlyApproxResultPair.getSecond();
-                recordRepository.saveAll(hourlyApproxRecordsToAdd);
-                result.recordList.addAll(hourlyApproxRecordsToAdd);
-            }
-        }
-
-        return result;
+        args.groupBetaList = query.displayGroups();
+        args.startTime = query.startTime();
+        args.endTime = query.endTime();
+        return response.addAllGroupRecords(balanceCalculator.getGroupRecordsList(args)).build();
     }
 
-    // 调用方已取得患者用药锁和观察记录锁，按统计日的半开区间补写入量并读取记录。
+    // 护理快捷项、AH2 和 Compact 已取得患者用药锁及观察记录锁。
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<PatientMonitoringRecord> getBalanceRecordsWithMedicationLock(
+        long pid, String deptId, BalanceRecordsQueryPlan plan,
+        MonitoringRecordPreparationPB preparation, List<MonitoringGroupBetaPB> statsGroups,
+        String accountId
+    ) {
+        preparer.prepareBalance(pid, deptId, plan, preparation, statsGroups, accountId);
+        return balanceReader.read(pid, plan);
+    }
+
     @Transactional(propagation = Propagation.MANDATORY)
     public List<PatientMonitoringRecord> getBalanceRecordsForStatsDayWithMedicationLock(
         Long pid, String deptId, StatsDayWindow day, String accountId
     ) {
-        return readRecordsWithMedicationIntake(
-            pid, deptId, day.balanceStartUtc(), day.balanceEndUtc(), accountId);
-    }
-
-    private List<PatientMonitoringRecord> readRecordsWithMedicationIntake(
-        Long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc, String accountId
-    ) {
-        medMonitoringService.getPatientMedMonitoringRecords(
-            pid, deptId, startUtc, endUtc, accountId);
-        return recordRepository.findByPidAndEffectiveTimeRange(pid, startUtc, endUtc);
+        return getBalanceRecordsWithMedicationLock(pid, deptId,
+            BalanceRecordsQueryPlan.forStatsDay(day), MonitoringRecordPreparer.MEDICATION_ONLY,
+            List.of(), accountId);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
@@ -395,10 +246,9 @@ public class PatientMonitoringService {
         LocalDateTime calcTimeUtc, List<StatsDayWindow> days,
         List<MonitoringGroupBetaPB> groups, String accountId
     ) {
-        medMonitoringService.rebuildPatientMedMonitoringRecords(
-            pid, deptId, startUtc, endUtc, calcTimeUtc, accountId);
-        List<PatientMonitoringRecord> records =
-            recordRepository.findByPidAndEffectiveTimeRange(pid, startUtc, endUtc);
+        BalanceRecordsQueryPlan plan = new BalanceRecordsQueryPlan(startUtc, endUtc, days);
+        preparer.rebuildMedicationIntake(pid, deptId, plan, calcTimeUtc, accountId);
+        List<PatientMonitoringRecord> records = balanceReader.read(pid, plan);
         BalanceCalculator.GetGroupRecordsListArgs args =
             BalanceCalculator.GetGroupRecordsListArgs.builder()
                 .pid(pid).deptId(deptId).startTime(startUtc).endTime(endUtc)
@@ -407,503 +257,62 @@ public class PatientMonitoringService {
         balanceCalculator.rebuildGroupRecordsStats(args, days);
     }
 
-    public AddPatientMonitoringRecordResp addPatientMonitoringRecord(String addPatientMonitoringRecordReqJson) {
-        final AddPatientMonitoringRecordReq req;
-        try {
-            req = ProtoUtils.parseJsonToProto(addPatientMonitoringRecordReqJson, AddPatientMonitoringRecordReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to parse JSON: {}", e.getMessage());
-            return AddPatientMonitoringRecordResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                    .build();
-        }
-
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("Account ID is empty.");
-            return AddPatientMonitoringRecordResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                    .build();
-        }
-
-        // Fetch ValueMetaPB from monitoring_params or dept_monitoring_params
-        String paramCode = req.getParamCode();
-        String deptId = req.getDeptId();
-        Optional<ValueMetaPB> valueMetaOpt = fetchValueMeta(deptId, paramCode);
-
-        if (valueMetaOpt.isEmpty()) {
-            log.error("ValueMetaPB not found for param_code: {}, dept_id: {}", paramCode, deptId);
-            return AddPatientMonitoringRecordResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.VALUE_META_NOT_FOUND))
-                    .build();
-        }
-
-        ValueMetaPB valueMeta = valueMetaOpt.get();
-
-        // 根据科室设置决定是否按观察项配置的小数位数保存。
-        GenericValuePB value = req.getValue();
-        List<GenericValuePB> values = req.getValuesList();
-        if (!settingService.getDeptMonitoringSettings(deptId).getKeepInputPrecision()) {
-            value = ValueMetaUtils.formatParamValue(value, valueMeta);
-            values = values.stream()
-                .map(v -> ValueMetaUtils.formatParamValue(v, valueMeta))
-                .toList();
-        }
-
-        // Ensure the value matches ValueMetaPB.value_type
-        String paramValueStr;
-        try {
-            paramValueStr = ValueMetaUtils.extractAndFormatParamValue(value, values, valueMeta);
-        } catch (IllegalArgumentException e) {
-            log.error("Invalid value for param_code: {}, error: {}", paramCode, e.getMessage());
-            return AddPatientMonitoringRecordResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.INVALID_PARAM_VALUE))
-                    .build();
-        }
-
-        // Check for existing record
-        LocalDateTime effectiveTime = TimeUtils.fromIso8601String(req.getRecordedAtIso8601(), "UTC");
-        if (effectiveTime == null) {
-            log.error("Invalid effective time: {}", req.getRecordedAtIso8601());
-            return AddPatientMonitoringRecordResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.INVALID_TIME_FORMAT))
-                    .build();
-        }
-        long pid = req.getPid();
-        if (pid <= 0) {
-            return AddPatientMonitoringRecordResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PATIENT_NOT_FOUND)).build();
-        }
-        PatientMonitoringRecord record = PatientMonitoringRecord.builder()
-            .pid(pid)
-            .deptId(deptId)
-            .monitoringParamCode(paramCode)
-            .effectiveTime(effectiveTime)
-            .paramValue(ProtoUtils.encodeMonitoringValue(
-                MonitoringValuePB.newBuilder().setValue(value).addAllValues(values).build()))
-            .paramValueStr(paramValueStr)
-            .unit(valueMeta.getUnit())
-            .deviceId(null)
-            .source("")
-            .note("")
-            .status("")
-            .modifiedBy(account.autoAcctId())
-            .build();
-        return lockExecutor.execute(
-            List.of(LockKeys.patientMonitoringRecord(pid), LockKeys.patientNursingReport(pid)),
-            () -> addPatientMonitoringRecord(record));
+    public AddPatientMonitoringRecordResp addPatientMonitoringRecord(String requestJson) {
+        return write(requestJson, AddPatientMonitoringRecordReq.getDefaultInstance(),
+            writer::addRecord, rt -> AddPatientMonitoringRecordResp.newBuilder().setRt(rt).build());
     }
 
-    private AddPatientMonitoringRecordResp addPatientMonitoringRecord(
-        PatientMonitoringRecord record
+    public GenericResp updatePatientMonitoringRecord(String requestJson) {
+        return write(requestJson, UpdatePatientMonitoringRecordReq.getDefaultInstance(),
+            writer::updateRecord, ReturnCodeUtils::genericResponse);
+    }
+
+    public GenericResp deletePatientMonitoringRecord(String requestJson) {
+        return write(requestJson, DeletePatientMonitoringRecordReq.getDefaultInstance(),
+            (req, account) -> writer.deleteRecord(req.getId(), account),
+            ReturnCodeUtils::genericResponse);
+    }
+
+    public AddPatientMonitoringTimePointsResp addPatientMonitoringTimePoints(String requestJson) {
+        return write(requestJson, AddPatientMonitoringTimePointsReq.getDefaultInstance(),
+            writer::addTimePoints,
+            rt -> AddPatientMonitoringTimePointsResp.newBuilder().setRt(rt).build());
+    }
+
+    public GenericResp deletePatientMonitoringTimePoints(String requestJson) {
+        return write(requestJson, DeletePatientMonitoringTimePointsReq.getDefaultInstance(),
+            (req, account) -> writer.deleteTimePoint(req.getId(), account),
+            ReturnCodeUtils::genericResponse);
+    }
+
+    // 仅统一 HTTP 请求解析和当前用户校验，各写入口独立决定锁、校验和返回值。
+    private <Q extends Message, R> R write(
+        String json, Q type, BiFunction<Q, String, R> action, Function<ReturnCode, R> error
     ) {
-        Long pid = record.getPid();
-        LocalDateTime effectiveTime = record.getEffectiveTime();
-        PatientRecord patientRecord = patientReader.findById(pid).orElse(null);
-        if (patientRecord == null) {
-            log.error("Patient not found.");
-            return AddPatientMonitoringRecordResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PATIENT_NOT_FOUND))
-                .build();
-        }
-        StatusCode statusCode = patientReader.validateTime(patientRecord, effectiveTime);
-        if (statusCode != StatusCode.OK) {
-            log.warn("Effective time is out of range.");
-            return AddPatientMonitoringRecordResp.newBuilder()
-                    .setRt(protoService.getReturnCode(statusCode))
-                    .build();
-        }
-
-        PatientMonitoringRecord existingRecord = recordRepository
-            .findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
-                pid, record.getMonitoringParamCode(), effectiveTime
-            ).orElse(null);
-        if (existingRecord != null) {
-            log.error("Record already exists for PID: {}, effective_time: {}", pid, effectiveTime);
-            return AddPatientMonitoringRecordResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.PATIENT_MONITORING_RECORD_ALREADY_EXISTS))
-                    .build();
-        }
-
-        LocalDateTime nowUtc = TimeUtils.getNowUtc();
-        record.setModifiedAt(nowUtc);
-        PatientMonitoringRecord newRecord = monitoringRecordUtils.saveRecordJdbc(record);
-        if (newRecord == null) {
-            log.error("Failed to save new monitoring record for PID: {}", pid);
-            return AddPatientMonitoringRecordResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.INTERNAL_EXCEPTION))
-                    .build();
-        }
-        // 更新护理单的处理时间（为 打印从首页到尾页都一致的护理单 提效，省二院）
-        pnrUtils.updateLatestDataTime(
-            pid, record.getDeptId(), effectiveTime, effectiveTime, nowUtc);
-
-        log.info("Successfully added new record for PID: {}, effective_time: {}, by user: {}",
-            pid, effectiveTime, record.getModifiedBy());
-        return AddPatientMonitoringRecordResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.OK))
-                .setId(newRecord.getId())
-                .build();
-    }
-
-    public GenericResp updatePatientMonitoringRecord(String updatePatientMonitoringRecordReqJson) {
-        final UpdatePatientMonitoringRecordReq req;
+        Q request;
         try {
-            req = ProtoUtils.parseJsonToProto(updatePatientMonitoringRecordReqJson, UpdatePatientMonitoringRecordReq.newBuilder());
+            request = ProtoUtils.parseJsonToProto(json, type.newBuilderForType());
         } catch (Exception e) {
-            log.error("Failed to parse JSON: {}", e.getMessage());
-            return GenericResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                    .build();
+            return error.apply(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED));
         }
-
-        final CurrentAccount account = userQuery.getCurrentAccount();
+        CurrentAccount account = userQuery.getCurrentAccount();
         if (account == null) {
-            log.error("Account ID is empty.");
-            return GenericResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                    .build();
+            return error.apply(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND));
         }
-
-        return executeWithMonitoringRecordLocks(req.getId(),
-            () -> updatePatientMonitoringRecord(req, account),
-            StatusCode.PATIENT_MONITORING_RECORD_NOT_EXIST);
-    }
-
-    private GenericResp updatePatientMonitoringRecord(
-        UpdatePatientMonitoringRecordReq req, CurrentAccount account
-    ) {
-        // 取得患者锁后读取最新的观察记录。
-        PatientMonitoringRecord existingRecord = recordRepository
-            .findByIdAndIsDeletedFalse(req.getId()).orElse(null);
-        if (existingRecord == null) {
-            log.error("Monitoring record not found for ID: {}", req.getId());
-            return GenericResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.PATIENT_MONITORING_RECORD_NOT_EXIST))
-                    .build();
-        }
-
-        // Fetch ValueMetaPB
-        Long pid = existingRecord.getPid();
-        String paramCode = existingRecord.getMonitoringParamCode();
-        LocalDateTime effectiveTime = existingRecord.getEffectiveTime();
-        String deptId = existingRecord.getDeptId();
-        Optional<ValueMetaPB> valueMetaOpt = fetchValueMeta(deptId, paramCode);
-
-        if (valueMetaOpt.isEmpty()) {
-            log.error("ValueMetaPB not found for param_code: {}, dept_id: {}", paramCode, deptId);
-            return GenericResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.VALUE_META_NOT_FOUND))
-                    .build();
-        }
-
-        ValueMetaPB valueMeta = valueMetaOpt.get();
-
-        // Validate and format the new value
-        String paramValueStr;
         try {
-            paramValueStr = ValueMetaUtils.extractAndFormatParamValue(
-                req.getValue(), req.getValuesList(), valueMeta);
-        } catch (IllegalArgumentException e) {
-            log.error("Invalid value for param_code: {}, error: {}", paramCode, e.getMessage());
-            return GenericResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.INVALID_PARAM_VALUE))
-                    .build();
+            return action.apply(request, account.autoAcctId());
+        } catch (DataAccessException | TransactionException e) {
+            // 在 LockExecutor 结束事务后转换错误，保留已回滚的记录与历史。
+            log.error("监护记录写入失败，操作={}", type.getDescriptorForType().getName(), e);
+            return error.apply(protoService.getReturnCode(StatusCode.INTERNAL_EXCEPTION));
         }
-
-        // 根据科室设置决定是否按观察项配置的小数位数保存。
-        GenericValuePB value = req.getValue();
-        List<GenericValuePB> values = req.getValuesList();
-        if (!settingService.getDeptMonitoringSettings(deptId).getKeepInputPrecision()) {
-            value = ValueMetaUtils.formatParamValue(value, valueMeta);
-            values = values.stream()
-                .map(v -> ValueMetaUtils.formatParamValue(v, valueMeta))
-                .toList();
-        }
-        String monitoringValueStr = ProtoUtils.encodeMonitoringValue(
-            MonitoringValuePB.newBuilder()
-                .setValue(value)
-                .addAllValues(values)
-                .build()
-        );
-
-        // Update the record
-        LocalDateTime nowUtc = TimeUtils.getNowUtc();
-        PatientMonitoringRecord newRecord = existingRecord.toBuilder()
-            .id(null)
-            .paramValue(monitoringValueStr)
-            .paramValueStr(paramValueStr)
-            .unit(valueMeta.getUnit())
-            .modifiedBy(account.autoAcctId())
-            .modifiedAt(nowUtc)
-            .build();
-        monitoringRecordUtils.saveRecordJdbc(newRecord);
-
-        // 更新护理单的处理时间（为 打印从首页到尾页都一致的护理单 提效，省二院）
-        pnrUtils.updateLatestDataTime(pid, deptId, effectiveTime, effectiveTime, nowUtc);
-
-        log.info("Successfully updated monitoring record for ID: {}, by user: {}",
-            req.getId(), account.autoAcctId());
-        return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.OK))
-                .build();
-    }
-
-    public GenericResp deletePatientMonitoringRecord(String deletePatientMonitoringRecordReqJson) {
-        // Parse JSON to Proto
-        final DeletePatientMonitoringRecordReq req;
-        try {
-            req = ProtoUtils.parseJsonToProto(deletePatientMonitoringRecordReqJson, DeletePatientMonitoringRecordReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to parse JSON: {}", e.getMessage());
-            return GenericResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                    .build();
-        }
-
-        // Get the current account ID
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("Account ID is empty.");
-            return GenericResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                    .build();
-        }
-
-        long recordId = req.getId();
-        return executeWithMonitoringRecordLocks(recordId,
-            () -> deletePatientMonitoringRecord(recordId, account.autoAcctId()), StatusCode.OK);
-    }
-
-    private GenericResp deletePatientMonitoringRecord(long recordId, String accountId) {
-        PatientMonitoringRecord deletedRecord = monitoringRecordUtils.deleteRecord(recordId,
-            accountId);
-        if (deletedRecord != null) {
-            log.info("Deleted PatientMonitoringRecord ID: {}. User: {}",
-                recordId, accountId);
-            // 更新护理单的处理时间（为 打印从首页到尾页都一致的护理单 提效，省二院）
-            Long pid = deletedRecord.getPid();
-            String deptId = deletedRecord.getDeptId();
-            LocalDateTime effectiveTime = deletedRecord.getEffectiveTime();
-            LocalDateTime nowUtc = TimeUtils.getNowUtc();
-            pnrUtils.updateLatestDataTime(pid, deptId, effectiveTime, effectiveTime, nowUtc);
-        }
-
-        return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.OK))
-                .build();
-    }
-
-    public AddPatientMonitoringTimePointsResp addPatientMonitoringTimePoints(String addPatientMonitoringTimePointsReqJson) {
-        // Parse request
-        AddPatientMonitoringTimePointsReq req;
-        try {
-            req = ProtoUtils.parseJsonToProto(addPatientMonitoringTimePointsReqJson, AddPatientMonitoringTimePointsReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to parse JSON: {}", e.getMessage());
-            return AddPatientMonitoringTimePointsResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        // Get accountId
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("AccountId is empty.");
-            return AddPatientMonitoringTimePointsResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-
-        long pid = req.getPid();
-        if (pid <= 0) {
-            return AddPatientMonitoringTimePointsResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PATIENT_NOT_FOUND)).build();
-        }
-        return lockExecutor.execute(List.of(LockKeys.patientMonitoringRecord(pid)),
-            () -> addPatientMonitoringTimePoints(req, account.autoAcctId()));
-    }
-
-    private AddPatientMonitoringTimePointsResp addPatientMonitoringTimePoints(
-        AddPatientMonitoringTimePointsReq req, String accountId
-    ) {
-        long pid = req.getPid();
-        PatientRecord patientRecord = patientReader.findById(pid).orElse(null);
-        if (patientRecord == null) {
-            log.error("Patient not found.");
-            return AddPatientMonitoringTimePointsResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PATIENT_NOT_FOUND))
-                .build();
-        }
-
-        if (req.getTimePointIso8601Count() <= 0) {
-            log.error("No valid time points provided for PID: {} by User: {}",
-                pid, accountId);
-            return AddPatientMonitoringTimePointsResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.MONITORING_TIME_POINTS_EMPTY))
-                .build();
-        }
-
-        // Convert and deduplicate time points
-        List<LocalDateTime> timePointList = req.getTimePointIso8601List().stream()
-            .map(tp -> TimeUtils.fromIso8601String(tp, "UTC"))
-            .toList();
-        Set<LocalDateTime> timePointSet = timePointList.stream().filter(Objects::nonNull)
-            .collect(Collectors.toSet());
-
-        // 检查日期的合法性
-        for (LocalDateTime timePoint : timePointSet) {
-            StatusCode statusCode = patientReader.validateTime(patientRecord, timePoint);
-            if (statusCode != StatusCode.OK) {
-                log.warn("Effective time is out of range.");
-                return AddPatientMonitoringTimePointsResp.newBuilder()
-                        .setRt(protoService.getReturnCode(statusCode))
-                        .build();
-            }
-        }
-
-        // Query the database to check existence of each time point
-        List<PatientMonitoringTimePoint> existingTimePoints = timePointRepository
-            .findByPidAndTimePointInAndIsDeletedFalse(pid, timePointSet);
-        Map<LocalDateTime, Long> existingTimePointMap = existingTimePoints.stream()
-            .collect(Collectors.toMap(
-                PatientMonitoringTimePoint::getTimePoint,
-                PatientMonitoringTimePoint::getId,
-                (existing, replacement) -> existing, // 处理键冲突的合并函数
-                HashMap::new // 指定结果类型为 HashMap
-            ));
-
-        // Insert new time points
-        List<LocalDateTime> newTimePoints = new ArrayList<>();
-        List<LocalDateTime> dupTimePoints = new ArrayList<>();
-        for (LocalDateTime timePoint : timePointList) {
-            if (existingTimePointMap.containsKey(timePoint)) {
-                dupTimePoints.add(timePoint);
-                continue;
-            }
-            newTimePoints.add(timePoint);
-        }
-
-        for (LocalDateTime timePoint : newTimePoints) {
-            PatientMonitoringTimePoint newTimePoint = PatientMonitoringTimePoint.builder()
-                .pid(pid)
-                .deptId(req.getDeptId())
-                .timePoint(timePoint)
-                .modifiedBy(accountId)
-                .modifiedAt(TimeUtils.getNowUtc())
-                .isDeleted(false)
-                .build();
-            newTimePoint = timePointRepository.save(newTimePoint);
-            existingTimePointMap.put(timePoint, newTimePoint.getId());
-            log.info("Added TimePoint: {} for PID: {} by User: {}, newID {}",
-                timePoint, pid, accountId, newTimePoint.getId());
-        }
-
-        List<Long> insertedIds = timePointList.stream()
-            .map(timePoint -> existingTimePointMap.getOrDefault(timePoint, -1L))
-            .toList();
-
-        return AddPatientMonitoringTimePointsResp.newBuilder()
-            .setRt(protoService.getReturnCode(
-                dupTimePoints.isEmpty() ? StatusCode.OK : StatusCode.MONITORING_TIME_POINTS_DUPLICATE
-            ))
-            .addAllId(insertedIds)
-            .build();
-    }
-
-    public GenericResp deletePatientMonitoringTimePoints(String deletePatientMonitoringTimePointsReqJson) {
-        // Parse request
-        DeletePatientMonitoringTimePointsReq req;
-        try {
-            req = ProtoUtils.parseJsonToProto(deletePatientMonitoringTimePointsReqJson, DeletePatientMonitoringTimePointsReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to parse JSON: {}", e.getMessage());
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        // Get accountId
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("AccountId is empty.");
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-
-        long timePointId = req.getId();
-        Supplier<Long> findPatientId = () ->
-            PatientMonitoringTimePointJdbc.findActivePatientIdById(jdbcTemplate, timePointId);
-        return lockExecutor.executePlannedIfPresent(findPatientId,
-            pid -> List.of(LockKeys.patientMonitoringRecord(pid),
-                LockKeys.patientNursingReport(pid)),
-            pid -> Objects.equals(pid, findPatientId.get()),
-            pid -> deletePatientMonitoringTimePoints(timePointId, account.autoAcctId()),
-            ReturnCodeUtils.genericResponse(protoService.getReturnCode(StatusCode.OK)));
-    }
-
-    private GenericResp deletePatientMonitoringTimePoints(long timePointId, String accountId) {
-        Optional<PatientMonitoringTimePoint> optionalTimePoint =
-            timePointRepository.findById(timePointId);
-        if (optionalTimePoint.isEmpty() || optionalTimePoint.get().getIsDeleted()) {
-            log.info("TimePoint ID {} not found or already deleted. User: {}",
-                timePointId, accountId);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.OK)) // Deletion is idempotent
-                .build();
-        }
-
-        // Mark as deleted
-        LocalDateTime nowUtc = TimeUtils.getNowUtc();
-        PatientMonitoringTimePoint timePoint = optionalTimePoint.get();
-        timePoint.setIsDeleted(true);
-        timePoint.setDeletedBy(accountId);
-        timePoint.setDeletedAt(nowUtc);
-
-        timePointRepository.save(timePoint);
-
-        // 删除时间点相关的数据，保存到历史表
-        List<PatientMonitoringRecord> recordsToDelete = recordRepository
-            .findByPidAndEffectiveTimeAndIsDeletedFalse(timePoint.getPid(), timePoint.getTimePoint());
-        Set<String> affectedDeptIds = new HashSet<>();
-        for (PatientMonitoringRecord record : recordsToDelete) {
-            affectedDeptIds.add(record.getDeptId());
-            monitoringRecordUtils.markRecordAsDeleted(record, accountId, nowUtc);
-            log.info("Deleted PatientMonitoringRecord ID: {} by User: {}",
-                record.getId(), accountId);
-        }
-        recordRepository.saveAll(recordsToDelete);
-
-        // AH2 普通观察项查询延伸至统计日结束后的首分钟。
-        LocalDateTime time = timePoint.getTimePoint();
-        for (String deptId : affectedDeptIds) {
-            pnrUtils.updateLatestDataTime(timePoint.getPid(), deptId, time.minusMinutes(1), time,
-                nowUtc);
-        }
-
-        log.info("Deleted PatientMonitoringTimePoint ID: {} by User: {}", timePointId, accountId);
-        return GenericResp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
-            .build();
-    }
-
-    private GenericResp executeWithMonitoringRecordLocks(
-        long recordId, Supplier<GenericResp> action, StatusCode missingStatus
-    ) {
-        Supplier<Long> findPatientId = () ->
-            PatientMonitoringRecordJdbc.findActivePatientIdById(jdbcTemplate, recordId);
-        return lockExecutor.executePlannedIfPresent(findPatientId,
-            pid -> List.of(LockKeys.patientMonitoringRecord(pid), LockKeys.patientNursingReport(pid)),
-            pid -> Objects.equals(pid, findPatientId.get()),
-            pid -> action.get(), ReturnCodeUtils.genericResponse(
-                protoService.getReturnCode(missingStatus)));
     }
 
     // apacheII 评分模块中调用
-    @Transactional
+    @Transactional(readOnly = true)
     public Pair<ValueMetaPB, List<TimedGenericValuePB>> fetchMonitoringItem(
-        Long pid, String deptId, String monitoringCode, LocalDateTime queryStartUtc, LocalDateTime queryEndUtc
+        Long pid, String deptId, String monitoringCode,
+        LocalDateTime queryStartUtc, LocalDateTime queryEndUtc
     ) {
         LocalDateTime nowUtc = TimeUtils.getNowUtc();
         queryEndUtc = queryEndUtc.isAfter(nowUtc) ? nowUtc : queryEndUtc;
@@ -931,7 +340,8 @@ public class PatientMonitoringService {
             origValues.add(TimedGenericValuePB.newBuilder()
                 .setValue(monValPb.getValue())
                 .setValueStr(ValueMetaUtils.getValueStrWithUnit(monValPb.getValue(), valueMeta))
-                .setRecordedAtIso8601(TimeUtils.toIso8601String(record.getEffectiveTime(), ZONE_ID))
+                .setRecordedAtIso8601(TimeUtils.toIso8601String(
+                    record.getEffectiveTime(), protoService.getZoneId()))
                 .build());
         }
 
@@ -945,7 +355,7 @@ public class PatientMonitoringService {
         public DailyBalanceStats() { intake = 0; output = 0; targetBalance = 0; }
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public Pair<StatusCode, List<DailyBalancePB>> getDailyBalanceStats(
         Long pid, String deptId, ShiftSettingsPB shiftSettings,
         LocalDateTime queryStartMidnightUtc, LocalDateTime queryEndMidnightUtc,
@@ -980,7 +390,8 @@ public class PatientMonitoringService {
             if (valuePb == null) continue;
             float intakeMl = ValueMetaUtils.convertToFloat(valuePb, dailyInMeta);
 
-            DailyBalanceStats dailyStats = dailyStatsMap.computeIfAbsent(date, d -> new DailyBalanceStats());
+            DailyBalanceStats dailyStats =
+                dailyStatsMap.computeIfAbsent(date, d -> new DailyBalanceStats());
             dailyStats.intake = intakeMl;
         }
         List<PatientMonitoringRecordStatsDaily> outputDailyStatsList = dailyStatsRepository
@@ -994,7 +405,8 @@ public class PatientMonitoringService {
             if (valuePb == null) continue;
             float outputMl = ValueMetaUtils.convertToFloat(valuePb, dailyOutMeta);
 
-            DailyBalanceStats dailyStats = dailyStatsMap.computeIfAbsent(date, d -> new DailyBalanceStats());
+            DailyBalanceStats dailyStats =
+                dailyStatsMap.computeIfAbsent(date, d -> new DailyBalanceStats());
             dailyStats.output = outputMl;
         }
 
@@ -1005,7 +417,8 @@ public class PatientMonitoringService {
             );
         for (PatientTargetDailyBalance target : targetDailyBalanceList) {
             LocalDateTime date = target.getShiftStartTime();
-            DailyBalanceStats dailyStats = dailyStatsMap.computeIfAbsent(date, d -> new DailyBalanceStats());
+            DailyBalanceStats dailyStats =
+                dailyStatsMap.computeIfAbsent(date, d -> new DailyBalanceStats());
             dailyStats.targetBalance = target.getTargetBalanceMl() == null ?
                 0f : target.getTargetBalanceMl().floatValue();
         }
@@ -1017,7 +430,7 @@ public class PatientMonitoringService {
             float balance = stats.intake - stats.output;
 
             DailyBalancePB dailyPb = DailyBalancePB.newBuilder()
-                .setDateIso8601(TimeUtils.toIso8601String(date, ZONE_ID))
+                .setDateIso8601(TimeUtils.toIso8601String(date, protoService.getZoneId()))
                 .setIntakeMl(stats.intake)
                 .setIntakeStr(getValueStr(stats.intake, dailyInMeta))
                 .setOutputMl(stats.output)
@@ -1034,15 +447,11 @@ public class PatientMonitoringService {
         return new Pair<>(StatusCode.OK, dailyBalanceList);
     }
 
-    private Optional<ValueMetaPB> fetchValueMeta(String deptId, String paramCode) {
-        return Optional.ofNullable(deptMonMetaReader.getMonitoringParams(deptId).get(paramCode))
-            .map(MonitoringParamPB::getValueMeta);
-    }
-
     private String getValueStr(float value, ValueMetaPB valueMeta) {
         if (valueMeta == null) return "";
         GenericValuePB genericValue = ValueMetaUtils.convertFloatTo(value, valueMeta);
-        return ValueMetaUtils.extractAndFormatParamValue(genericValue, valueMeta) + valueMeta.getUnit();
+        return ValueMetaUtils.extractAndFormatParamValue(genericValue, valueMeta)
+            + valueMeta.getUnit();
     }
 
     public record PreparedMonitoringRecordsQuery(
@@ -1051,7 +460,7 @@ public class PatientMonitoringService {
         int groupType,
         LocalDateTime startTime,
         LocalDateTime endTime,
-        boolean syncDeviceData,
+        MonitoringRecordPreparationPB preparation,
         List<MonitoringGroupBetaPB> statsGroups,
         List<MonitoringGroupBetaPB> displayGroups,
         String accountId,
@@ -1063,27 +472,22 @@ public class PatientMonitoringService {
         }
     }
 
-    private final String ZONE_ID;
-
     private final ConfigProtoService protoService;
     private final UserQuery userQuery;
     private final PatientReader patientReader;
     private final PatientDrainageReader patientDrainageReader;
     private final BalanceDisplayRangeResolver balanceDisplayRangeResolver;
     private final StatsDayWindowResolver statsDayWindowResolver;
-    private final MedicationIntakeService medMonitoringService;
     private final DeptMonMetaReader deptMonMetaReader;
     private final PatientMonMetaService patientMonMetaService;
     private final SettingService settingService;
     private final BalanceCalculator balanceCalculator;
-    private final DeviceDataFetcher deviceDataFetcher;
-    private final MonitoringRecordUtils monitoringRecordUtils;
-    private final PatientNursingReportInvalidationService pnrUtils;
-
+    private final MonitoringRecordPreparer preparer;
+    private final ObservationRecordReader observationReader;
+    private final BalanceRecordReader balanceReader;
+    private final PatientRecordWriter writer;
     private final PatientMonitoringRecordRepository recordRepository;
     private final PatientTargetDailyBalanceRepository targetDailyBalanceRepo;
-    private final PatientMonitoringTimePointRepository timePointRepository;
     private final PatientMonitoringRecordStatsDailyRepository dailyStatsRepository;
     private final LockExecutor lockExecutor;
-    private final JdbcTemplate jdbcTemplate;
 }

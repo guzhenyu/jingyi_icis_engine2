@@ -8,7 +8,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,9 +33,9 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.PatientRecordWriter;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
-import com.jingyicare.jingyi_icis_engine.utils.MonitoringRecordUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
@@ -48,7 +47,7 @@ public class MedicationIntakeService {
     public MedicationIntakeService(
         @Autowired ConfigProtoService protoService,
         @Autowired AdministrationReader administrationReader,
-        @Autowired MonitoringRecordUtils monitoringRecordUtils,
+        @Autowired PatientRecordWriter recordWriter,
         @Autowired MedicationExecutionRecordRepository exeRecordRepo,
         @Autowired MedicationExecutionRecordStatRepository exeRecordStatRepo,
         @Autowired MedicationOrderGroupRepository orderGroupRepo,
@@ -58,7 +57,7 @@ public class MedicationIntakeService {
     ) {
         this.ZONE_ID = protoService.getConfig().getZoneId();
         this.administrationReader = administrationReader;
-        this.monitoringRecordUtils = monitoringRecordUtils;
+        this.recordWriter = recordWriter;
         this.exeRecordRepo = exeRecordRepo;
         this.exeRecordStatRepo = exeRecordStatRepo;
         this.orderGroupRepo = orderGroupRepo;
@@ -69,35 +68,24 @@ public class MedicationIntakeService {
 
     /**
      * 将指定患者的用药入量写入观察项记录。已完成的执行优先使用持久化统计，
-     * 进行中的执行按有效动作计算，再按观察项和小时汇总。调用方须持患者用药锁。
+     * 进行中的执行按有效动作计算，再按观察项和小时汇总。调用方须持患者用药锁及监护记录锁。
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public List<PatientMonitoringRecord> getPatientMedMonitoringRecords(
         Long patientId, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
         String accountId
     ) {
-        return writePatientMedMonitoringRecords(
-            patientId, deptId, startUtc, endUtc, TimeUtils.getNowUtc(), accountId,
-            monitoringRecordUtils::saveRecordJdbc);
+        return rebuildPatientMedMonitoringRecords(
+            patientId, deptId, startUtc, endUtc, TimeUtils.getNowUtc(), accountId);
     }
 
-    // 执行变更派生的入量随患者用药事务提交或回滚。
+    // 查询补写和执行变更后的重算均加入调用方事务，后续汇总失败时一同回滚。
     @Transactional(propagation = Propagation.MANDATORY)
     public List<PatientMonitoringRecord> rebuildPatientMedMonitoringRecords(
         Long patientId, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
         LocalDateTime calcTimeUtc, String accountId
     ) {
         Objects.requireNonNull(calcTimeUtc, "calcTimeUtc");
-        return writePatientMedMonitoringRecords(
-            patientId, deptId, startUtc, endUtc, calcTimeUtc, accountId,
-            monitoringRecordUtils::saveRecordInTransaction);
-    }
-
-    private List<PatientMonitoringRecord> writePatientMedMonitoringRecords(
-        Long patientId, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
-        LocalDateTime calcTimeUtc, String accountId,
-        UnaryOperator<PatientMonitoringRecord> saveRecord
-    ) {
         Map<Long, MedicationExecutionRecord> recordMap = new HashMap<>();
         for (MedicationExecutionRecord record :
             exeRecordRepo.findInProgressRecordsByPatientId(patientId, endUtc)) {
@@ -247,7 +235,7 @@ public class MedicationIntakeService {
                         .modifiedBy(accountId)
                         .modifiedAt(nowUtc)
                         .build();
-                    record = saveRecord.apply(record);
+                    record = recordWriter.saveMedicationRecord(record);
                     if (record != null) monitoringRecords.add(record);
                 }
             }
@@ -406,7 +394,7 @@ public class MedicationIntakeService {
     private final String ZONE_ID;
 
     private final AdministrationReader administrationReader;
-    private final MonitoringRecordUtils monitoringRecordUtils;
+    private final PatientRecordWriter recordWriter;
     private final MedicationExecutionRecordRepository exeRecordRepo;
     private final MedicationExecutionRecordStatRepository exeRecordStatRepo;
     private final MedicationOrderGroupRepository orderGroupRepo;

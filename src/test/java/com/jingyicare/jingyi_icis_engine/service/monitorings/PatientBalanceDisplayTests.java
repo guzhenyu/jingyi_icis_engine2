@@ -69,18 +69,17 @@ class PatientBalanceDisplayTests extends TestsBase {
         addOutput(pid, FIXED_OUTPUT, 40, at(9, 0));
         addOutput(pid, FIXED_OUTPUT, 30, at(23, 0));
 
-        String rawRequest = balanceRequest(pid, 7, 16);
-        assertThat(outputGroup(metadata.getPatientMonitoringGroupsForNursingReport(rawRequest))
+        GetPatientMonitoringGroupsReq request = balanceQuery(pid, 7, 16);
+        assertThat(outputGroup(metadata.getPatientMonitoringGroupsForNursingReport(request))
             .getParamList())
             .extracting(MonitoringParamPB::getCode).contains(tubeCode);
-        MonitoringGroupBetaPB pageGroup =
-            outputGroup(webApi.getPatientMonitoringGroups(rawRequest));
+        MonitoringGroupBetaPB pageGroup = pageOutputGroup(request);
         assertThat(pageGroup.getParamList()).extracting(MonitoringParamPB::getCode)
             .contains(FIXED_OUTPUT).doesNotContain(tubeCode);
 
-        assertDisplayedOutput(balanceRequest(pid, 8, 16), pageGroup.getId(), tubeCode, 40);
+        assertDisplayedOutput(balanceQuery(pid, 8, 16), pageGroup.getId(), tubeCode, 40);
         assertStoredOutput(pid);
-        assertDisplayedOutput(balanceRequest(pid, 22, 8), pageGroup.getId(), tubeCode, 30);
+        assertDisplayedOutput(balanceQuery(pid, 22, 8), pageGroup.getId(), tubeCode, 30);
         assertStoredOutput(pid);
 
         lockExecutor.execute(List.of(LockKeys.deptSystemSettings(
@@ -90,8 +89,8 @@ class PatientBalanceDisplayTests extends TestsBase {
                         .setHeadCustomTimePointGraceMinutes(40).build(), "admin");
                 return null;
             });
-        assertThat(outputGroup(webApi.getPatientMonitoringGroups(balanceRequest(pid, 8, 16)))
-            .getParamList()).extracting(MonitoringParamPB::getCode).contains(tubeCode);
+        assertThat(pageOutputGroup(balanceQuery(pid, 8, 16)).getParamList())
+            .extracting(MonitoringParamPB::getCode).contains(tubeCode);
     }
 
     @Test
@@ -206,16 +205,17 @@ class PatientBalanceDisplayTests extends TestsBase {
         addOutput(pid, deptId, FIXED_OUTPUT, 100, at(nextDay, 8, 0));
 
         // 页面按所选日期的全天请求行配置，按所选班次请求记录。
-        String previousLayout = balanceRequest(pid, deptId, at(previousDay, 8, 0), at(8, 0));
-        int nightGroupId = outputGroup(webApi.getPatientMonitoringGroups(previousLayout)).getId();
-        assertFixedPageOutput(balanceRequest(pid, deptId, at(previousDay, 22, 0), at(8, 0)),
+        int nightGroupId = pageOutputGroup(
+            balanceQuery(pid, deptId, at(previousDay, 8, 0), at(8, 0))).getId();
+        assertFixedPageOutput(balanceQuery(pid, deptId, at(previousDay, 22, 0), at(8, 0)),
             nightGroupId, tuple(iso(atPreviousNight), 20f), tuple(iso(at(6, 0)), 30f),
             tuple(iso(at(7, 0)), 40f), tuple("", 90f));
         long previousDailyId = assertDailyOutput(pid, previousDay, 90);
 
-        String dayLayout = balanceRequest(pid, deptId, at(8, 0), at(nextDay, 8, 0));
-        int dayGroupId = outputGroup(webApi.getPatientMonitoringGroups(dayLayout)).getId();
-        assertFixedPageOutput(balanceRequest(pid, deptId, at(8, 0), at(16, 0)), dayGroupId,
+        GetPatientMonitoringGroupsReq dayLayout =
+            balanceQuery(pid, deptId, at(8, 0), at(nextDay, 8, 0));
+        int dayGroupId = pageOutputGroup(dayLayout).getId();
+        assertFixedPageOutput(balanceQuery(pid, deptId, at(8, 0), at(16, 0)), dayGroupId,
             tuple(iso(at(8, 0)), 50f), tuple(iso(at(9, 0)), 60f), tuple(iso(at(10, 0)), 70f),
             tuple("", 180f));
         float cutoverTotal = cutoverHour == 6 ? 330 : 340;
@@ -285,6 +285,10 @@ class PatientBalanceDisplayTests extends TestsBase {
             .getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
     }
 
+    private MonitoringGroupBetaPB pageOutputGroup(GetPatientMonitoringGroupsReq query) {
+        return outputGroup(webApi.getPatientMonitoringGroups(ProtoUtils.protoToJson(query)));
+    }
+
     private MonitoringGroupBetaPB outputGroup(GetPatientMonitoringGroupsResp response) {
         assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         return response.getMonitoringGroupList().stream()
@@ -292,7 +296,9 @@ class PatientBalanceDisplayTests extends TestsBase {
             .findFirst().orElseThrow();
     }
 
-    private void assertDisplayedOutput(String request, int groupId, String tubeCode, float total) {
+    private void assertDisplayedOutput(
+        GetPatientMonitoringGroupsReq request, int groupId, String tubeCode, float total
+    ) {
         List<MonitoringCodeRecordsPB> output = pageOutput(request, groupId);
         assertThat(output).extracting(MonitoringCodeRecordsPB::getParamCode)
             .contains(FIXED_OUTPUT).doesNotContain(tubeCode);
@@ -308,12 +314,14 @@ class PatientBalanceDisplayTests extends TestsBase {
     private void assertFixedPageOutput(
         long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc, Tuple... expected
     ) {
-        String request = balanceRequest(pid, deptId, startUtc, endUtc);
-        int groupId = outputGroup(webApi.getPatientMonitoringGroups(request)).getId();
+        GetPatientMonitoringGroupsReq request = balanceQuery(pid, deptId, startUtc, endUtc);
+        int groupId = pageOutputGroup(request).getId();
         assertFixedPageOutput(request, groupId, expected);
     }
 
-    private void assertFixedPageOutput(String request, int groupId, Tuple... expected) {
+    private void assertFixedPageOutput(
+        GetPatientMonitoringGroupsReq request, int groupId, Tuple... expected
+    ) {
         MonitoringCodeRecordsPB row = pageOutput(request, groupId).stream()
             .filter(record -> record.getParamCode().equals(FIXED_OUTPUT))
             .findFirst().orElseThrow();
@@ -321,8 +329,19 @@ class PatientBalanceDisplayTests extends TestsBase {
             record -> record.getValue().getFloatVal()).containsExactly(expected);
     }
 
-    private List<MonitoringCodeRecordsPB> pageOutput(String request, int groupId) {
-        GetPatientMonitoringRecordsResp response = webApi.getPatientMonitoringRecords(request);
+    private List<MonitoringCodeRecordsPB> pageOutput(
+        GetPatientMonitoringGroupsReq request, int groupId
+    ) {
+        GetPatientMonitoringRecordsReq records = GetPatientMonitoringRecordsReq.newBuilder()
+            .setPid(request.getPid()).setDeptId(request.getDeptId())
+            .setGroupType(request.getGroupType())
+            .setQueryStartIso8601(request.getQueryStartIso8601())
+            .setQueryEndIso8601(request.getQueryEndIso8601())
+            .setPreparation(MonitoringRecordPreparationPB.newBuilder()
+                .setSyncDeviceData(false).setSyncMedicationIntake(true))
+            .build();
+        GetPatientMonitoringRecordsResp response =
+            webApi.getPatientMonitoringRecords(ProtoUtils.protoToJson(records));
         assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         return response.getGroupRecordsList().stream()
             .filter(group -> group.getDeptMonitoringGroupId() == groupId)
@@ -359,19 +378,19 @@ class PatientBalanceDisplayTests extends TestsBase {
         return day.getId();
     }
 
-    private String balanceRequest(long pid, int startHour, int endHour) {
+    private GetPatientMonitoringGroupsReq balanceQuery(long pid, int startHour, int endHour) {
         LocalDateTime endUtc = at(endHour, 0);
         if (endHour <= startHour) endUtc = at(DAY.plusDays(1), endHour, 0);
-        return balanceRequest(pid, DEPT_ID, at(startHour, 0), endUtc);
+        return balanceQuery(pid, DEPT_ID, at(startHour, 0), endUtc);
     }
 
-    private String balanceRequest(
+    private GetPatientMonitoringGroupsReq balanceQuery(
         long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc
     ) {
-        return ProtoUtils.protoToJson(GetPatientMonitoringGroupsReq.newBuilder().setPid(pid)
+        return GetPatientMonitoringGroupsReq.newBuilder().setPid(pid)
             .setDeptId(deptId).setGroupType(MonEnums.GROUP_TYPE_BALANCE)
             .setQueryStartIso8601(iso(startUtc)).setQueryEndIso8601(iso(endUtc))
-            .build());
+            .build();
     }
 
     private LocalDateTime at(int hour, int minute) {

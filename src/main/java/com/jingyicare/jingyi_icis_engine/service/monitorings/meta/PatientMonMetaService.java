@@ -83,28 +83,27 @@ public class PatientMonMetaService {
 
     /** 通用报表按请求时间范围读取分组。 */
     public GetPatientMonitoringGroupsResp getPatientMonitoringGroupsForNursingReport(
-        String reqJson
+        GetPatientMonitoringGroupsReq req
     ) {
-        return getPatientMonitoringGroups(reqJson, false);
+        return getPatientMonitoringGroups(req, false);
     }
 
     public GetPatientMonitoringGroupsResp getPatientMonitoringGroupsForDisplay(String reqJson) {
-        return getPatientMonitoringGroups(reqJson, true);
-    }
-
-    private GetPatientMonitoringGroupsResp getPatientMonitoringGroups(
-        String reqJson, boolean useDisplayRange
-    ) {
-        GetPatientMonitoringGroupsResp.Builder resp = GetPatientMonitoringGroupsResp.newBuilder();
         GetPatientMonitoringGroupsReq req;
         try {
             req = ProtoUtils.parseJsonToProto(reqJson, GetPatientMonitoringGroupsReq.newBuilder());
         } catch (Exception e) {
             log.error("解析患者观察项分组查询请求失败", e);
-            return resp.setRt(ReturnCodeUtils.getReturnCode(
+            return GetPatientMonitoringGroupsResp.newBuilder().setRt(ReturnCodeUtils.getReturnCode(
                 statusCodeMsgList, StatusCode.PARSE_JSON_FAILED)).build();
         }
+        return getPatientMonitoringGroups(req, true);
+    }
 
+    private GetPatientMonitoringGroupsResp getPatientMonitoringGroups(
+        GetPatientMonitoringGroupsReq req, boolean useDisplayRange
+    ) {
+        GetPatientMonitoringGroupsResp.Builder resp = GetPatientMonitoringGroupsResp.newBuilder();
         CurrentAccount account = userQuery.getCurrentAccount();
         if (account == null) {
             return resp.setRt(ReturnCodeUtils.getReturnCode(

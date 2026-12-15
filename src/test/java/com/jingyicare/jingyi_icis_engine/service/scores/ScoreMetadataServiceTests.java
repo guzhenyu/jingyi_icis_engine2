@@ -51,6 +51,7 @@ import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaReader;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.PatientRecordWriter;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
@@ -108,7 +109,7 @@ class ScoreMetadataServiceTests extends TestsBase {
             MonitoringParam.builder().code(PARAM).uiModalCode("gcs_modal").build()));
         checkedPatients = mock(PatientReader.class, delegatesTo(patients));
         return new ScoreService(config, metadata, calculator, users, checkedPatients, invalidation,
-            scores, params, monitoring, reader, snapshots, executor, scoreJdbc);
+            scores, params, recordWriter, reader, snapshots, executor, scoreJdbc);
     }
 
     @AfterEach
@@ -1169,6 +1170,7 @@ class ScoreMetadataServiceTests extends TestsBase {
     @Autowired private PatientReader patients;
     @Autowired private PatientScoreRepository scores;
     @Autowired private PatientMonitoringRecordRepository monitoring;
+    @Autowired private PatientRecordWriter recordWriter;
     @Autowired private PatientNursingReportInvalidationService realInvalidation;
     @Autowired private ScoreReader reader;
     @Autowired private SnapshotService snapshots;

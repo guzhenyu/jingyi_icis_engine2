@@ -47,6 +47,7 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceRecordsQueryPlan;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordPreparer;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
@@ -759,19 +760,15 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         StatsDayWindow window = day.window();
         LocalDateTime shiftStartUtc = window.balanceStartUtc();
         LocalDateTime shiftEndUtc = window.balanceEndUtc();
-        PatientMonitoringService.GetMonitoringRecordsResult recordsResult = patientMonitoringService
+        List<PatientMonitoringRecord> recordsResult = patientMonitoringService
             .getBalanceRecordsWithMedicationLock(
-                pid, deptId, BalanceRecordsQueryPlan.forStatsDay(window), false,
-                groupBetaList, accountId
+                pid, deptId, BalanceRecordsQueryPlan.forStatsDay(window),
+                MonitoringRecordPreparer.MEDICATION_ONLY, groupBetaList, accountId
             );
-        if (recordsResult.statusCode != StatusCode.OK) {
-            log.error("Failed to get monitoring records: {}", recordsResult.statusCode);
-            return recordsResult.statusCode;
-        }
         BalanceCalculator.GetGroupRecordsListArgs args =
             BalanceCalculator.GetGroupRecordsListArgs.builder().pid(pid).deptId(deptId)
                 .startTime(shiftStartUtc).endTime(shiftEndUtc).paramMap(ctx.mpMap)
-                .groupBetaList(groupBetaList).recordList(recordsResult.recordList)
+                .groupBetaList(groupBetaList).recordList(recordsResult)
                 .modifiedBy(accountId).build();
         balanceCalculator.storeGroupRecordsStats(args, window);
 
@@ -790,7 +787,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         // 统计半天数据
         LocalDateTime halfDayEndUtc = day.halfDayEndUtc();
         if (!halfDayEndUtc.isBefore(shiftEndUtc)) return StatusCode.OK;
-        args.recordList = recordsResult.recordList.stream()
+        args.recordList = recordsResult.stream()
             .filter(record -> record.getEffectiveTime().isBefore(halfDayEndUtc))
             .toList();
         args.endTime = halfDayEndUtc;

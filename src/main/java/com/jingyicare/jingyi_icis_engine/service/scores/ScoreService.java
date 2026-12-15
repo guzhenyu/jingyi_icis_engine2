@@ -21,12 +21,12 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.*;
 import com.jingyicare.jingyi_icis_engine.entity.scores.*;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.repository.scores.*;
 import com.jingyicare.jingyi_icis_engine.repository.snapshots.SnapshotJdbc;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaReader;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.PatientRecordWriter;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule;
@@ -41,7 +41,7 @@ public class ScoreService {
         ConfigProtoService protoService, ScoreMetaService scoreMetaService,
         ScoreCalculator scoreCalculator, UserQuery userQuery, PatientReader patientReader,
         PatientNursingReportInvalidationService pnrUtils, PatientScoreRepository patientScoreRepo,
-        MonMetaReader monMetaReader, PatientMonitoringRecordRepository pmrRepo,
+        MonMetaReader monMetaReader, PatientRecordWriter recordWriter,
         ScoreReader scoreReader, SnapshotService snapshotService, LockExecutor lockExecutor,
         JdbcTemplate jdbcTemplate
     ) {
@@ -54,7 +54,7 @@ public class ScoreService {
         this.pnrUtils = pnrUtils;
         this.patientScoreRepo = patientScoreRepo;
         this.monMetaReader = monMetaReader;
-        this.pmrRepo = pmrRepo;
+        this.recordWriter = recordWriter;
         this.scoreReader = scoreReader;
         this.snapshotService = snapshotService;
         this.lockExecutor = lockExecutor;
@@ -281,7 +281,7 @@ public class ScoreService {
                     boolean monitoringChanged = false;
                     if (!StrUtils.isBlank(lockPlan.paramCode())) {
                         if (!previousTime.equals(lockPlan.targetTime())) {
-                            monitoringChanged = deleteMonitoringRecord(lockPlan.pid(),
+                            monitoringChanged = recordWriter.deleteScoreRecord(lockPlan.pid(),
                                 lockPlan.paramCode(), previousTime,
                                 lockPlan.accountId(), now);
                         }
@@ -434,7 +434,7 @@ public class ScoreService {
                     current.setDeletedAt(now);
                     patientScoreRepo.save(current);
                     if (!StrUtils.isBlank(lockPlan.paramCode())) {
-                        deleteMonitoringRecord(current.getPid(), lockPlan.paramCode(),
+                        recordWriter.deleteScoreRecord(current.getPid(), lockPlan.paramCode(),
                             current.getEffectiveTime(), lockPlan.accountId(), now);
                     }
 
@@ -550,20 +550,6 @@ public class ScoreService {
             .getOrDefault(plan.pid(), plan.fallbackDeptId());
     }
 
-    private boolean deleteMonitoringRecord(
-        Long pid, String paramCode, LocalDateTime time, String accountId, LocalDateTime now
-    ) {
-        PatientMonitoringRecord record = pmrRepo
-            .findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(pid, paramCode, time)
-            .orElse(null);
-        if (record == null) return false;
-        record.setIsDeleted(true);
-        record.setDeletedBy(accountId);
-        record.setDeletedAt(now);
-        pmrRepo.save(record);
-        return true;
-    }
-
     private boolean saveMonitoringRecord(
         ScoreGroupPB scoreGroup, String deptId, String paramCode,
         LocalDateTime time, String accountId, LocalDateTime now
@@ -572,24 +558,10 @@ public class ScoreService {
         String text = scoreGroup.getGroupScoreText();
         String value = ProtoUtils.encodeMonitoringValue(MonitoringValuePB.newBuilder()
             .setValue(GenericValuePB.newBuilder().setStrVal(text)).build());
-        PatientMonitoringRecord existing = pmrRepo
-            .findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(pid, paramCode, time)
-            .orElse(null);
-        if (existing != null) {
-            log.info("Soft deleting existing monitoring record for pid={}, paramCode={}, time={}",
-                pid, paramCode, time);
-            existing.setIsDeleted(true);
-            existing.setDeleteReason("replaced by new score record");
-            existing.setDeletedBy(accountId);
-            existing.setDeletedAt(now);
-            // 先执行旧行软删除，再 INSERT，满足 PostgreSQL 活动记录的部分唯一索引。
-            pmrRepo.saveAndFlush(existing);
-        }
-        pmrRepo.save(PatientMonitoringRecord.builder()
+        return recordWriter.saveScoreRecord(PatientMonitoringRecord.builder()
             .pid(pid).deptId(deptId).monitoringParamCode(paramCode).effectiveTime(time)
             .paramValue(value).paramValueStr(text).source("").note(scoreGroup.getNote())
             .modifiedBy(accountId).modifiedAt(now).isDeleted(false).build());
-        return true;
     }
 
     private void invalidateReports(
@@ -728,7 +700,7 @@ public class ScoreService {
     private final PatientNursingReportInvalidationService pnrUtils;
     private final PatientScoreRepository patientScoreRepo;
     private final MonMetaReader monMetaReader;
-    private final PatientMonitoringRecordRepository pmrRepo;
+    private final PatientRecordWriter recordWriter;
     private final ScoreReader scoreReader;
     private final SnapshotService snapshotService;
     private final LockExecutor lockExecutor;

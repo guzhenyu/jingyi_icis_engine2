@@ -8,7 +8,9 @@ import java.util.Objects;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringGroupsReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringGroupsResp;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringRecordsReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringRecordsResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
@@ -18,6 +20,7 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordPreparer;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientService;
 import com.jingyicare.jingyi_icis_engine.service.reports.MonitoringReportGenerator;
 import com.jingyicare.jingyi_icis_engine.service.reports.MonitoringReportRequest;
@@ -58,21 +61,41 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
     public MonitoringReportResult generate(MonitoringReportRequest request) {
         if (request.isBalanceReport()) return generateBalanceReport(request);
 
+        GetPatientMonitoringRecordsReq recordsReq = recordsRequest(request);
+        GetPatientMonitoringGroupsReq groupsReq = GetPatientMonitoringGroupsReq.newBuilder()
+            .setPid(recordsReq.getPid())
+            .setDeptId(recordsReq.getDeptId())
+            .setGroupType(recordsReq.getGroupType())
+            .setQueryStartIso8601(recordsReq.getQueryStartIso8601())
+            .setQueryEndIso8601(recordsReq.getQueryEndIso8601())
+            .build();
         GetPatientMonitoringGroupsResp groupsResp =
-            patientMonMetaService
-                .getPatientMonitoringGroupsForNursingReport(request.getRawRequestJson());
+            patientMonMetaService.getPatientMonitoringGroupsForNursingReport(groupsReq);
         if (groupsResp.getRt().getCode() != StatusCode.OK.ordinal()) {
             return new MonitoringReportResult(groupsResp.getRt(), 0);
         }
 
         Pair<StatusCode, PatientMonitoringService.PreparedMonitoringRecordsQuery> prepared =
-            patientMonitoringService.prepareMonitoringRecordsQuery(request.getRawRequestJson());
+            patientMonitoringService.prepareMonitoringRecordsQuery(recordsReq);
         if (prepared.getFirst() != StatusCode.OK) {
             ReturnCode rt = ReturnCodeUtils.getReturnCode(statusCodeMsgs, prepared.getFirst());
             return new MonitoringReportResult(rt, 0);
         }
 
         return buildReportWithLocks(request, groupsResp, prepared.getSecond(), null);
+    }
+
+    private GetPatientMonitoringRecordsReq recordsRequest(MonitoringReportRequest request) {
+        return GetPatientMonitoringRecordsReq.newBuilder()
+            .setPid(request.getPid())
+            .setDeptId(request.getDeptId())
+            .setGroupType(request.getGroupType())
+            .setQueryStartIso8601(TimeUtils.toIso8601StringWithNanos(
+                request.getQueryStartUtc(), "UTC"))
+            .setQueryEndIso8601(TimeUtils.toIso8601StringWithNanos(
+                request.getQueryEndUtc(), "UTC"))
+            .setPreparation(MonitoringRecordPreparer.MEDICATION_ONLY)
+            .build();
     }
 
     private MonitoringReportResult generateBalanceReport(MonitoringReportRequest request) {
@@ -100,8 +123,7 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
         if (timeRange != StatusCode.OK) return error(timeRange);
 
         Pair<StatusCode, PatientMonitoringService.PreparedMonitoringRecordsQuery> prepared =
-            patientMonitoringService.prepareBalanceRecordsForStatsDay(request.getRawRequestJson(),
-                day);
+            patientMonitoringService.prepareBalanceRecordsForStatsDay(recordsRequest(request), day);
         if (prepared.getFirst() != StatusCode.OK) return error(prepared.getFirst());
 
         PatientMonitoringService.PreparedMonitoringRecordsQuery query = prepared.getSecond();
@@ -121,8 +143,12 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
         if (query.groupType() == MonEnums.GROUP_TYPE_BALANCE) {
             lockKeys.add(LockKeys.patientNursingReport(patientId));
         }
-        return lockExecutor.execute(lockKeys,
-            () -> buildReport(request, groupsResp, query, balanceDay));
+        try {
+            return lockExecutor.execute(lockKeys,
+                () -> buildReport(request, groupsResp, query, balanceDay));
+        } catch (MonitoringRecordPreparer.PreparationFailure e) {
+            return error(e.status());
+        }
     }
 
     private MonitoringReportResult buildReport(

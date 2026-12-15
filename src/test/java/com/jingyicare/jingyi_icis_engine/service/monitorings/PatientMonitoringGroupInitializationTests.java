@@ -30,6 +30,8 @@ import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringGro
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringGroupsReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringGroupsResp;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringRecordsReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.MonitoringRecordPreparationPB;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.SyncPatientMonitoringGroupsFromDeptReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.UpdatePatientMonitoringGroupReq;
@@ -103,7 +105,7 @@ class PatientMonitoringGroupInitializationTests extends TestsBase {
             .getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertCurrentBindingsAndCustomParam();
         GetPatientMonitoringGroupsResp response =
-            service.getPatientMonitoringGroupsForNursingReport(queryRequest(DEPT));
+            service.getPatientMonitoringGroupsForNursingReport(groupsRequest(DEPT));
         assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertThat(response.getMonitoringGroupList()).hasSize(1);
         assertThat(response.getMonitoringGroup(0).getParamList())
@@ -136,7 +138,7 @@ class PatientMonitoringGroupInitializationTests extends TestsBase {
 
     @Test
     void firstRecordsQueryRejectsAnotherDepartmentWithoutInitializingItsGroups() {
-        assertThat(recordService.getPatientMonitoringRecords(queryRequest(OTHER_DEPT))
+        assertThat(recordService.getPatientMonitoringRecords(recordsRequest(OTHER_DEPT))
             .getRt().getCode()).isEqualTo(StatusCode.PATIENT_DEPT_MISMATCH_VALUE);
         assertThat(patientGroups.findByPid(pid)).isEmpty();
         assertThat(patientParams.findByPidAndIsDeleted(pid, false)).isEmpty();
@@ -165,7 +167,7 @@ class PatientMonitoringGroupInitializationTests extends TestsBase {
         assertThat(patientGroups.findByDeptMonitoringGroupIdAndPidAndIsDeletedFalse(
             currentGroup.getId(), pid)).isEmpty();
         GetPatientMonitoringGroupsResp response =
-            service.getPatientMonitoringGroupsForNursingReport(queryRequest(DEPT));
+            service.getPatientMonitoringGroupsForNursingReport(groupsRequest(DEPT));
         assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertThat(response.getMonitoringGroupList()).hasSize(1);
         assertThat(response.getMonitoringGroup(0).getId()).isEqualTo(monitoringGroup.getId());
@@ -191,7 +193,7 @@ class PatientMonitoringGroupInitializationTests extends TestsBase {
         assertThat(patientParams.findByPatientMonitoringGroupIdInAndIsDeletedFalse(newIds))
             .isEmpty();
         GetPatientMonitoringGroupsResp response =
-            service.getPatientMonitoringGroupsForNursingReport(queryRequest(DEPT));
+            service.getPatientMonitoringGroupsForNursingReport(groupsRequest(DEPT));
         assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertThat(response.getMonitoringGroup(0).getParamList())
             .extracting(MonitoringParamPB::getCode).containsExactly(DEFAULT_CODE);
@@ -230,10 +232,10 @@ class PatientMonitoringGroupInitializationTests extends TestsBase {
                 try {
                     return switch (operation) {
                         case GET_GROUPS -> service
-                            .getPatientMonitoringGroupsForNursingReport(queryRequest(DEPT))
+                            .getPatientMonitoringGroupsForNursingReport(groupsRequest(DEPT))
                             .getRt().getCode();
                         case GET_RECORDS -> recordService
-                            .getPatientMonitoringRecords(queryRequest(DEPT)).getRt().getCode();
+                            .getPatientMonitoringRecords(recordsRequest(DEPT)).getRt().getCode();
                         case UPDATE -> service.updatePatientMonitoringGroup(updateRequest)
                             .getRt().getCode();
                         case SYNC_FROM_DEPT -> service.syncPatientMonitoringGroupsFromDept(
@@ -291,7 +293,7 @@ class PatientMonitoringGroupInitializationTests extends TestsBase {
                 ready.countDown();
                 try {
                     await(start);
-                    return service.getPatientMonitoringGroupsForNursingReport(queryRequest(DEPT));
+                    return service.getPatientMonitoringGroupsForNursingReport(groupsRequest(DEPT));
                 } finally {
                     SecurityContextHolder.clearContext();
                 }
@@ -354,11 +356,22 @@ class PatientMonitoringGroupInitializationTests extends TestsBase {
             .build());
     }
 
-    private String queryRequest(String deptId) {
-        return ProtoUtils.protoToJson(GetPatientMonitoringGroupsReq.newBuilder().setPid(pid)
+    private GetPatientMonitoringGroupsReq groupsRequest(String deptId) {
+        return GetPatientMonitoringGroupsReq.newBuilder().setPid(pid)
             .setDeptId(deptId).setGroupType(MonEnums.GROUP_TYPE_MONITORING)
             .setQueryStartIso8601("2026-11-19T00:00:00Z")
-            .setQueryEndIso8601("2026-11-19T01:00:00Z").build());
+            .setQueryEndIso8601("2026-11-19T01:00:00Z").build();
+    }
+
+    private String recordsRequest(String deptId) {
+        GetPatientMonitoringGroupsReq query = groupsRequest(deptId);
+        return ProtoUtils.protoToJson(GetPatientMonitoringRecordsReq.newBuilder()
+            .setPid(query.getPid()).setDeptId(query.getDeptId()).setGroupType(query.getGroupType())
+            .setQueryStartIso8601(query.getQueryStartIso8601())
+            .setQueryEndIso8601(query.getQueryEndIso8601())
+            .setPreparation(MonitoringRecordPreparationPB.newBuilder()
+                .setSyncDeviceData(false).setSyncMedicationIntake(true))
+            .build());
     }
 
     private static void authenticate() {

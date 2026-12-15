@@ -34,7 +34,8 @@ import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationExecutionR
 import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationOrderGroup;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DelExeRecordReq;
-import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringGroupsReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringRecordsReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.MonitoringRecordPreparationPB;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.RevertDeletedExeRecordReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.SaveOrderExeActionReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
@@ -161,9 +162,11 @@ class MedicationOrderLockTests extends TestsBase {
     void monitoringQueryWaitsForThePatientMedicationLock() throws Exception {
         MedicationExecutionRecord record = createExecutionRecord();
         String lockKey = LockKeys.medicationOrderGroup(record.getPatientId());
-        String request = ProtoUtils.protoToJson(GetPatientMonitoringGroupsReq.newBuilder()
+        String request = ProtoUtils.protoToJson(GetPatientMonitoringRecordsReq.newBuilder()
             .setPid(record.getPatientId()).setDeptId(DEPT_ID)
             .setGroupType(MonEnums.GROUP_TYPE_BALANCE)
+            .setPreparation(MonitoringRecordPreparationPB.newBuilder()
+                .setSyncDeviceData(false).setSyncMedicationIntake(true))
             .setQueryStartIso8601(TimeUtils.toIso8601String(PLAN_TIME, "UTC"))
             .setQueryEndIso8601(TimeUtils.toIso8601String(PLAN_TIME.plusHours(1), "UTC"))
             .build());

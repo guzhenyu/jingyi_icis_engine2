@@ -4,6 +4,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.LocalDateTime;
@@ -61,7 +62,7 @@ public final class PatientMonitoringRecordJdbc {
         }
     }
 
-    public static int deleteActiveInClosedRange(
+    public static int deleteMedicationInClosedRange(
         Connection conn, long pid, String paramCode, LocalDateTime start, LocalDateTime end,
         String deletedBy, LocalDateTime deletedAt, String reason
     ) throws SQLException {
@@ -69,7 +70,7 @@ public final class PatientMonitoringRecordJdbc {
             UPDATE patient_monitoring_records
             SET is_deleted = true, delete_reason = ?, deleted_at = ?, deleted_by = ?
             WHERE pid = ? AND monitoring_param_code = ? AND effective_time >= ?
-                AND effective_time <= ? AND is_deleted = false
+                AND effective_time <= ? AND is_deleted = false AND source = 'medication'
             """)) {
             ps.setString(1, reason);
             ps.setTimestamp(2, Timestamp.valueOf(deletedAt));
@@ -86,26 +87,24 @@ public final class PatientMonitoringRecordJdbc {
         throws SQLException {
         try (PreparedStatement ps = conn.prepareStatement(SOFT_DELETE_SQL)) {
             bindSoftDelete(ps, record);
-            ps.executeUpdate();
+            requireUpdatedRow(ps.executeUpdate());
         }
     }
 
-    public static void insert(Connection conn, PatientMonitoringRecord record, boolean returnId)
+    public static void insert(Connection conn, PatientMonitoringRecord record)
         throws SQLException {
-        try (PreparedStatement ps = returnId
-            ? conn.prepareStatement(INSERT_SQL, new String[] {"id"})
-            : conn.prepareStatement(INSERT_SQL)) {
+        try (PreparedStatement ps = conn.prepareStatement(INSERT_SQL, new String[] {"id"})) {
             bindInsert(ps, record);
             ps.executeUpdate();
-            if (returnId) {
-                try (ResultSet keys = ps.getGeneratedKeys()) {
-                    if (!keys.next()) {
-                        throw new SQLException("插入记录失败，未能获取生成的ID");
-                    }
-                    record.setId(keys.getLong("id"));
-                }
+            try (ResultSet keys = ps.getGeneratedKeys()) {
+                if (!keys.next()) throw new SQLException("插入监护记录未返回 ID");
+                record.setId(keys.getLong("id"));
             }
         }
+    }
+
+    private static void requireUpdatedRow(int affected) throws SQLException {
+        if (affected != 1) throw new SQLException("监护记录软删除失败，影响行数 " + affected);
     }
 
     public static void applyChanges(
@@ -117,7 +116,9 @@ public final class PatientMonitoringRecordJdbc {
                     bindSoftDelete(ps, record);
                     ps.addBatch();
                 }
-                ps.executeBatch();
+                for (int affected : ps.executeBatch()) {
+                    if (affected != Statement.SUCCESS_NO_INFO) requireUpdatedRow(affected);
+                }
             }
         }
         if (!adds.isEmpty()) {
@@ -187,7 +188,7 @@ public final class PatientMonitoringRecordJdbc {
     private static final String SOFT_DELETE_SQL = """
         UPDATE patient_monitoring_records
         SET is_deleted = TRUE, delete_reason = ?, deleted_by = ?, deleted_at = ?
-        WHERE id = ?
+        WHERE id = ? AND is_deleted = false
         """;
 
     private static final String INSERT_SQL = """

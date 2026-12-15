@@ -368,7 +368,8 @@ enum StatusCode {
     MEDICATION_CATALOG_DELETED = 327; // 药品已停用，需由管理员恢复
     NURSING_ORDER_FREQUENCY_IN_USE = 328; // 频次已被未删除的护嘱引用
     NURSING_ORDER_TEMPLATE_FREQUENCY_IN_USE = 329; // 频次已被有效的护嘱模板引用
-    LAST_CODE = 330;
+    MEDICATION_INTAKE_READ_ONLY = 330; // 自动用药入量只能由用药执行生成
+    LAST_CODE = 331;
 }
 
 /*****************************************************************************
@@ -2151,7 +2152,8 @@ message GetPatientMonitoringGroupsReq {
     int32 group_type = 3;
     string query_start_iso8601 = 4;
     string query_end_iso8601 = 5;
-    bool sync_device_data = 6;  // 是否同步设备数据
+    reserved 6;
+    reserved "sync_device_data";
 }
 
 message GetPatientMonitoringGroupsResp {
@@ -2182,9 +2184,24 @@ message SyncPatientMonitoringGroupsFromDeptReq {
 
 /*
  * /api/monitoring/getpatientmonitoringrecords
- *  input: GetPatientMonitoringGroupsReq
+ *  input: GetPatientMonitoringRecordsReq
  *  output: GetPatientMonitoringRecordsResp
  */
+message GetPatientMonitoringRecordsReq {
+    int64 pid = 1;
+    string dept_id = 2;
+    int32 group_type = 3;
+    string query_start_iso8601 = 4;
+    string query_end_iso8601 = 5;
+    MonitoringRecordPreparationPB preparation = 6;  // 必传，空对象表示不补写
+}
+
+// 仅控制查询前的补写，关闭补写仍返回已保存的记录。
+message MonitoringRecordPreparationPB {
+    bool sync_device_data = 1;
+    bool sync_medication_intake = 2;  // 仅计算已有给药执行的入量
+}
+
 message GetPatientMonitoringRecordsResp {
     shared.ReturnCode rt = 1;
     repeated config.MonitoringGroupRecordsPB group_records = 2;

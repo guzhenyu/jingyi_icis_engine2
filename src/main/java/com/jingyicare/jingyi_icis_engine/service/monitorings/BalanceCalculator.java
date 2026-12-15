@@ -487,79 +487,6 @@ public class BalanceCalculator {
         return summaryRecord.getRecordValueList();
     }
 
-    public List<MonitoringGroupRecordsPB> getNonBalanceGroupRecordsList(GetGroupRecordsListArgs args) {
-        List<PatientMonitoringRecord> recordList = args.recordList;
-        if (recordList == null || recordList.isEmpty()) return new ArrayList<>();
-        Map<String /*param_code*/, List<PatientMonitoringRecord>> recordsMap =
-             recordList.stream().collect(Collectors.groupingBy(
-                PatientMonitoringRecord::getMonitoringParamCode,
-                Collectors.collectingAndThen(
-                    Collectors.toList(),
-                    list -> list.stream()
-                        .sorted(Comparator.comparing(PatientMonitoringRecord::getEffectiveTime))
-                        .collect(Collectors.toList())
-                )
-            ));
-
-        List<MonitoringGroupRecordsPB> groupRecordsList = new ArrayList<>();
-        for (MonitoringGroupBetaPB groupBeta : args.groupBetaList) {
-            MonitoringGroupRecordsPB groupRecords = getNonBalanceGroupRecords(
-                args.pid, args.deptId, args.startTime, args.endTime, args.modifiedBy, groupBeta, recordsMap
-            );
-            if (groupRecords != null && !groupRecords.getCodeRecordsList().isEmpty()) {
-                groupRecordsList.add(groupRecords);
-            }
-        }
-        return groupRecordsList;
-    }
-
-    public MonitoringGroupRecordsPB getNonBalanceGroupRecords(
-        Long pid, String deptId, LocalDateTime startTime/*in*/, LocalDateTime endTime/*in*/,String modifiedBy/*in*/,
-        MonitoringGroupBetaPB groupBeta/*in*/, Map<String /*param_code*/, List<PatientMonitoringRecord>> recordsMap/*in*/
-    ) {
-        // 从groupBeta提取关键参数
-        Integer deptMonGroupId = groupBeta.getId();
-        List<MonitoringParamPB> groupParamList = groupBeta.getParamList();
-
-        // 构建返回值
-        MonitoringGroupRecordsPB.Builder groupRecordsBuilder = MonitoringGroupRecordsPB.newBuilder()
-            .setDeptMonitoringGroupId(deptMonGroupId);
-        if (recordsMap == null || recordsMap.isEmpty() || groupParamList.isEmpty()) return groupRecordsBuilder.build();
-
-        // 构建组内每行观察项的值，统计每列时间的合计值
-        List<MonitoringCodeRecordsPB> codeRecordsList = new ArrayList<>();
-        for (MonitoringParamPB monParamPB : groupParamList) {
-            // 提取观察项参数
-            String paramCode = monParamPB.getCode();
-
-            // 构建一行数据
-            List<PatientMonitoringRecord> recordList = recordsMap.get(paramCode);
-            if (recordList == null || recordList.isEmpty()) continue;
-
-            MonitoringCodeRecordsPB.Builder codeRecordsBuilder = MonitoringCodeRecordsPB
-                .newBuilder().setParamCode(paramCode);
-            List<MonitoringRecordValPB> recordValPBList = new ArrayList<>();
-            for (PatientMonitoringRecord record : recordList) {
-                MonitoringValuePB monitoringValue = ProtoUtils.decodeMonitoringValue(record.getParamValue());
-                if (monitoringValue == null) continue;
-
-                recordValPBList.add(MonitoringRecordValPB.newBuilder()
-                    .setId(record.getId())
-                    .setValue(monitoringValue.getValue())
-                    .addAllValues(monitoringValue.getValuesList())
-                    .setValueStr(record.getParamValueStr())
-                    .setRecordedAtIso8601(TimeUtils.toIso8601String(record.getEffectiveTime(), ZONE_ID))
-                    .build()
-                );
-            }
-            if (recordValPBList.isEmpty()) continue;
-            codeRecordsList.add(codeRecordsBuilder.addAllRecordValue(recordValPBList).build());
-        }
-
-        if (!codeRecordsList.isEmpty()) groupRecordsBuilder.addAllCodeRecords(codeRecordsList);
-        return groupRecordsBuilder.build();
-    }
-
     // 报表已选定一个统计日，小时汇总只写该窗口，日汇总只写该日。
     @Transactional(propagation = Propagation.MANDATORY)
     public void storeGroupRecordsStats(GetGroupRecordsListArgs args, StatsDayWindow day) {
@@ -609,7 +536,7 @@ public class BalanceCalculator {
                 )
             ));
 
-        boolean transactionalWrites = mode == StatsWriteMode.MEDICATION_REBUILD;
+        boolean medicationRebuild = mode == StatsWriteMode.MEDICATION_REBUILD;
         boolean sumRecordsUpdated = false;
         for (MonitoringGroupBetaPB groupBeta : args.groupBetaList) {
             // 提取元数据
@@ -639,18 +566,14 @@ public class BalanceCalculator {
                 .build();
 
             // 存储小时合计值
-            boolean hourlySumUpdated = transactionalWrites
-                ? monitoringRecordUtils.saveBalanceSumRecordsInTransaction(
-                    args.startTime, args.endTime, args.modifiedBy, args.pid, args.deptId,
-                    hourlySumCode, hourlySumValueMeta, sumAtValMap)
-                : monitoringRecordUtils.saveBalanceSumRecords(
-                    args.startTime, args.endTime, args.modifiedBy, args.pid, args.deptId,
-                    hourlySumCode, hourlySumValueMeta, sumAtValMap);
+            boolean hourlySumUpdated = monitoringRecordUtils.saveBalanceSumRecordsInTransaction(
+                args.startTime, args.endTime, args.modifiedBy, args.pid, args.deptId,
+                hourlySumCode, hourlySumValueMeta, sumAtValMap);
             sumRecordsUpdated |= hourlySumUpdated;
 
             // 存储对应的日平衡量
             sumDailyBalanceStats(
-                args, days, hourlySumCode, hourlySumValueMeta, sumAtValMap, transactionalWrites);
+                args, days, hourlySumCode, hourlySumValueMeta, sumAtValMap, medicationRebuild);
         }
         return sumRecordsUpdated;
     }
@@ -666,7 +589,7 @@ public class BalanceCalculator {
     private void sumDailyBalanceStats(
         GetGroupRecordsListArgs args, List<StatsDayWindow> days, String hourlySumCode,
         ValueMetaPB hourlySumValueMeta, Map<LocalDateTime, GenericValuePB> sumAtValMap,
-        boolean transactionalWrites
+        boolean medicationRebuild
     ) {
         if (days.isEmpty()) return;
         String dailySumCode = switch (hourlySumCode) {
@@ -690,7 +613,7 @@ public class BalanceCalculator {
             float dailyTotal = 0;
             Collection<GenericValuePB> dayValues =
                 hourlyTotals.subMap(startUtc, true, endUtc, false).values();
-            if (!transactionalWrites && dayValues.isEmpty()) continue;
+            if (!medicationRebuild && dayValues.isEmpty()) continue;
             for (GenericValuePB value : dayValues) {
                 dailyTotal += ValueMetaUtils.convertToFloat(value, hourlySumValueMeta);
             }
@@ -703,17 +626,11 @@ public class BalanceCalculator {
         LocalDateTime endDayExclusive = TimeUtils.getDayMidnightUtc(
             lastDay.plusDays(1), ZoneId.of(ZONE_ID));
         LocalDateTime startDayUtc = days.getFirst().dayMidnightUtc();
-        if (transactionalWrites) {
-            monitoringRecordUtils.saveDailyStatsInTransaction(
-                startDayUtc, endDayExclusive, args.modifiedBy,
-                args.pid, args.deptId, dailySumCode, dailySumValueMeta, dailyTotals);
-        } else {
-            Set<LocalDateTime> selectedDays = days.stream().map(StatsDayWindow::dayMidnightUtc)
-                .collect(Collectors.toSet());
-            monitoringRecordUtils.saveDailyStatsForDates(
-                startDayUtc, endDayExclusive, args.modifiedBy,
-                args.pid, args.deptId, dailySumCode, dailySumValueMeta, dailyTotals, selectedDays);
-        }
+        Set<LocalDateTime> selectedDays = medicationRebuild ? null
+            : days.stream().map(StatsDayWindow::dayMidnightUtc).collect(Collectors.toSet());
+        monitoringRecordUtils.saveDailyStatsInTransaction(
+            startDayUtc, endDayExclusive, args.modifiedBy, args.pid, args.deptId,
+            dailySumCode, dailySumValueMeta, dailyTotals, selectedDays);
     }
 
     private enum StatsWriteMode {

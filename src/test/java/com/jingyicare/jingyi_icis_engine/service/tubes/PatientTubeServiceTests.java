@@ -691,9 +691,8 @@ public class PatientTubeServiceTests extends TestsBase {
             .setQueryStartIso8601(TimeUtils.toIso8601String(queryStart, ZONE_ID))
             .setQueryEndIso8601(TimeUtils.toIso8601String(queryEnd, ZONE_ID))
             .build();
-        String patientMonitoringReqJson = ProtoUtils.protoToJson(patientMonitoringReq);
         GetPatientMonitoringGroupsResp monitoringResp = patientMonMetaService
-            .getPatientMonitoringGroupsForNursingReport(patientMonitoringReqJson);
+            .getPatientMonitoringGroupsForNursingReport(patientMonitoringReq);
         assertThat(monitoringResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
 
         // 确认引流管存在
