@@ -23,6 +23,7 @@ import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.entity.users.RbacDepartment;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.MonitoringRecordPreparationPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosageGroupPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosagePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
@@ -47,6 +48,7 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.Recor
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
+import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
@@ -96,6 +98,8 @@ class BalanceSnapshotReaderTests extends TestsBase {
         jdbc.update("DELETE FROM medication_order_groups WHERE patient_id = ?", pid);
         jdbc.update("DELETE FROM administration_routes WHERE dept_id = ?", DEPT);
         jdbc.update("DELETE FROM balance_stats_shifts WHERE dept_id = ?", DEPT);
+        jdbc.update("DELETE FROM dept_system_settings WHERE dept_id = ? AND function_id = ?",
+            DEPT, SettingsStore.GET_MEDICAL_ORDER_SETTINGS);
         patients.deleteById(pid);
     }
 
@@ -104,8 +108,11 @@ class BalanceSnapshotReaderTests extends TestsBase {
         LocalDateTime hour = at(DAY, 10);
         PatientMonitoringRecord manual = save(MANUAL, "", hour, 5);
         PatientMonitoringRecord stored = save(INFUSION, "medication", hour, 11);
-        pump(hour, 60, false);
-        pump(hour.plusMinutes(1), 120, true);
+        pump(hour, 60);
+        pump(hour.plusMinutes(1), 120, "另一个药液");
+        MedOrderGroupSettingsPB initial = settings.getMedOrderGroupSettingsPB(DEPT);
+        settings.saveMedOrderGroupSettingsPB(DEPT, initial.toBuilder()
+            .addMedicationNamesExcludedFromBalanceIn("另一个药液").build(), "admin");
 
         BalanceQuery sync = query(hour, hour.plusHours(1), true);
         BalanceCalculationInput first = read(sync, hour.plusMinutes(20));
@@ -116,6 +123,13 @@ class BalanceSnapshotReaderTests extends TestsBase {
         assertThat(snapshot(DAY).getMedicationExecutionsList()).hasSize(2);
         assertThat(intakeMl(read(sync, hour.plusMinutes(30))))
             .isEqualTo(35);
+
+        // 取消排除后，同一截止时间下复用原始执行快照，第二笔 29 分钟的 58 ml 重新计入。
+        PatientSnapshotPB saved = snapshot(DAY);
+        settings.saveMedOrderGroupSettingsPB(DEPT, initial, "admin");
+        assertThat(intakeMl(read(sync, hour.plusMinutes(30)))).isEqualTo(93);
+        assertThat(snapshot(DAY).getMedicationExecutionsList())
+            .isEqualTo(saved.getMedicationExecutionsList());
 
         BalanceQuery noSync = query(hour, hour.plusHours(1), false);
         BalanceCalculationInput previous = read(noSync, hour.plusMinutes(35));
@@ -134,7 +148,7 @@ class BalanceSnapshotReaderTests extends TestsBase {
     void invalidCachedHourFailsInsteadOfCountingZeroAndRollsBackTheOtherDay() {
         LocalDateTime hour = at(DAY, 10);
         LocalDateTime cutoff = hour.plusMinutes(20);
-        pump(hour, 60, false);
+        pump(hour, 60);
         read(query(hour, hour.plusHours(1), true), cutoff);
         PatientSnapshotPB.Builder invalid = snapshot(DAY).toBuilder();
         invalid.getMedicationExecutionsBuilder(0).getHourlyIntakeBuilder()
@@ -155,7 +169,7 @@ class BalanceSnapshotReaderTests extends TestsBase {
     @Test
     void preservesStoredAndReplayedHoursForTheSameCompletedExecution() {
         LocalDateTime hour = at(DAY, 10);
-        long id = pump(hour, 60, false);
+        long id = pump(hour, 60);
         LocalDateTime end = hour.plusMinutes(20);
         jdbc.update("UPDATE medication_execution_records SET end_time = ? WHERE id = ?", end, id);
         jdbc.update("""
@@ -192,8 +206,8 @@ class BalanceSnapshotReaderTests extends TestsBase {
         shift(tomorrow, 6);
         LocalDateTime hour = at(tomorrow, 7);
         PatientMonitoringRecord manual = save(MANUAL, "", hour, 5);
-        pump(hour, 60, false);
-        pump(hour.plusMinutes(10), 60, false);
+        pump(hour, 60);
+        pump(hour.plusMinutes(10), 60);
         BalanceQuery request = query(hour, hour.plusHours(1), true);
         assertThat(request.statsDays()).hasSize(2);
         BalanceCalculationInput input = read(request, hour.plusMinutes(20));
@@ -216,7 +230,7 @@ class BalanceSnapshotReaderTests extends TestsBase {
         shift(tomorrow, 10);
         LocalDateTime hour = at(tomorrow, 9);
         save(MANUAL, "", hour, 5);
-        pump(hour, 60, false);
+        pump(hour, 60);
         BalanceQuery request = query(hour.minusHours(2), hour.plusHours(2), true);
         assertThat(request.statsDays()).hasSize(2);
         BalanceCalculationInput input = read(request, hour.plusMinutes(20));
@@ -234,7 +248,7 @@ class BalanceSnapshotReaderTests extends TestsBase {
         LocalDate tomorrow = DAY.plusDays(1);
         shift(tomorrow, 10);
         LocalDateTime hour = at(tomorrow, 9);
-        pump(hour, 60, false);
+        pump(hour, 60);
         BalanceQuery request = query(hour.minusMinutes(30), hour.plusMinutes(15), true);
         assertThat(request.statsDays()).isEmpty();
         // 整点实记按桶起点归属。09:00 在查询范围内，应取截至 09:20 的整桶值。
@@ -276,7 +290,7 @@ class BalanceSnapshotReaderTests extends TestsBase {
     void historicalManualIntakeAtTheExactHourTakesPrecedenceOverAutomaticMedication() {
         LocalDateTime hour = at(DAY, 10);
         PatientMonitoringRecord manual = save(INFUSION, "", hour, 7);
-        pump(hour, 60, false);
+        pump(hour, 60);
         BalanceSnapshotReader.Result result = readResult(
             query(hour, hour.plusHours(1), true), hour.plusMinutes(20));
         assertThat(result.medicationHours()).singleElement().satisfies(detail ->
@@ -357,9 +371,13 @@ class BalanceSnapshotReaderTests extends TestsBase {
             .unit("ml").modifiedBy("admin").modifiedAt(time).build());
     }
 
-    private long pump(LocalDateTime start, double rate, boolean excluded) {
+    private long pump(LocalDateTime start, double rate) {
+        return pump(start, rate, "测试药液");
+    }
+
+    private long pump(LocalDateTime start, double rate, String name) {
         MedicationDosageGroupPB dosage = MedicationDosageGroupPB.newBuilder()
-            .addMd(MedicationDosagePB.newBuilder().setName("测试药液").setIntakeVolMl(500))
+            .addMd(MedicationDosagePB.newBuilder().setName(name).setIntakeVolMl(500))
             .build();
         long group = jdbc.queryForObject("""
             INSERT INTO medication_order_groups
@@ -374,9 +392,9 @@ class BalanceSnapshotReaderTests extends TestsBase {
             INSERT INTO medication_execution_records
                 (medication_order_group_id, his_order_group_id, patient_id, plan_time,
                  start_time, is_continuous, is_deleted, user_touched,
-                 excluded_from_balance_in, create_account_id, created_at)
-            VALUES (?, 'balance-test', ?, ?, ?, TRUE, FALSE, TRUE, ?, 'admin', ?) RETURNING id
-            """, Long.class, group, pid, start, start, excluded, start);
+                 create_account_id, created_at)
+            VALUES (?, 'balance-test', ?, ?, ?, TRUE, FALSE, TRUE, 'admin', ?) RETURNING id
+            """, Long.class, group, pid, start, start, start);
         jdbc.update("""
             INSERT INTO medication_execution_actions
                 (medication_execution_record_id, create_account_id, created_at, action_type,
@@ -404,6 +422,7 @@ class BalanceSnapshotReaderTests extends TestsBase {
     @Autowired private BalanceSnapshotReader reader;
     @Autowired private BalanceRecordMapper mapper;
     @Autowired private MedicationIntakeService intakeService;
+    @Autowired private SettingsStore settings;
     private long pid;
     private List<MonitoringGroupBetaPB> groups;
 }

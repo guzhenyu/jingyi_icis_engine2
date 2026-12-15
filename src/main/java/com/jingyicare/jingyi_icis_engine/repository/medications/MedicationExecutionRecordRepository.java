@@ -152,16 +152,14 @@ public interface MedicationExecutionRecordRepository extends JpaRepository<Medic
         @Param("patientId") long patientId, @Param("startUtc") LocalDateTime startUtc,
         @Param("endUtc") LocalDateTime endUtc, @Param("snapshotAt") LocalDateTime snapshotAt);
 
-    interface BalanceDecision {
+    interface ActualExecution {
         long getExecutionId();
         long getOrderGroupId();
-        Boolean getExcludedFromBalanceIn();
     }
 
     // 已被覆盖的医嘱组仍可能有实际执行。兼容历史上只有起止时间或只有动作的记录。
     @Query("""
-        SELECT r.id AS executionId, g.id AS orderGroupId,
-               r.excludedFromBalanceIn AS excludedFromBalanceIn
+        SELECT r.id AS executionId, g.id AS orderGroupId
         FROM MedicationExecutionRecord r
         JOIN MedicationOrderGroup g ON g.id = r.medicationOrderGroupId
         WHERE r.patientId = :pid AND g.patientId = :pid AND r.isDeleted = false
@@ -170,7 +168,7 @@ public interface MedicationExecutionRecordRepository extends JpaRepository<Medic
                SELECT 1 FROM MedicationExecutionAction a
                WHERE a.medicationExecutionRecordId = r.id AND a.isDeleted = false))
         """)
-    List<BalanceDecision> findActualBalanceDecisions(
+    List<ActualExecution> findActualExecutions(
         @Param("pid") long pid, @Param("ids") Set<Long> ids);
 
     @Query(value = """

@@ -292,11 +292,6 @@ public class MedicationManualOrderCommand {
                 medExeRec.setEndTime(finishTime);
             }
         }
-        // 手工开单可同时登记首个动作，只有计划、尚未执行的医嘱留待首次登记。
-        if (!newlyAddedActions.isEmpty()) {
-            medExeRec.setExcludedFromBalanceIn(
-                intakeService.excludeFromBalanceIn(deptId, req.getDosageGroup()));
-        }
         // 更新给药通道（如果有）
         if (!StrUtils.isBlank(req.getMedicationChannelName())) {
             medExeRec.setMedicationChannel(req.getMedicationChannel());

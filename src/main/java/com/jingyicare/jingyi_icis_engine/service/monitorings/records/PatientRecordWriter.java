@@ -319,6 +319,16 @@ public class PatientRecordWriter {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
+    public void deleteMedicationHours(
+        long pid, Map<String, Set<LocalDateTime>> hoursByCode, String accountId
+    ) {
+        if (hoursByCode.isEmpty()) return;
+        PatientMonitoringRecordJdbc.deleteMedicationHours(
+            jdbc, pid, hoursByCode, accountId, TimeUtils.getNowUtc(),
+            MonitoringRecordUtils.DELETED_REASON_DELETED);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
     public void deleteMedicationRecords(
         Long pid, String code, LocalDateTime start, LocalDateTime end, String accountId
     ) {

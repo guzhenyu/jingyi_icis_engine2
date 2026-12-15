@@ -28,7 +28,7 @@ import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.Admi
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
-/** 沿用执行快照的实际量，按首次登记的排除决定与当前途径映射计算药液，不写回。 */
+/** 沿用执行快照的实际量，按当前科室排除名单与途径映射计算药液，不写回。 */
 @Component
 @RequiredArgsConstructor
 public class BalanceMedicationReader {

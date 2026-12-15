@@ -506,12 +506,23 @@ class MedicationIntakeRescheduleTests extends TestsBase {
             .effectiveTime(hour).source(source).paramValue(ProtoUtils.encodeMonitoringValue(value))
             .paramValueStr("30").unit("ml").modifiedAt(DAY).modifiedBy("admin").build());
 
-        long recordId = newExecution(false, 100);
+        String name = "与历史记录冲突的测试药";
+        long recordId = newExecution(false, 100, List.of(name));
         MedicationExecutionRecordViewPB execution =
             saveAction(recordId, 0, ACTION_TYPE_COMPLETE, at(14, 21), 20, 0);
         assertThat(statRepo.findByExeRecordId(recordId))
             .extracting(MedicationExecutionRecordStat::getConsumedMl).containsExactly(20.0);
         assertBalance(Map.of(hour, 30.0));
+
+        MedOrderGroupSettingsPB initial = settingsStore.getMedOrderGroupSettingsPB(DEPT_ID);
+        try {
+            setExclusions(initial.toBuilder()
+                .addMedicationNamesExcludedFromBalanceIn(name).build());
+            assertRefreshedBalance(Map.of(hour, 30.0));
+            assertThat(monitoringRepo.findById(original.getId())).contains(original);
+        } finally {
+            setExclusions(initial);
+        }
 
         withdrawAction(execution);
         assertBalance(Map.of(hour, 30.0));
@@ -582,65 +593,153 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     }
 
     @Test
-    void firstActionFreezesExclusionEvenWhenBackfilledIntoTheSameHour() {
-        String name = "排除规则测试药";
-        long old = newExecution(false, 300, List.of(name));
-        long planned = newExecution(false, 300, List.of(name));
-        saveAction(old, 0, ACTION_TYPE_COMPLETE, at(14, 21), 100, 0);
-        assertThat(recordRepo.findById(old).orElseThrow().getExcludedFromBalanceIn()).isFalse();
-        assertThat(recordRepo.findById(planned).orElseThrow().getExcludedFromBalanceIn()).isNull();
+    void excludingTheOnlyMedicationClearsHourlyAndDailyTotalsOnSync() {
+        String name = "独占整点测试药";
+        LocalDateTime hour = at(14, 0);
+        long id = newExecution(false, 300, List.of(name));
+        saveAction(id, 0, ACTION_TYPE_COMPLETE, hour, 100, 0);
+        assertBalance(Map.of(hour, 100.0));
+        PatientMonitoringRecord original = monitoringRepo
+            .findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
+                patient.getId(), "intravenous_intake", hour).orElseThrow();
+        assertThat(original.getSource()).isEqualTo("medication");
+
         MedOrderGroupSettingsPB initial = settingsStore.getMedOrderGroupSettingsPB(DEPT_ID);
         try {
             setExclusions(initial.toBuilder()
                 .addMedicationNamesExcludedFromBalanceIn(name).build());
-            assertBalance(Map.of(at(14, 0), 100.0));
-            MedicationExecutionRecordViewPB excluded = saveAction(
-                planned, 0, ACTION_TYPE_COMPLETE, at(14, 12), 50, 0);
-            assertThat(recordRepo.findById(planned).orElseThrow().getExcludedFromBalanceIn())
-                .isTrue();
-            saveAction(newExecution(false, 100), 0, ACTION_TYPE_COMPLETE, at(14, 35), 20, 0);
-            assertBalance(Map.of(at(14, 0), 120.0));
+            // 关闭同步时只读已有药液，开启后清除整点及日合计，不能写成实记零。
+            readBalance(false);
+            assertStoredBalance(Map.of(hour, 100.0));
+            assertRefreshedBalance(Map.of());
+            assertDailyIntake(Map.of());
+            PatientMonitoringRecord deleted =
+                monitoringRepo.findById(original.getId()).orElseThrow();
+            assertThat(deleted.getIsDeleted()).isTrue();
+            assertThat(deleted.getDeleteReason())
+                .isEqualTo(MonitoringRecordUtils.DELETED_REASON_DELETED);
+            assertThat(deleted.getDeletedBy()).isNotBlank();
+            assertThat(deleted.getDeletedAt()).isNotNull();
+            assertThat(deleted.getParamValue()).isEqualTo(original.getParamValue());
 
+            DerivedRows cleared = readDerivedRows(patient.getId());
+            assertRefreshedBalance(Map.of());
+            assertThat(readDerivedRows(patient.getId())).isEqualTo(cleared);
+        } finally {
             setExclusions(initial);
-            MedicationExecutionRecordViewPB edited = saveAction(
-                planned, lastActionId(excluded), ACTION_TYPE_COMPLETE, at(14, 10), 65, 0);
-            assertBalance(Map.of(at(14, 0), 120.0));
+        }
+        assertRefreshedBalance(Map.of(hour, 100.0));
+        assertDailyIntake(Map.of(reportMidnight(hour), 100.0));
+        assertThat(monitoringRepo.findById(original.getId()).orElseThrow().getIsDeleted()).isTrue();
+    }
 
-            withdrawAction(edited);
-            assertThat(recordRepo.findById(planned).orElseThrow().getExcludedFromBalanceIn())
-                .isNull();
-            saveAction(planned, 0, ACTION_TYPE_COMPLETE, at(14, 10), 65, 0);
-            assertBalance(Map.of(at(14, 0), 185.0));
+    @Test
+    void exclusionOnlyClearsTheAffectedCodeAndHour() {
+        String name = "限定清理范围测试药";
+        LocalDateTime hour = at(14, 0);
+        long id = newExecution(false, 300, List.of(name));
+        saveAction(id, 0, ACTION_TYPE_COMPLETE, hour, 100, 0);
+        PatientMonitoringRecord original = monitoringRepo
+            .findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
+                patient.getId(), "intravenous_intake", hour).orElseThrow();
+        // 同一统计日中还有无法从本次执行重建的自动药液，不能按整日、整列或整行清空。
+        PatientMonitoringRecord otherHour = monitoringRepo.save(original.toBuilder()
+            .id(null).effectiveTime(hour.plusHours(1)).build());
+        PatientMonitoringRecord otherCode = monitoringRepo.save(original.toBuilder()
+            .id(null).monitoringParamCode("gastric_intake").build());
+
+        MedOrderGroupSettingsPB initial = settingsStore.getMedOrderGroupSettingsPB(DEPT_ID);
+        try {
+            setExclusions(initial.toBuilder()
+                .addMedicationNamesExcludedFromBalanceIn(name).build());
+            readBalance();
+            assertThat(monitoringRepo.findById(original.getId()).orElseThrow().getIsDeleted())
+                .isTrue();
+            assertThat(monitoringRepo.findById(otherHour.getId())).contains(otherHour);
+            assertThat(monitoringRepo.findById(otherCode.getId())).contains(otherCode);
         } finally {
             setExclusions(initial);
         }
     }
 
     @Test
-    void runningInfusionKeepsItsDecisionUntilCompletion() {
+    void explicitZeroFromAnotherMedicationRemainsARecordedHour() {
+        String name = "排除后保留零量测试药";
+        LocalDateTime hour = at(14, 0);
+        long id = newExecution(false, 300, List.of(name));
+        long other = newExecution(false, 100);
+        saveAction(id, 0, ACTION_TYPE_COMPLETE, hour, 100, 0);
+        saveAction(other, 0, ACTION_TYPE_COMPLETE, hour.plusMinutes(10), 20, 0);
+        // 已完成执行优先读取已保存的小时消耗量，零量也是一条有效统计。
+        MedicationExecutionRecordStat zero = statRepo.findByExeRecordId(other).getFirst();
+        zero.setConsumedMl(0.0);
+        statRepo.save(zero);
+
+        MedOrderGroupSettingsPB initial = settingsStore.getMedOrderGroupSettingsPB(DEPT_ID);
+        try {
+            setExclusions(initial.toBuilder()
+                .addMedicationNamesExcludedFromBalanceIn(name).build());
+            assertRefreshedBalance(Map.of(hour, 0.0));
+            assertDailyIntake(Map.of(reportMidnight(hour), 0.0));
+        } finally {
+            setExclusions(initial);
+        }
+        assertRefreshedBalance(Map.of(hour, 100.0));
+    }
+
+    @Test
+    void completedExecutionsUseCurrentDepartmentExclusionsOnRefresh() {
+        String name = "排除规则测试药";
+        long id = newExecution(false, 300, List.of(name));
+        saveAction(id, 0, ACTION_TYPE_COMPLETE, at(14, 21), 100, 0);
+        saveAction(newExecution(false, 100), 0, ACTION_TYPE_COMPLETE, at(14, 35), 20, 0);
+        Map<LocalDateTime, Double> all = Map.of(at(14, 0), 120.0);
+        assertBalance(all);
+
+        MedOrderGroupSettingsPB initial = settingsStore.getMedOrderGroupSettingsPB(DEPT_ID);
+        try {
+            setExclusions(initial.toBuilder()
+                .addMedicationNamesExcludedFromBalanceIn(name).build());
+            // 保留同一小时的其他药液，原执行的消耗统计不受影响。
+            assertRefreshedBalance(Map.of(at(14, 0), 20.0));
+            assertThat(statRepo.findByExeRecordId(id))
+                .extracting(MedicationExecutionRecordStat::getConsumedMl).containsExactly(100.0);
+        } finally {
+            setExclusions(initial);
+        }
+        assertRefreshedBalance(all);
+    }
+
+    @Test
+    void runningInfusionUsesCurrentExclusionsForTheEntireExecution() {
         String name = "持续执行测试药";
         long id = newExecution(true, 300, List.of(name));
         MedOrderGroupSettingsPB initial = settingsStore.getMedOrderGroupSettingsPB(DEPT_ID);
         LocalDateTime start = at(14, 0);
         try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
-            clock.when(TimeUtils::getNowUtc).thenReturn(start.plusMinutes(15));
-            saveAction(id, 0, ACTION_TYPE_START, at(14, 0), 0, 60);
-            assertBalance(Map.of(at(14, 0), 15.0));
+            clock.when(TimeUtils::getNowUtc).thenReturn(start.plusMinutes(75));
+            saveAction(id, 0, ACTION_TYPE_START, start, 0, 60);
+            assertBalance(Map.of(start, 60.0, at(15, 0), 15.0));
+
             setExclusions(initial.toBuilder()
                 .addMedicationNamesExcludedFromBalanceIn(name).build());
-            clock.when(TimeUtils::getNowUtc).thenReturn(start.plusMinutes(30));
-            readBalance();
-            assertStoredBalance(Map.of(at(14, 0), 30.0));
-            clock.when(TimeUtils::getNowUtc).thenReturn(start.plusMinutes(75));
-            saveAction(id, 0, ACTION_TYPE_COMPLETE, at(15, 15), 0, 0);
-            assertBalance(Map.of(at(14, 0), 60.0, at(15, 0), 15.0));
+            clock.when(TimeUtils::getNowUtc).thenReturn(start.plusMinutes(90));
+            assertRefreshedBalance(Map.of());
+            assertDailyIntake(Map.of());
+
+            setExclusions(initial);
+            clock.when(TimeUtils::getNowUtc).thenReturn(start.plusMinutes(105));
+            assertRefreshedBalance(Map.of(start, 60.0, at(15, 0), 45.0));
+            clock.when(TimeUtils::getNowUtc).thenReturn(start.plusMinutes(110));
+            saveAction(id, 0, ACTION_TYPE_COMPLETE, at(15, 50), 0, 0);
+            assertBalance(Map.of(start, 60.0, at(15, 0), 50.0));
         } finally {
             setExclusions(initial);
         }
     }
 
     @Test
-    void backfilledManualOrderRetainsItsExclusionWhenTheListIsCleared() {
+    void backfilledManualOrderEntersBalanceWhenTheListIsCleared() {
         String name = "补录测试药";
         MedOrderGroupSettingsPB initial = settingsStore.getMedOrderGroupSettingsPB(DEPT_ID);
         try {
@@ -658,35 +757,12 @@ class MedicationIntakeRescheduleTests extends TestsBase {
             NewOrderGroupResp result = webApiService.newOrderGroup(ProtoUtils.protoToJson(request));
             assertThat(result.getRt().getCode()).as(result.getRt().getMsg())
                 .isEqualTo(StatusCode.OK_VALUE);
-            long id = result.getOrderGroup().getExeRecord(0).getMedExeRec().getId();
-            assertThat(recordRepo.findById(id).orElseThrow().getExcludedFromBalanceIn()).isTrue();
-            setExclusions(initial);
-            assertThat(readBalance().getGroupRecordsList()).isEmpty();
             assertStoredBalance(Map.of());
+            assertRefreshedBalance(Map.of());
         } finally {
             setExclusions(initial);
         }
-    }
-
-    @Test
-    void legacyExecutionWithoutFlagUsesOriginalDepartmentListAfterRepeatedUpdates() {
-        String name = "历史测试药";
-        long old = newExecution(false, 300, List.of(name));
-        saveAction(old, 0, ACTION_TYPE_COMPLETE, at(14, 21), 100, 0);
-        jdbc.update("UPDATE medication_execution_records SET excluded_from_balance_in=NULL "
-            + "WHERE id=?", old);
-        MedOrderGroupSettingsPB initial = settingsStore.getMedOrderGroupSettingsPB(DEPT_ID);
-        try {
-            MedOrderGroupSettingsPB excluded = initial.toBuilder()
-                .addMedicationNamesExcludedFromBalanceIn(name).build();
-            setExclusions(excluded);
-            setExclusions(excluded.toBuilder()
-                .addMedicationNamesExcludedFromBalanceIn("药二").build());
-            saveAction(newExecution(false, 100), 0, ACTION_TYPE_COMPLETE, at(14, 35), 20, 0);
-            assertBalance(Map.of(at(14, 0), 120.0));
-        } finally {
-            setExclusions(initial);
-        }
+        assertRefreshedBalance(Map.of(at(14, 0), 50.0));
     }
 
     private void setExclusions(MedOrderGroupSettingsPB settings) {
@@ -1162,8 +1238,16 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     private void assertBalance(Map<LocalDateTime, Double> expected) {
         // 保存动作后立即核对落库数据，避免查询的重算掩盖差异。
         assertStoredBalance(expected);
+        assertRefreshedBalance(expected);
+    }
+
+    private void assertRefreshedBalance(Map<LocalDateTime, Double> expected) {
         GetPatientMonitoringRecordsResp response = readBalance();
         assertStoredBalance(expected);
+        if (expected.isEmpty()) {
+            assertThat(response.getGroupRecordsList()).isEmpty();
+            return;
+        }
         Map<LocalDateTime, Double> cumulative = new TreeMap<>();
         double total = 0;
         for (var entry : new TreeMap<>(expected).entrySet()) {
@@ -1183,12 +1267,16 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     }
 
     private GetPatientMonitoringRecordsResp readBalance() {
+        return readBalance(true);
+    }
+
+    private GetPatientMonitoringRecordsResp readBalance(boolean syncMedicationIntake) {
         GetPatientMonitoringRecordsResp response = monitoringService.getPatientMonitoringRecords(
             ProtoUtils.protoToJson(GetPatientMonitoringRecordsReq.newBuilder()
                 .setPid(patient.getId()).setDeptId(DEPT_ID)
                 .setGroupType(MonEnums.GROUP_TYPE_BALANCE)
                 .setPreparation(MonitoringRecordPreparationPB.newBuilder()
-                    .setSyncDeviceData(false).setSyncMedicationIntake(true))
+                    .setSyncDeviceData(false).setSyncMedicationIntake(syncMedicationIntake))
                 .setQueryStartIso8601(TimeUtils.toIso8601String(DAY, "UTC"))
                 .setQueryEndIso8601(TimeUtils.toIso8601String(DAY.plusDays(2), "UTC")).build()));
         assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);

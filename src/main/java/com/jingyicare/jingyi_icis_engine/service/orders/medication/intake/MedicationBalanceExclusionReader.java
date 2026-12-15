@@ -15,7 +15,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationExe
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 
-/** 调用方持患者用药锁，在同一事务中批量补齐快照未保存的逐执行计入决定。 */
+/** 调用方持患者用药锁。批量校验执行归属，按当前科室名单和快照中的有效剂量组排除单药。 */
 @Component
 @RequiredArgsConstructor
 public class MedicationBalanceExclusionReader {
@@ -36,22 +36,19 @@ public class MedicationBalanceExclusionReader {
             }
         }
 
-        List<MedicationExecutionRecordRepository.BalanceDecision> decisions =
-            records.findActualBalanceDecisions(pid, Set.copyOf(byId.keySet()));
-        BalanceExclusions legacy = decisions.stream()
-            .anyMatch(row -> row.getExcludedFromBalanceIn() == null)
-            ? BalanceExclusions.from(settings.legacyBalanceExclusions(deptId))
-            : new BalanceExclusions(Set.of());
+        List<MedicationExecutionRecordRepository.ActualExecution> executions =
+            records.findActualExecutions(pid, Set.copyOf(byId.keySet()));
+        List<String> names = settings.getMedOrderGroupSettingsPB(deptId)
+            .getMedicationNamesExcludedFromBalanceInList();
+        BalanceExclusions exclusions = BalanceExclusions.from(names);
         Set<Long> excluded = new HashSet<>();
-        for (MedicationExecutionRecordRepository.BalanceDecision row : decisions) {
+        for (MedicationExecutionRecordRepository.ActualExecution row : executions) {
             long id = row.getExecutionId();
             MedicationExecutionDayEntryPB entry = byId.remove(id);
             if (entry == null || entry.getOrderGroupId() != row.getOrderGroupId()) {
                 throw new IllegalStateException("用药快照执行与医嘱组不匹配 " + id);
             }
-            if (legacy.excludes(row.getExcludedFromBalanceIn(), entry.getEffectiveDosageGroup())) {
-                excluded.add(id);
-            }
+            if (exclusions.excludes(entry.getEffectiveDosageGroup())) excluded.add(id);
         }
         if (!byId.isEmpty()) {
             throw new IllegalStateException("患者当前有效执行中找不到快照记录 " + byId.keySet());

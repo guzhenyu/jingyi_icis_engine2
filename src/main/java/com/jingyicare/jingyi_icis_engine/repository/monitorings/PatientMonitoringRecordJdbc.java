@@ -10,6 +10,8 @@ import java.sql.Types;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -68,16 +70,25 @@ public final class PatientMonitoringRecordJdbc {
         }
     }
 
+    public static void deleteMedicationHours(
+        JdbcTemplate jdbc, long pid, Map<String, Set<LocalDateTime>> hoursByCode,
+        String deletedBy, LocalDateTime deletedAt, String reason
+    ) {
+        List<Object[]> batch = new ArrayList<>();
+        hoursByCode.forEach((code, hours) -> {
+            for (LocalDateTime hour : hours) {
+                batch.add(new Object[] {reason, deletedAt, deletedBy, pid, code, hour});
+            }
+        });
+        jdbc.batchUpdate(DELETE_MEDICATION_SQL + "AND effective_time = ?", batch);
+    }
+
     public static int deleteMedicationInClosedRange(
         Connection conn, long pid, String paramCode, LocalDateTime start, LocalDateTime end,
         String deletedBy, LocalDateTime deletedAt, String reason
     ) throws SQLException {
-        try (PreparedStatement ps = conn.prepareStatement("""
-            UPDATE patient_monitoring_records
-            SET is_deleted = true, delete_reason = ?, deleted_at = ?, deleted_by = ?
-            WHERE pid = ? AND monitoring_param_code = ? AND effective_time >= ?
-                AND effective_time <= ? AND is_deleted = false AND source = 'medication'
-            """)) {
+        try (PreparedStatement ps = conn.prepareStatement(
+            DELETE_MEDICATION_SQL + "AND effective_time >= ? AND effective_time <= ?")) {
             ps.setString(1, reason);
             ps.setTimestamp(2, Timestamp.valueOf(deletedAt));
             ps.setString(3, deletedBy);
@@ -190,6 +201,12 @@ public final class PatientMonitoringRecordJdbc {
         ps.setString(12, record.getModifiedBy());
         ps.setTimestamp(13, Timestamp.valueOf(record.getModifiedAt()));
     }
+
+    private static final String DELETE_MEDICATION_SQL = """
+        UPDATE patient_monitoring_records
+        SET is_deleted = true, delete_reason = ?, deleted_at = ?, deleted_by = ?
+        WHERE pid = ? AND monitoring_param_code = ? AND is_deleted = false AND source = 'medication'
+        """;
 
     private static final String SOFT_DELETE_SQL = """
         UPDATE patient_monitoring_records
