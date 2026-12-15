@@ -43,6 +43,22 @@ public final class MonMapper {
             row.getParamValueStr(), row.getUnit(), row.getSource());
     }
 
+    // 两类快照只保存源记录。先剔除系统写回值，再解码，损坏的实记不能当成查空。
+    public static List<MonitoringRecordFact> toSourceFacts(List<PatientMonitoringRecord> rows) {
+        List<MonitoringRecordFact> facts = new ArrayList<>();
+        for (PatientMonitoringRecord row : rows) {
+            if ("medication".equals(row.getSource())
+                || MonEnums.isHourlyTotal(row.getMonitoringParamCode())) continue;
+            MonitoringRecordFact fact = toMonitoringRecordFact(row);
+            if (fact.recordId() <= 0 || StrUtils.isBlank(fact.paramCode())
+                || fact.effectiveTime() == null || fact.value() == null) {
+                throw new IllegalStateException("监护实记缺少标识、编码、时刻或原值 " + fact.recordId());
+            }
+            facts.add(fact);
+        }
+        return facts;
+    }
+
     public static MonitoringRecordFact toMonitoringRecordFact(MonitoringRecordFactPB row) {
         LocalDateTime time = TimeUtils.fromIso8601String(row.getEffectiveTimeIso8601(), "UTC");
         if (row.getRecordId() <= 0 || StrUtils.isBlank(row.getParamCode())

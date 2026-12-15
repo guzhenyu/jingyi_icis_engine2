@@ -2,6 +2,7 @@ package com.jingyicare.jingyi_icis_engine.service.snapshots;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
@@ -11,7 +12,8 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 /** 模块只负责自身 PB 字段；锁、事务和整行持久化由 SnapshotService 负责。 */
 public interface SnapshotModule {
     enum Kind {
-        NURSING_RECORD, SCORE_GROUP, MEDICATION_EXECUTION, NURSING_ORDER_COMPLETION, OBSERVATION
+        NURSING_RECORD, SCORE_GROUP, MEDICATION_EXECUTION, NURSING_ORDER_COMPLETION,
+        OBSERVATION, BALANCE
     }
 
     /** refresh 动作的上下文 */
@@ -21,6 +23,11 @@ public interface SnapshotModule {
     ) {}
 
     Kind kind();
+
+    /** 一次读取同一患者多个统计日时，可绑定本次共享的只读数据。 */
+    default SnapshotModule forBatch(long pid, String deptId, List<StatsDayWindow> windows) {
+        return this;
+    }
 
     String lastModifiedAt(PatientSnapshotPB snapshot);
 

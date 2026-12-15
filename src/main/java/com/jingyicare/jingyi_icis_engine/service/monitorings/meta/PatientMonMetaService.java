@@ -239,7 +239,8 @@ public class PatientMonMetaService {
             .map(PatientMonitoringGroup::getDeptMonitoringGroupId).toList();
         List<DeptMonitoringGroup> deptGroups =
             deptMonMetaReader.listGroupsByIdsAndTypeIncludingDeleted(deptGroupIds, groupType);
-        return patientMonMetaReader.readMonitoringGroups(deptGroups, patientGroups, paramCodes);
+        return patientMonMetaReader.readMonitoringGroups(
+            deptGroups, patientGroups, paramCodes::contains);
     }
 
     private List<MonitoringGroupBetaPB> toMonitoringGroupBetaPBs(

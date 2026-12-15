@@ -30,7 +30,11 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringC
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringRecordValPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.BalanceDaySnapshotPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MonitoringRecordFactPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisTube.TubeTypePB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
@@ -44,11 +48,13 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMeta
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientTubeService;
 import com.jingyicare.jingyi_icis_engine.service.tubes.TubeService;
 import com.jingyicare.jingyi_icis_engine.service.tubes.TubeSetting;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
+import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
@@ -103,13 +109,30 @@ class PatientBalanceDisplayTests extends TestsBase {
     void pageHidesTubeRemovedBeforeClinicalDayWithoutDroppingItsStoredOutput() {
         long pid = seedPatient(DEPT_ID, 607L);
         saveStatsShift(DEPT_ID, DAY, 7);
-        String tubeCode = seedRemovedTube(pid);
+        int tubeTypeId = seedDrainageType();
+        String tubeCode = TubeSetting.getMonitoringParamCode(
+            config.getTube().getDrainageTubeType(), TUBE_NAME);
+        String colorCode = tubeCode + "_color";
+
+        // 只配置科室引流管类型时，主项和明细都不属于患者统计组。
+        assertThat(balanceSnapshots(pid)).allSatisfy(day ->
+            assertThat(day.getCoveredParamCodesList()).contains(FIXED_OUTPUT)
+                .doesNotContain(tubeCode, colorCode));
+
+        // 不写监护记录，仅登记插拔管。已存快照也要补查 07:00 起算的拔管日。
+        seedRemovedTube(pid, tubeTypeId);
+        List<BalanceDaySnapshotPB> after = balanceSnapshots(pid);
+        assertThat(after.getFirst().getCoveredParamCodesList()).contains(tubeCode, colorCode);
+        assertThat(after.getFirst().getRecordList()).isEmpty();
+        assertThat(after.getLast().getCoveredParamCodesList()).doesNotContain(tubeCode, colorCode);
 
         // 管道行不出现在页面，07:20 的量和 09:00 的补录仍计入日统计。
-        addOutput(pid, tubeCode, 20, at(7, 20));
-        addOutput(pid, tubeCode, 80, at(9, 0));
-        addOutput(pid, FIXED_OUTPUT, 40, at(9, 0));
-        addOutput(pid, FIXED_OUTPUT, 30, at(23, 0));
+        long drainage = addOutput(pid, tubeCode, 20, at(7, 20));
+        long color = addValue(pid, DEPT_ID, colorCode,
+            GenericValuePB.newBuilder().setStrVal("血色").build(), at(7, 20));
+        long late = addOutput(pid, tubeCode, 80, at(9, 0));
+        long morning = addOutput(pid, FIXED_OUTPUT, 40, at(9, 0));
+        long night = addOutput(pid, FIXED_OUTPUT, 30, at(23, 0));
 
         GetPatientMonitoringGroupsReq request = balanceQuery(pid, 7, 16);
         RecordQueryContext context = new RecordQueryContext(
@@ -126,6 +149,16 @@ class PatientBalanceDisplayTests extends TestsBase {
         assertStoredOutput(pid);
         assertDisplayedOutput(balanceQuery(pid, 22, 8), pageGroup.getId(), tubeCode, 30);
         assertStoredOutput(pid);
+
+        List<BalanceDaySnapshotPB> stored = balanceSnapshots(pid);
+        List<MonitoringRecordFactPB> facts = stored.getFirst().getRecordList();
+        assertThat(facts).extracting(MonitoringRecordFactPB::getRecordId)
+            .containsExactlyInAnyOrder(drainage, color, late, morning, night);
+        assertThat(facts).filteredOn(r -> r.getParamCode().equals(colorCode))
+            .singleElement().satisfies(r -> assertThat(r.getRecordedValue().getValue().getStrVal())
+                .isEqualTo("血色"));
+        assertThat(stored.getLast().getCoveredParamCodesList()).doesNotContain(tubeCode, colorCode);
+        assertThat(stored.getLast().getRecordList()).isEmpty();
 
         lockExecutor.execute(List.of(LockKeys.deptSystemSettings(
             DEPT_ID, SettingsStore.GET_DEPT_MONITORING_SETTINGS)), () -> {
@@ -297,7 +330,22 @@ class PatientBalanceDisplayTests extends TestsBase {
             .isDeleted(false).modifiedAt(effectiveTime).build());
     }
 
-    private String seedRemovedTube(long pid) {
+    private List<BalanceDaySnapshotPB> balanceSnapshots(long pid) {
+        Pair<ReturnCode, List<PatientSnapshotPB>> result =
+            snapshots.get(pid, List.of(DAY, DAY.plusDays(1)), false);
+        assertThat(result.getFirst().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(result.getSecond()).extracting(PatientSnapshotPB::getStatisticsDate)
+            .containsExactly(DAY.toString(), DAY.plusDays(1).toString());
+        assertThat(result.getSecond()).allSatisfy(snapshot -> {
+            assertThat(snapshot.hasBalance()).isTrue();
+            assertThat(snapshot.getBalanceSaIso8601()).isNotEmpty();
+        });
+        assertThat(result.getSecond().getFirst().getBalanceStartIso8601())
+            .isEqualTo(TimeUtils.toIso8601StringWithSeconds(at(7, 0), "UTC"));
+        return result.getSecond().stream().map(PatientSnapshotPB::getBalance).toList();
+    }
+
+    private int seedDrainageType() {
         String drainageType = config.getTube().getDrainageTubeType();
         AddTubeTypeReq addType = AddTubeTypeReq.newBuilder().setDepartmentId(DEPT_ID)
             .setTubeType(TubeTypePB.newBuilder().setType(drainageType).setName(TUBE_NAME)
@@ -305,8 +353,12 @@ class PatientBalanceDisplayTests extends TestsBase {
             .build();
         AddTubeTypeResp type = tubeService.addTubeType(ProtoUtils.protoToJson(addType));
         assertThat(type.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        return type.getAddedTubeTypeId();
+    }
+
+    private void seedRemovedTube(long pid, int tubeTypeId) {
         NewPatientTubeReq insert = NewPatientTubeReq.newBuilder().setPid(pid)
-            .setTubeTypeId(type.getAddedTubeTypeId()).setTubeName(TUBE_NAME)
+            .setTubeTypeId(tubeTypeId).setTubeName(TUBE_NAME)
             .setInsertedAtIso8601(iso(at(6, 0)))
             .build();
         NewPatientTubeResp tube = patientTubeService.newPatientTube(ProtoUtils.protoToJson(insert));
@@ -315,17 +367,23 @@ class PatientBalanceDisplayTests extends TestsBase {
             .setPatientTubeRecordId(tube.getId()).setRemovedAtIso8601(iso(at(7, 20))).build();
         assertThat(patientTubeService.removePatientTube(ProtoUtils.protoToJson(remove))
             .getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
-        return TubeSetting.getMonitoringParamCode(drainageType, TUBE_NAME);
     }
 
-    private void addOutput(long pid, String code, float value, LocalDateTime utc) {
-        addOutput(pid, DEPT_ID, code, value, utc);
+    private long addOutput(long pid, String code, float value, LocalDateTime utc) {
+        return addOutput(pid, DEPT_ID, code, value, utc);
     }
 
     private long addOutput(long pid, String deptId, String code, float value, LocalDateTime utc) {
+        return addValue(pid, deptId, code, GenericValuePB.newBuilder().setFloatVal(value).build(),
+            utc);
+    }
+
+    private long addValue(
+        long pid, String deptId, String code, GenericValuePB value, LocalDateTime utc
+    ) {
         AddPatientMonitoringRecordReq request = AddPatientMonitoringRecordReq.newBuilder()
             .setPid(pid).setDeptId(deptId).setParamCode(code).setRecordedAtIso8601(iso(utc))
-            .setValue(GenericValuePB.newBuilder().setFloatVal(value)).build();
+            .setValue(value).build();
         AddPatientMonitoringRecordResp response =
             webApi.addPatientMonitoringRecord(ProtoUtils.protoToJson(request));
         assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
@@ -471,6 +529,7 @@ class PatientBalanceDisplayTests extends TestsBase {
     @Autowired private TubeService tubeService;
     @Autowired private LockExecutor lockExecutor;
     @Autowired private SettingsStore settingsStore;
+    @Autowired private SnapshotService snapshots;
     @Autowired private BalanceStatsShiftRepository shifts;
     @Autowired private RbacDepartmentRepository departments;
     @Autowired private PatientRecordRepository patients;

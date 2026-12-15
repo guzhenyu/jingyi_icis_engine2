@@ -106,6 +106,20 @@ public class StatsDayWindowResolver {
     private Map<LocalDateTime, List<LocalDate>> resolveDates(
         List<LocalDateTime> utcs, String deptId, boolean includeBalance
     ) {
+        Map<LocalDateTime, List<LocalDate>> dates = new LinkedHashMap<>();
+        resolveDateMatches(utcs, deptId).forEach((time, matches) -> dates.put(time,
+            matches.stream().filter(match -> includeBalance || match.monitoring())
+                .map(DateMatch::date).toList()));
+        return dates;
+    }
+
+    /** 同一时点在该统计日实际命中的窗口。重叠日各自保留，空档不补日期。 */
+    public record DateMatch(LocalDate date, boolean monitoring, boolean balance) {}
+
+    /** 观察及出入量分别归档。整批时点只查一次科室配置，共用每日窗口。 */
+    public Map<LocalDateTime, List<DateMatch>> resolveDateMatches(
+        List<LocalDateTime> utcs, String deptId
+    ) {
         requireDepartment(deptId);
         if (utcs == null || utcs.stream().anyMatch(Objects::isNull)) {
             throw new IllegalArgumentException("Time is required");
@@ -114,10 +128,20 @@ public class StatsDayWindowResolver {
 
         List<BalanceStatsShift> shifts = statsDayConfigReader.listActiveByDept(deptId);
         Map<LocalDate, StatsDayWindow> windows = new HashMap<>();
-        Map<LocalDateTime, List<LocalDate>> statisticDates = new LinkedHashMap<>();
+        Map<LocalDateTime, List<DateMatch>> statisticDates = new LinkedHashMap<>();
         for (LocalDateTime utc : utcs) {
-            statisticDates.computeIfAbsent(utc,
-                time -> datesContaining(time, shifts, windows, includeBalance));
+            if (statisticDates.containsKey(utc)) continue;
+            List<DateMatch> matches = new ArrayList<>();
+            for (LocalDate day : candidateDays(utc)) {
+                StatsDayWindow window = windows.computeIfAbsent(
+                    day, key -> resolveDay(key, shifts));
+                boolean monitoring = containsUtc(utc,
+                    window.monitoringStartUtc(), window.monitoringEndUtc());
+                boolean balance = containsUtc(utc,
+                    window.balanceStartUtc(), window.balanceEndUtc());
+                if (monitoring || balance) matches.add(new DateMatch(day, monitoring, balance));
+            }
+            statisticDates.put(utc, matches);
         }
         return statisticDates;
     }
@@ -255,24 +279,6 @@ public class StatsDayWindowResolver {
                 throw new IllegalArgumentException("Invalid balance time range");
             }
         }
-    }
-
-    private List<LocalDate> datesContaining(
-        LocalDateTime utc, List<BalanceStatsShift> shifts, Map<LocalDate, StatsDayWindow> windows,
-        boolean includeBalance
-    ) {
-        List<LocalDate> statisticDates = new ArrayList<>();
-        for (LocalDate candidateDay : candidateDays(utc)) {
-            StatsDayWindow window = windows.computeIfAbsent(
-                candidateDay, day -> resolveDay(day, shifts));
-            if (containsUtc(utc, window.monitoringStartUtc(), window.monitoringEndUtc())
-                || (includeBalance
-                    && containsUtc(utc, window.balanceStartUtc(), window.balanceEndUtc()))
-            ) {
-                statisticDates.add(candidateDay);
-            }
-        }
-        return statisticDates;
     }
 
     private List<StatsDayWindow> resolveBalanceWindows(

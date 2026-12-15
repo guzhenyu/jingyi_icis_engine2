@@ -1,5 +1,6 @@
 package com.jingyicare.jingyi_icis_engine.service.monitorings.records;
 
+import java.util.Comparator;
 import java.util.List;
 
 import org.springframework.stereotype.Service;
@@ -24,6 +25,19 @@ public class BalanceRecordReader {
         return records.findByPidAndParamCodesAndEffectiveTimeRange(
             pid, codes, range.startUtc(), range.endExclusiveUtc()).stream()
             .map(MonMapper::toMonitoringRecordFact).toList();
+    }
+
+    // 快照按完整出入量日取候选实记，保留同一分钟内的每个原始时点和记录 ID。
+    public List<MonitoringRecordFact> readSourceFacts(
+        long pid, RecordTimeRange range, List<String> codes
+    ) {
+        if (codes.isEmpty()) return List.of();
+        List<MonitoringRecordFact> facts = MonMapper.toSourceFacts(
+            records.findByPidAndParamCodesAndEffectiveTimeRange(
+                pid, codes, range.startUtc(), range.endExclusiveUtc()));
+        facts.sort(Comparator.comparing(MonitoringRecordFact::effectiveTime)
+            .thenComparingLong(MonitoringRecordFact::recordId));
+        return facts;
     }
 
     private final PatientMonitoringRecordRepository records;

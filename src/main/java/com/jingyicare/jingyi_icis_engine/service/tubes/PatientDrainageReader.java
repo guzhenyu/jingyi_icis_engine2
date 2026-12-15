@@ -1,6 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.service.tubes;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -52,11 +53,33 @@ public class PatientDrainageReader {
     private Map<String, String> queryTubeNamesByCode(
         Long patientId, LocalDateTime startUtc, LocalDateTime endUtc
     ) {
+        Map<String, String> namesByCode = new TreeMap<>();
+        for (DrainageSegment segment : listSegments(patientId, startUtc, endUtc)) {
+            namesByCode.put(segment.paramCode(), segment.tubeName());
+        }
+        return namesByCode;
+    }
+
+    /** 换管沿用根管名称，保留每段的起止时间，供批量查询逐日判断。 */
+    public record DrainageSegment(
+        String paramCode, String tubeName, LocalDateTime insertedAt, LocalDateTime removedAt
+    ) {
+        // 与 findByPidAndDateRange 一致，恰在窗口起点拔管仍属于该窗口。
+        public boolean overlaps(LocalDateTime startUtc, LocalDateTime endUtc) {
+            return insertedAt.isBefore(endUtc)
+                && (removedAt == null || !removedAt.isBefore(startUtc));
+        }
+    }
+
+    public List<DrainageSegment> listSegments(
+        Long patientId, LocalDateTime startUtc, LocalDateTime endUtc
+    ) {
         // 兼容旧请求未提供端点时的查询范围。
         LocalDateTime queryStart = startUtc == null ? TimeUtils.getLocalTime(1900, 1, 1) : startUtc;
         LocalDateTime queryEnd = endUtc == null ? TimeUtils.getLocalTime(9999, 1, 1) : endUtc;
         List<PatientTubeRecord> records =
             patientTubeRecordRepository.findByPidAndDateRange(patientId, queryStart, queryEnd);
+        if (records.isEmpty()) return List.of();
 
         List<Integer> typeIds = records.stream().map(PatientTubeRecord::getTubeTypeId).toList();
         Map<Integer, TubeType> typesById = tubeTypeRepository
@@ -68,11 +91,12 @@ public class PatientDrainageReader {
                 && !record.getId().equals(record.getRootTubeRecordId()))
             .map(PatientTubeRecord::getRootTubeRecordId)
             .toList();
-        Map<Long, PatientTubeRecord> rootsById = patientTubeRecordRepository
+        Map<Long, PatientTubeRecord> rootsById = rootIds.isEmpty() ? Map.of()
+            : patientTubeRecordRepository
             .findByIdInAndIsDeletedFalse(rootIds).stream()
             .collect(Collectors.toMap(PatientTubeRecord::getId, record -> record));
 
-        Map<String, String> namesByCode = new TreeMap<>();
+        List<DrainageSegment> segments = new ArrayList<>();
         for (PatientTubeRecord record : records) {
             TubeType type = typesById.get(record.getTubeTypeId());
             if (type == null) {
@@ -81,12 +105,14 @@ public class PatientDrainageReader {
             }
             if (!type.getType().equals(drainageTubeType)) continue;
 
-            PatientTubeRecord root = rootsById.get(record.getRootTubeRecordId());
+            Long rootId = record.getRootTubeRecordId();
+            PatientTubeRecord root = rootId == null ? null : rootsById.get(rootId);
             String tubeName = root == null ? record.getTubeName() : root.getTubeName();
             String paramCode = TubeSetting.getMonitoringParamCode(drainageTubeType, tubeName);
-            namesByCode.put(paramCode, tubeName);
+            segments.add(new DrainageSegment(paramCode, tubeName,
+                record.getInsertedAt(), record.getRemovedAt()));
         }
-        return namesByCode;
+        return segments;
     }
 
     private final String drainageTubeType;

@@ -259,7 +259,7 @@ class ObservationSnapshotTests extends TestsBase {
     }
 
     @Test
-    void onlyMonitoringDatesAreMarkedAndRefreshedAcrossCutoffsAndOverlappingDays() {
+    void monitoringAndBalanceDatesAreMarkedSeparatelyAcrossCutoffsAndOverlappingDays() {
         // 出入量每天 06:00 起，监测日由 09:00 调整为次日 08:00 起，产生一小时重叠。
         LocalDate tomorrow = DAY.plusDays(1);
         jdbc.update("""
@@ -271,8 +271,14 @@ class ObservationSnapshotTests extends TestsBase {
             DAY.atTime(9, 0), config.getZoneId());
         LocalDate yesterday = DAY.minusDays(1);
         long early = add(cutoff.minusMinutes(1));
-        assertThat(snapshots.findByPidAndStatisticsDateIn(pid, List.of(yesterday, DAY)))
-            .extracting(PatientSnapshot::getStatisticsDate).containsExactly(yesterday);
+        PatientSnapshotPB previous = ProtoUtils.decodePatientSnapshot(
+            snapshots.findByPidAndStatisticsDateIn(pid, List.of(yesterday))
+                .getFirst().getPayload());
+        PatientSnapshotPB current = ProtoUtils.decodePatientSnapshot(stored().getPayload());
+        assertThat(previous.getObservationLmaIso8601()).isNotBlank();
+        assertThat(previous.getBalanceLmaIso8601()).isEmpty();
+        assertThat(current.getObservationLmaIso8601()).isEmpty();
+        assertThat(current.getBalanceLmaIso8601()).isNotBlank();
         long atCutoff = add(cutoff);
         assertThat(get(yesterday).getObservation().getRecordList())
             .extracting(MonitoringRecordFactPB::getRecordId).containsExactly(early);
@@ -324,8 +330,12 @@ class ObservationSnapshotTests extends TestsBase {
                     """, Integer.class, report.getId());
                 Future<Long> writing = pool.submit(() -> add(time));
                 int writingPid = awaitBlocked(holder, "patient_nursing_reports");
-                Future<Long> reading = pool.submit(
-                    () -> get(DAY).getObservation().getRecord(0).getRecordId());
+                Future<Long> reading = pool.submit(() -> {
+                    PatientSnapshotPB day = get(DAY);
+                    assertThat(day.getBalanceLmaIso8601()).isNotBlank();
+                    assertThat(day.getBalanceSaIso8601()).isNotBlank();
+                    return day.getObservation().getRecord(0).getRecordId();
+                });
                 awaitBlocked(writingPid, "app_transaction_locks");
                 return List.of(writing, reading);
             });

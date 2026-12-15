@@ -425,8 +425,7 @@ public class ScoreService {
                         && recordWriter.deleteScoreRecord(current.getId(), current.getPid(),
                             lockPlan.paramCode(), current.getEffectiveTime(),
                             lockPlan.accountId(), now)) {
-                        snapshotService.markModified(SnapshotModule.Kind.OBSERVATION,
-                            lockPlan.snapshotChanges(), now);
+                        snapshotService.markMonitoringModified(lockPlan.snapshotChanges(), now);
                     }
 
                     snapshotService.markModified(SnapshotModule.Kind.SCORE_GROUP,
@@ -566,7 +565,7 @@ public class ScoreService {
             changes.add(new Change(plan.pid(), plan.targetTime()));
         }
         if (changes.isEmpty()) return false;
-        snapshotService.markModified(SnapshotModule.Kind.OBSERVATION, changes, now);
+        snapshotService.markMonitoringModified(changes, now);
         return true;
     }
 

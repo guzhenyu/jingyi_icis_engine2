@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
@@ -69,7 +70,7 @@ public class PatientMonMetaReader {
 
         Map<String, MonitoringParamPB> paramsByCode = deptMonMetaReader.getMonitoringParams(deptId);
         List<MonitoringGroupPB> groupsWithParams =
-            readMonitoringGroups(groups, bindings, paramsByCode.keySet());
+            readMonitoringGroups(groups, bindings, paramsByCode::containsKey);
         List<MonitoringGroupPB> monitoringGroups = new ArrayList<>();
         List<MonitoringGroupPB> balanceGroups = new ArrayList<>();
         for (MonitoringGroupPB group : groupsWithParams) {
@@ -82,9 +83,20 @@ public class PatientMonMetaReader {
         return Optional.of(new PatientMonMeta(monitoringGroups, balanceGroups, paramsByCode));
     }
 
+    // 快照先按患者绑定取入、出量组，未绑定时沿用科室默认。字典与动态管道编码稍后一起校验。
+    List<MonitoringGroupPB> listBalanceGroups(long pid, String deptId) {
+        List<PatientMonitoringGroup> bindings = listActiveGroups(pid);
+        List<DeptMonitoringGroup> groups = bindings.isEmpty()
+            ? deptMonMetaReader.listActiveGroups(deptId, MonEnums.GROUP_TYPE_BALANCE)
+            : deptMonMetaReader.listGroupsByIdsAndTypeIncludingDeleted(bindings.stream()
+                .map(PatientMonitoringGroup::getDeptMonitoringGroupId).toList(),
+                MonEnums.GROUP_TYPE_BALANCE);
+        return readMonitoringGroups(groups, bindings, code -> true);
+    }
+
     List<MonitoringGroupPB> readMonitoringGroups(
         List<DeptMonitoringGroup> groups, List<PatientMonitoringGroup> bindings,
-        Set<String> knownParamCodes
+        Predicate<String> includeCode
     ) {
         Set<Integer> deptGroupIds = groups.stream().map(DeptMonitoringGroup::getId)
             .collect(Collectors.toSet());
@@ -124,7 +136,7 @@ public class PatientMonMetaReader {
                 }
             }
             params = params.stream()
-                .filter(param -> knownParamCodes.contains(param.getCode()))
+                .filter(param -> includeCode.test(param.getCode()))
                 .sorted(Comparator.comparingInt(MonitoringGroupParamPB::getDisplayOrder)
                     .thenComparingInt(MonitoringGroupParamPB::getId))
                 .toList();

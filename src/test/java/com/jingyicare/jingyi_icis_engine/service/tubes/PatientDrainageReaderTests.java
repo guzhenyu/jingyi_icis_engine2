@@ -56,6 +56,27 @@ class PatientDrainageReaderTests {
     }
 
     @Test
+    void legacyTubeWithoutRootRetainsItsNameAndRemovalBoundary() {
+        PatientTubeRecord tube = record(10L, 10L, DRAINAGE_TYPE_ID, "Alpha");
+        tube.setRootTubeRecordId(null);
+        tube.setInsertedAt(START_UTC.minusHours(1));
+        tube.setRemovedAt(START_UTC);
+        when(recordRepository.findByPidAndDateRange(PATIENT_ID, START_UTC, END_UTC))
+            .thenReturn(List.of(tube));
+        when(typeRepository.findByIdInAndIsDeletedFalse(anyList()))
+            .thenReturn(List.of(type(DRAINAGE_TYPE_ID, DRAINAGE_TYPE)));
+
+        assertThat(reader.listSegments(PATIENT_ID, START_UTC, END_UTC))
+            .singleElement().satisfies(segment -> {
+                assertThat(segment.paramCode()).isEqualTo("tube_ylg_Alpha");
+                assertThat(segment.overlaps(START_UTC, END_UTC)).isTrue();
+                assertThat(segment.overlaps(START_UTC.plusSeconds(1), END_UTC)).isFalse();
+                assertThat(segment.overlaps(START_UTC.minusDays(1), tube.getInsertedAt()))
+                    .isFalse();
+            });
+    }
+
+    @Test
     void listParamCodesKeepsLegacyOpenBoundsAndReturnsOnlyCodes() {
         LocalDateTime earliest = LocalDateTime.of(1900, 1, 1, 0, 0);
         LocalDateTime latest = LocalDateTime.of(9999, 1, 1, 0, 0);

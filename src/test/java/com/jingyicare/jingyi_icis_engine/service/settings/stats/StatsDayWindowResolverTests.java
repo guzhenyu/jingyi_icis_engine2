@@ -30,6 +30,7 @@ import org.springframework.dao.DataAccessResourceFailureException;
 import com.jingyicare.jingyi_icis_engine.entity.settings.BalanceStatsShift;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver.BalanceRange;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver.DateMatch;
 
 class StatsDayWindowResolverTests {
     @Test
@@ -579,6 +580,30 @@ class StatsDayWindowResolverTests {
 
         assertThat(resolver.resolveStatisticDates(utc, DEPT))
             .containsExactly(LocalDate.of(2026, 10, 23), LocalDate.of(2026, 10, 24));
+    }
+
+    @Test
+    void resolvesBothKindsOfOverlapAndGapInOneBatch() {
+        configure(ANCHOR, shift(6, 8, 12));
+        configure(ANCHOR.plusDays(1), shift(8, 6, 12));
+        configure(ANCHOR.plusDays(2), shift(6, 8, 12));
+        LocalDate first = LocalDate.of(2026, 10, 23);
+        LocalDate second = first.plusDays(1);
+        LocalDate third = second.plusDays(1);
+        LocalDateTime monitoringOnly = ANCHOR.plusDays(1).plusHours(6);
+        LocalDateTime balanceOnly = monitoringOnly.plusDays(1);
+        LocalDateTime end = balanceOnly.plusHours(2);
+
+        Map<LocalDateTime, List<DateMatch>> matches = resolver.resolveDateMatches(
+            List.of(monitoringOnly, balanceOnly, end, monitoringOnly), DEPT);
+        assertThat(matches.keySet()).containsExactly(monitoringOnly, balanceOnly, end);
+        assertThat(matches.get(monitoringOnly)).containsExactly(
+            new DateMatch(first, true, false), new DateMatch(second, true, false));
+        assertThat(matches.get(balanceOnly)).containsExactly(
+            new DateMatch(second, false, true), new DateMatch(third, false, true));
+        assertThat(matches.get(end)).containsExactly(new DateMatch(third, true, true));
+        verify(reader).listActiveByDept(DEPT);
+        verifyNoMoreInteractions(reader);
     }
 
     @Test

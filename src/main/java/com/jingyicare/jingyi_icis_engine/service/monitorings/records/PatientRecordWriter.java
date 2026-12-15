@@ -44,7 +44,6 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaRea
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.PatientNursingReportInvalidationService;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingService;
-import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.utils.MonitoringRecordUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
@@ -192,7 +191,7 @@ public class PatientRecordWriter {
     private void invalidateObservations(
         long pid, String dept, List<LocalDateTime> times, LocalDateTime now
     ) {
-        snapshots.markModified(SnapshotModule.Kind.OBSERVATION,
+        snapshots.markMonitoringModified(
             times.stream().map(time -> new SnapshotService.Change(pid, time)).toList(), now);
         reports.invalidateMonitoringTimes(pid, dept, times, now);
     }
