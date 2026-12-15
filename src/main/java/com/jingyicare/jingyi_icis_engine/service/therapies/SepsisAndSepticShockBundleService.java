@@ -14,7 +14,6 @@ import org.springframework.transaction.annotation.Transactional;
 import com.google.protobuf.FieldMask;
 import lombok.extern.slf4j.Slf4j;
 
-import com.jingyicare.jingyi_icis_engine.entity.lis.*;
 import com.jingyicare.jingyi_icis_engine.entity.medications.*;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.*;
@@ -23,16 +22,20 @@ import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisAlarm.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisLis.PatientLisItemPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisLis.PatientLisResultPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSepticShock.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
-import com.jingyicare.jingyi_icis_engine.repository.lis.*;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.*;
 import com.jingyicare.jingyi_icis_engine.repository.therapies.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.lis.LisMapper;
+import com.jingyicare.jingyi_icis_engine.service.lis.LisMetaReader;
+import com.jingyicare.jingyi_icis_engine.service.lis.PatientLisReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.IcuQcConfigService;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
@@ -59,9 +62,8 @@ public class SepsisAndSepticShockBundleService {
         PatientRecordRepository patientRecordRepo,
         DiagnosisHistoryRepository diagnosisHistoryRepo,
         PatientMonitoringRecordRepository patientMonitoringRecordRepo,
-        PatientLisItemRepository patientLisItemRepo,
-        PatientLisResultRepository patientLisResultRepo,
-        LisParamRepository lisParamRepo,
+        PatientLisReader lisReader,
+        LisMetaReader lisMeta,
         MedicationExecutionRecordRepository medicationExecutionRecordRepo,
         MedicationOrderGroupRepository medicationOrderGroupRepo,
         SepsisAndSepticShockBundleRepository bundleRepo
@@ -73,9 +75,8 @@ public class SepsisAndSepticShockBundleService {
         this.patientRecordRepo = patientRecordRepo;
         this.diagnosisHistoryRepo = diagnosisHistoryRepo;
         this.patientMonitoringRecordRepo = patientMonitoringRecordRepo;
-        this.patientLisItemRepo = patientLisItemRepo;
-        this.patientLisResultRepo = patientLisResultRepo;
-        this.lisParamRepo = lisParamRepo;
+        this.lisReader = lisReader;
+        this.lisMeta = lisMeta;
         this.medicationExecutionRecordRepo = medicationExecutionRecordRepo;
         this.medicationOrderGroupRepo = medicationOrderGroupRepo;
         this.bundleRepo = bundleRepo;
@@ -109,6 +110,7 @@ public class SepsisAndSepticShockBundleService {
             .collect(Collectors.toMap(SepsisAndSepticShockBundle::getPid, Function.identity(), (a, b) -> a));
 
         List<SepsisAndSepticShockCasePB> cases = new ArrayList<>();
+        List<String> lactateCodes = null;
         for (Long pid : distinctPids) {
             PatientRecord patient = patientByPid.get(pid);
             if (patient == null) continue;
@@ -135,7 +137,8 @@ public class SepsisAndSepticShockBundleService {
 
             if (effectiveNeedBundle && effectiveT0 != null) {
                 LocalDateTime windowEnd = effectiveT0.plusHours(6);
-                info = collectInfo(patient, effectiveT0, windowEnd, config);
+                if (lactateCodes == null) lactateCodes = lactateExternalParamCodes(config);
+                info = collectInfo(patient, effectiveT0, windowEnd, config, lactateCodes);
                 autoBundle = calculateAutoBundle(autoBundle, effectiveT0, info, config);
             }
 
@@ -495,7 +498,8 @@ public class SepsisAndSepticShockBundleService {
         PatientRecord patient,
         LocalDateTime t0,
         LocalDateTime windowEnd,
-        SepsisSepticShockDiagnosisConfigPB config
+        SepsisSepticShockDiagnosisConfigPB config,
+        List<String> lactateCodes
     ) {
         SepsisAndSepticShockInfoPB.Builder builder = SepsisAndSepticShockInfoPB.newBuilder()
             .setPid(patient.getId())
@@ -503,7 +507,7 @@ public class SepsisAndSepticShockBundleService {
             .setWindowStartIso8601(toIso(t0))
             .setWindowEndIso8601(toIso(windowEnd))
             .addAllBloodPressure(collectBloodPressure(patient.getId(), t0, windowEnd))
-            .addAllLactate(collectLactate(patient, t0, windowEnd, config))
+            .addAllLactate(collectLactate(patient, t0, windowEnd, lactateCodes))
             .addAllCultureLisItems(collectCultureLisItems(patient, t0, windowEnd, config));
 
         List<SepsisMedicationEvidencePB> allMeds = collectMedications(patient.getId(), t0, windowEnd);
@@ -570,49 +574,38 @@ public class SepsisAndSepticShockBundleService {
         PatientRecord patient,
         LocalDateTime start,
         LocalDateTime end,
-        SepsisSepticShockDiagnosisConfigPB config
+        List<String> lacCodes
     ) {
-        List<String> lacCodes = lactateExternalParamCodes(config);
         if (lacCodes.isEmpty() || StrUtils.isBlank(patient.getHisPatientId())) return List.of();
 
-        List<PatientLisItem> items = patientLisItemRepo.findByHisPidAndAuthTimeBetween(
-            patient.getHisPatientId(), start, end);
-        if (items.isEmpty()) return List.of();
-
-        Map<String, PatientLisItem> itemByReportId = items.stream()
-            .collect(Collectors.toMap(PatientLisItem::getReportId, Function.identity(), (a, b) -> a));
-        List<PatientLisResult> results = patientLisResultRepo
-            .findByReportIdInAndExternalParamCodeInAndIsDeletedFalse(new ArrayList<>(itemByReportId.keySet()), lacCodes);
-
-        return results.stream()
-            .map(result -> lactateEvidence(patient.getId(), itemByReportId.get(result.getReportId()), result))
-            .filter(Objects::nonNull)
-            .sorted(Comparator.comparing(SepsisLactateEvidencePB::getAuthTimeIso8601))
-            .collect(Collectors.toList());
-    }
-
-    private SepsisLactateEvidencePB lactateEvidence(Long pid, PatientLisItem item, PatientLisResult result) {
-        if (item == null || item.getAuthTime() == null) return null;
-        ParsedLactate parsed = parseLactate(result.getResultStr());
-        SepsisLactateEvidencePB.Builder builder = SepsisLactateEvidencePB.newBuilder()
-            .setPid(pid)
-            .setAuthTimeIso8601(toIso(item.getAuthTime()))
-            .setResultStr(result.getResultStr() == null ? "" : result.getResultStr())
-            .setUnit(result.getUnit() == null ? "" : result.getUnit())
-            .setReportId(result.getReportId() == null ? "" : result.getReportId())
-            .setExternalParamCode(result.getExternalParamCode() == null ? "" : result.getExternalParamCode())
-            .setLactateNumericParsed(parsed.parsed());
-        if (parsed.parsed()) builder.setLactateMmolL(parsed.value());
-        return builder.build();
+        // 质控按报告批准时间取所有命中的外部编码，沿用原有数值解析和阈值判断。
+        List<SepsisLactateEvidencePB> evidence = new ArrayList<>();
+        for (PatientLisItemPB item : lisReader.readApprovedReports(
+            patient.getHisPatientId(), start, end, lacCodes
+        )) {
+            String time = toIso(LisMapper.time(item.getAuthTimeIso8601()));
+            for (PatientLisResultPB result : item.getResultsList()) {
+                ParsedLactate parsed = parseLactate(result.getResultStr());
+                SepsisLactateEvidencePB.Builder builder = SepsisLactateEvidencePB.newBuilder()
+                    .setPid(patient.getId()).setAuthTimeIso8601(time)
+                    .setResultStr(result.getResultStr()).setUnit(result.getUnit())
+                    .setReportId(result.getReportId())
+                    .setExternalParamCode(result.getExternalParamCode())
+                    .setLactateNumericParsed(parsed.parsed());
+                if (parsed.parsed()) builder.setLactateMmolL(parsed.value());
+                evidence.add(builder.build());
+            }
+        }
+        return evidence;
     }
 
     private List<String> lactateExternalParamCodes(SepsisSepticShockDiagnosisConfigPB config) {
         List<String> codes = normalizeKeywords(config.getLacExternalParamCodeList());
         if (!codes.isEmpty()) return codes;
-        return lisParamRepo.findByParamCode("lis_Lac")
-            .map(LisParam::getExternalParamCode)
-            .map(this::splitCommaList)
-            .orElse(List.of());
+        // 优先使用默认标准码。历史站点可能只维护了大小写不同的旧映射。
+        Map<String, List<String>> mappings = lisMeta.mappings(Set.of("lis_LAC", "lis_Lac"));
+        List<String> standard = mappings.getOrDefault("lis_LAC", List.of());
+        return standard.isEmpty() ? mappings.getOrDefault("lis_Lac", List.of()) : standard;
     }
 
     private List<SepsisLisItemEvidencePB> collectCultureLisItems(
@@ -624,14 +617,14 @@ public class SepsisAndSepticShockBundleService {
         List<String> keywords = normalizeKeywords(config.getBloodCultureKeywordList());
         if (keywords.isEmpty() || StrUtils.isBlank(patient.getHisPatientId())) return List.of();
 
-        return patientLisItemRepo.findByHisPidAndAuthTimeBetween(patient.getHisPatientId(), start, end).stream()
-            .filter(item -> item.getAuthTime() != null && containsAny(item.getLisItemName(), keywords))
+        return lisReader.readApprovedHeaders(patient.getHisPatientId(), start, end).stream()
+            .filter(item -> containsAny(item.getLisItemName(), keywords))
             .map(item -> {
                 List<String> matched = matchedKeywords(item.getLisItemName(), keywords);
                 return SepsisLisItemEvidencePB.newBuilder()
-                    .setTimeIso8601(toIso(item.getAuthTime()))
-                    .setLisItemName(item.getLisItemName() == null ? "" : item.getLisItemName())
-                    .setReportId(item.getReportId() == null ? "" : item.getReportId())
+                    .setTimeIso8601(toIso(LisMapper.time(item.getAuthTimeIso8601())))
+                    .setLisItemName(item.getLisItemName())
+                    .setReportId(item.getReportId())
                     .addAllMatchedKeyword(matched)
                     .build();
             })
@@ -1128,15 +1121,6 @@ public class SepsisAndSepticShockBundleService {
             .collect(Collectors.toList());
     }
 
-    private List<String> splitCommaList(String value) {
-        if (StrUtils.isBlank(value)) return List.of();
-        return Arrays.stream(value.split(","))
-            .map(String::trim)
-            .filter(s -> !s.isEmpty())
-            .distinct()
-            .collect(Collectors.toList());
-    }
-
     private boolean containsAny(String value, List<String> keywords) {
         if (StrUtils.isBlank(value) || keywords == null || keywords.isEmpty()) return false;
         String lowerValue = value.toLowerCase(Locale.ROOT);
@@ -1186,9 +1170,8 @@ public class SepsisAndSepticShockBundleService {
     private final PatientRecordRepository patientRecordRepo;
     private final DiagnosisHistoryRepository diagnosisHistoryRepo;
     private final PatientMonitoringRecordRepository patientMonitoringRecordRepo;
-    private final PatientLisItemRepository patientLisItemRepo;
-    private final PatientLisResultRepository patientLisResultRepo;
-    private final LisParamRepository lisParamRepo;
+    private final PatientLisReader lisReader;
+    private final LisMetaReader lisMeta;
     private final MedicationExecutionRecordRepository medicationExecutionRecordRepo;
     private final MedicationOrderGroupRepository medicationOrderGroupRepo;
     private final SepsisAndSepticShockBundleRepository bundleRepo;

@@ -193,6 +193,18 @@ public final class LockKeys {
         return "patient_nursing_reports:" + pid;
     }
 
+    // 标准检验映射与外部字典均为全局配置。
+    public static String lisMetadata() {
+        return "lis_metadata";
+    }
+
+    public static String patientLisItem(long pid) {
+        if (pid <= 0) {
+            throw new IllegalArgumentException("pid must be positive");
+        }
+        return "patient_lis_item:" + pid;
+    }
+
     // 同一患者的危急值补写和处理记录变更共用此锁。
     public static String patientCriticalLis(long pid) {
         if (pid <= 0) {

@@ -85,7 +85,7 @@ public class SnapshotService {
         List<LocalDate> dates = statDates.stream().distinct().sorted().toList();
         if (dates.isEmpty()) return response(StatusCode.OK, List.of());
 
-        // 观察、出入量和护嘱完成事实的写入与刷新共用患者快照锁，用药另取患者用药锁。
+        // 观察、出入量、检验和护嘱完成的写入与刷新共用患者快照锁，用药另取患者用药锁。
         List<String> keys = List.of(LockKeys.medicationOrderGroup(pid),
             LockKeys.patientSnapshot(pid));
         try {
@@ -161,7 +161,7 @@ public class SnapshotService {
             for (DateMatch match : datesByDept.get(deptId).get(change.effectiveTime())) {
                 for (Kind kind : kinds) {
                     boolean affected = switch (kind) {
-                        case NURSING_ORDER_COMPLETION, OBSERVATION -> match.monitoring();
+                        case NURSING_ORDER_COMPLETION, OBSERVATION, LIS_ITEM -> match.monitoring();
                         case BALANCE -> match.balance();
                         default -> true; // 沿用护理记录、评分等原有的两类日期并集。
                     };

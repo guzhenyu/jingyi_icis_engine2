@@ -31,7 +31,7 @@ public class PatientLisResult {
     @Column(name = "unit")
     private String unit;
 
-    @Column(name = "result_str")
+    @Column(name = "result_str", length = 1024)
     private String resultStr;
 
     @Column(name = "auth_time")

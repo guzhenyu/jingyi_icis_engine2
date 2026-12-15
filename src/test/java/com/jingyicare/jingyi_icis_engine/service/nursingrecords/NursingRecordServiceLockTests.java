@@ -53,7 +53,7 @@ import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitorin
 import com.jingyicare.jingyi_icis_engine.repository.nursingrecords.NursingRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
-import com.jingyicare.jingyi_icis_engine.service.lis.LisService;
+import com.jingyicare.jingyi_icis_engine.service.lis.PatientLisService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
@@ -107,7 +107,7 @@ class NursingRecordServiceLockTests extends TestsBase {
             mock(PatientMonMetaService.class), mock(DeptMonMetaReader.class),
             mock(BalanceStatsService.class), mock(BalanceRecordMapper.class),
             mock(StatsDayWindowResolver.class),
-            mock(LisService.class),
+            mock(PatientLisService.class),
             invalidation, settings, records, patientRepo,
             mock(PatientMonitoringRecordRepository.class), executor, readerJdbc,
             recordReader, snapshots);

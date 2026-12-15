@@ -107,6 +107,26 @@ class IcuQcConfigServiceTests extends TestsBase {
     }
 
     @Test
+    void savesAndClearsLactateCodesThroughQualityControlConfig() {
+        IcuQcConfigService second = newService(executor);
+        IcuQcConfigPB.Builder config = previousConfig.toBuilder();
+        config.getSepsisSepticShockDiagnosisBuilder().clearLacExternalParamCode()
+            .addLacExternalParamCode("LAC_B").addLacExternalParamCode("LAC_A");
+        String payload = request(config.build());
+        assertThat(payload).contains("lacExternalParamCode");
+        assertOk(service.updateIqcConfig(payload));
+        assertThat(second.getIqcConfig("{}").getIqcConfig().getSepsisSepticShockDiagnosis()
+            .getLacExternalParamCodeList()).containsExactly("LAC_B", "LAC_A");
+
+        config.getSepsisSepticShockDiagnosisBuilder().clearLacExternalParamCode();
+        assertOk(second.updateIqcConfig(request(config.build())));
+        assertThat(service.getIqcConfig("{}").getIqcConfig()).isEqualTo(config.build());
+        SystemSettings stored = settingsRepo.findById(FUNCTION_ID).orElseThrow();
+        assertThat(ProtoUtils.decodeIcuQcConfig(stored.getSettingsPb())
+            .getSepsisSepticShockDiagnosis().getLacExternalParamCodeList()).isEmpty();
+    }
+
+    @Test
     void readsExternalChangesAndFallsBackWhenStoredConfigIsInvalidOrMissing() {
         settingsRepo.deleteById(FUNCTION_ID);
         IcuQcConfigPB defaults = service.getIcuQcConfigPb();

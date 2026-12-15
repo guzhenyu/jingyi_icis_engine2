@@ -79,7 +79,7 @@ public class NursingRecordService {
         BalanceStatsService balanceStats,
         @Autowired BalanceRecordMapper balanceMapper,
         StatsDayWindowResolver statsDayWindowResolver,
-        @Autowired LisService lisService,
+        @Autowired PatientLisService lisService,
         @Autowired PatientNursingReportInvalidationService pnrUtils,
         @Autowired SettingService settingService,
         @Autowired NursingRecordRepository recordRepo,
@@ -507,15 +507,8 @@ public class NursingRecordService {
             withShortcutBalanceRecords(query, balanceMapper::toSummaries);
 
         // 获取检验结果
-        Pair<StatusCode, List<OverviewLisItemPB>> lisPair = lisService.getPatientLisItems(
-            patientRecord, startTime, endTime
-        );
-        if (lisPair.getFirst() != StatusCode.OK) {
-            return GetNursingRecordShortcutsResp.newBuilder()
-                .setRt(protoService.getReturnCode(lisPair.getFirst()))
-                .build();
-        }
-        List<OverviewLisItemPB> lisItemList = lisPair.getSecond();
+        List<OverviewLisItemPB> lisItemList = lisService.nursingReports(
+            patientRecord, startTime, endTime);
 
         return GetNursingRecordShortcutsResp.newBuilder()
             .setRt(protoService.getReturnCode(StatusCode.OK))
@@ -910,7 +903,7 @@ public class NursingRecordService {
     private final BalanceStatsService balanceStats;
     private final BalanceRecordMapper balanceMapper;
     private final StatsDayWindowResolver statsDayWindowResolver;
-    private final LisService lisService;
+    private final PatientLisService lisService;
     private final PatientNursingReportInvalidationService pnrUtils;
     private final SettingService settingService;
     private final NursingRecordRepository recordRepo;

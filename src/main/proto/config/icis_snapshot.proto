@@ -1,5 +1,6 @@
 syntax = "proto3";
 
+import "config/icis_lis.proto";
 import "config/icis_monitoring.proto";
 import "config/icis_nursing_record.proto";
 import "config/icis_nursing_score.proto";
@@ -7,7 +8,7 @@ import "config/orders/icis_medication.proto";
 
 package com.jingyicare.jingyi_icis_engine.proto.config;
 
-// next id: 26
+// next id: 29
 // lma = last_modified_at
 // sa = snapshot_at
 message PatientSnapshotPB {
@@ -51,6 +52,13 @@ message PatientSnapshotPB {
 
     // 小时入量成功计算时与本次 medication_execution_sa_iso8601 同值，空结果也设置。
     string medication_execution_hourly_sa_iso8601 = 25;
+
+    // 检验报告按报告批准时间归入监测统计日 [start, end)，无批准时间时按采集时间归日。
+    // 仅保留有未删除结果的报告，results 包含该报告全部未删除结果，跨日也不拆分。
+    // 报告和结果各自保留原始时间，归日时的回退不填入批准时间字段。
+    repeated PatientLisItemPB lis_items = 26;
+    string lis_item_lma_iso8601 = 27;
+    string lis_item_sa_iso8601 = 28;  // 刷新成功但没有符合条件的报告时也设置。
 }
 
 // next id: 12

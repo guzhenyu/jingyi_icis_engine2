@@ -1,0 +1,109 @@
+package com.jingyicare.jingyi_icis_engine.repository.lis;
+
+import java.time.LocalDateTime;
+import java.util.Collection;
+import java.util.Map;
+
+import org.springframework.jdbc.core.ResultSetExtractor;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+import lombok.RequiredArgsConstructor;
+
+/** 一次读取报告及其有效结果，避免两次查询间外部程序改写同一报告。 */
+@Repository
+@RequiredArgsConstructor
+public class PatientLisQueries {
+    public <T> T reports(
+        String hisPid, LocalDateTime start, LocalDateTime end,
+        Collection<String> itemCodes, Collection<String> resultCodes, ResultSetExtractor<T> rows
+    ) {
+        // 医生、护理和血气均沿用闭区间，血气只读取科室配置的项目和指标。
+        MapSqlParameterSource params = range(hisPid, start, end);
+        String sql = FULL + " WHERE i.his_pid = :hisPid AND " + REPORT_TIME
+            + " BETWEEN :start AND :end";
+        if (!itemCodes.isEmpty()) {
+            sql += " AND i.lis_item_code IN (:items)";
+            params.addValue("items", itemCodes);
+        }
+        if (!resultCodes.isEmpty()) {
+            sql += " AND r.external_param_code IN (:codes)";
+            params.addValue("codes", resultCodes);
+        }
+        return jdbc.query(sql + ORDER, params, rows);
+    }
+
+    public <T> T approvedReports(
+        String hisPid, LocalDateTime start, LocalDateTime end,
+        Collection<String> resultCodes, ResultSetExtractor<T> rows
+    ) {
+        return jdbc.query(FULL + APPROVED + " AND r.external_param_code IN (:codes)" + ORDER,
+            range(hisPid, start, end).addValue("codes", resultCodes), rows);
+    }
+
+    public <T> T criticalReports(
+        String hisPid, LocalDateTime start, LocalDateTime end, ResultSetExtractor<T> rows
+    ) {
+        return jdbc.query(FULL + APPROVED + " AND r.danger_flag IS NOT NULL"
+            + " AND r.danger_flag <> ''" + ORDER, range(hisPid, start, end), rows);
+    }
+
+    public <T> T approvedHeaders(
+        String hisPid, LocalDateTime start, LocalDateTime end, ResultSetExtractor<T> rows
+    ) {
+        // CIG 作废报告时保留报告头及原批准时间。历史空状态仍有效，不能用 <> 过滤。
+        return jdbc.query("SELECT i.* FROM patient_lis_items i" + APPROVED
+            + " AND i.status IS DISTINCT FROM '已作废'"
+            + " ORDER BY i.auth_time, i.report_id", range(hisPid, start, end), rows);
+    }
+
+    public <T> T byResultTime(
+        String hisPid, LocalDateTime start, LocalDateTime end, Collection<String> codes,
+        ResultSetExtractor<T> rows
+    ) {
+        // 报告批准时间可能在结果窗口之外，不能先按报告时间限窗。
+        return jdbc.query(FULL + """
+             WHERE i.his_pid = :hisPid AND r.external_param_code IN (:codes)
+               AND COALESCE(r.auth_time, i.auth_time) >= :start
+               AND COALESCE(r.auth_time, i.auth_time) < :end
+            """ + ORDER, range(hisPid, start, end).addValue("codes", codes), rows);
+    }
+
+    public <T> T snapshot(
+        long pid, LocalDateTime start, LocalDateTime end, boolean versionsOnly,
+        ResultSetExtractor<T> rows
+    ) {
+        String sql = (versionsOnly ? VERSIONS : FULL) + """
+             JOIN patient_records p ON p.his_patient_id = i.his_pid
+             WHERE p.id = :pid AND i.his_pid !~ '^[[:space:]]*$'
+            """ + " AND " + REPORT_TIME + " >= :start AND " + REPORT_TIME + " < :end" + ORDER;
+        return jdbc.query(sql, Map.of("pid", pid, "start", start, "end", end), rows);
+    }
+
+    private static MapSqlParameterSource range(
+        String hisPid, LocalDateTime start, LocalDateTime end
+    ) {
+        return new MapSqlParameterSource("hisPid", hisPid)
+            .addValue("start", start).addValue("end", end);
+    }
+
+    private static final String REPORT_TIME = "COALESCE(i.auth_time, i.collect_time)";
+    private static final String ORDER = " ORDER BY " + REPORT_TIME + ", i.report_id, r.id";
+    private static final String APPROVED =
+        " WHERE i.his_pid = :hisPid AND i.auth_time BETWEEN :start AND :end";
+    private static final String JOIN = """
+         FROM patient_lis_items i
+         JOIN patient_lis_results r ON r.report_id = i.report_id AND NOT r.is_deleted
+        """;
+    private static final String COLUMNS = "SELECT i.*, r.id, r.modified_at";
+    private static final String VERSIONS = COLUMNS + JOIN;
+    private static final String FULL = COLUMNS + """
+        , r.external_param_code, r.external_param_name, r.unit, r.result_str,
+          r.auth_time AS result_auth_time, r.auth_doctor AS result_auth_doctor,
+          r.notes, r.alarm_flag, r.danger_flag, r.normal_min_str, r.normal_max_str,
+          r.danger_min_str, r.danger_max_str
+        """ + JOIN;
+
+    private final NamedParameterJdbcTemplate jdbc;
+}

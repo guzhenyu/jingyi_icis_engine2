@@ -3,7 +3,7 @@
 accounts.account_id
     "test-account-001" - "test-account-005"  // UserServiceTests
 
-// next_dept_id: 10047
+// next_dept_id: 10050
 departments.dept_id
     "10001"
     "10002"
@@ -36,6 +36,8 @@ departments.dept_id
     "10044"  // ObservationSnapshotTests
     "10045"  // BalanceSnapshotTests
     "10046"  // BalanceSnapshotReaderTests
+    "10047"  // LisSnapshotTests
+    "10048", "10049"  // PatientLisDeletionTests
 
 bed_configs.his_bed_number
     {deptid: 10027, "hisBedNumber1201 - hisBedNumber1204", "hisBedNumber1211 - hisBedNumber1213"}  // PatientDeviceServiceTests
@@ -81,6 +83,16 @@ patient_records.id
     {dept_id: 10045, his_patient_id: "hisPatientId29382"}  // BalanceSnapshotTests
     {dept_id: 10046, his_patient_id: "hisPatientId29383"}  // BalanceSnapshotReaderTests
     {dept_id: balance_exclusion, his_patient_id: "hisPatientId29384"}  // MedicationBalanceExclusionReaderTests
+    {dept_id: 10047, his_patient_id: "hisPatientId29385"}  // LisSnapshotTests
+    {dept_id: 10048-10049, his_patient_id: "hisPatientId29386-29387"}  // PatientLisDeletionTests
+    {dept_id: lis-page, his_patient_id: "lis-page"}  // LisServiceTests
+    {dept_id: lis-standard, his_patient_id: "hisPatientId29390"}  // StandardLisReaderTests
+
+patient_lis_items.report_id:
+    "snapshot-lis-*"  // LisSnapshotTests
+    "delete-lis-*"  // PatientLisDeletionTests
+    "std-lis-*"  // StandardLisReaderTests
+    "page-*"  // LisServiceTests
 
 medications.code:
     "med_mdtcode_1" - "med_mdtcode_2"  // MedicationDictionaryTests

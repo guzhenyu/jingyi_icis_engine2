@@ -561,6 +561,7 @@ COMMENT ON COLUMN patient_records.discharge_time IS '出科时间';
 COMMENT ON COLUMN patient_records.discharge_edit_time IS '出科时间修改时间';
 COMMENT ON COLUMN patient_records.discharge_account_id IS '出科操作员';
 COMMENT ON COLUMN patient_records.created_at IS '重症系统中本条记录的创建时间';
+CREATE INDEX idx_patient_records_his_patient_id ON patient_records (his_patient_id);
 CREATE INDEX idx_patient_records_his_mrn ON patient_records (his_mrn);  -- 不是UNIQUE INDEX, 同一个mrn，不同id代表同一个病人的不同病例。
 CREATE INDEX idx_patient_records_admission_status_his_bed_number ON patient_records (admission_status, his_bed_number);
 
@@ -3611,6 +3612,9 @@ COMMENT ON COLUMN patient_lis_items.receive_time IS '标本接收时间';
 COMMENT ON COLUMN patient_lis_items.auth_time IS '结果批准时间';
 COMMENT ON COLUMN patient_lis_items.auth_doctor IS '结果批准者';
 COMMENT ON COLUMN patient_lis_items.status IS '检验状态，申请、接收、审核等';
+
+CREATE INDEX idx_patient_lis_items_his_report_time
+    ON patient_lis_items (his_pid, (COALESCE(auth_time, collect_time)));
 
 CREATE TABLE patient_lis_results (
     id BIGSERIAL PRIMARY KEY, -- 自增ID

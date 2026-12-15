@@ -40,6 +40,7 @@ public class SepsisAndSepticShockBundleServiceTests extends TestsBase {
         @Autowired PatientRecordRepository patientRecordRepo,
         @Autowired DiagnosisHistoryRepository diagnosisHistoryRepo,
         @Autowired PatientMonitoringRecordRepository patientMonitoringRecordRepo,
+        @Autowired LisParamRepository lisParamRepo,
         @Autowired PatientLisItemRepository patientLisItemRepo,
         @Autowired PatientLisResultRepository patientLisResultRepo,
         @Autowired MedicationOrderGroupRepository medicationOrderGroupRepo,
@@ -50,6 +51,7 @@ public class SepsisAndSepticShockBundleServiceTests extends TestsBase {
         this.patientRecordRepo = patientRecordRepo;
         this.diagnosisHistoryRepo = diagnosisHistoryRepo;
         this.patientMonitoringRecordRepo = patientMonitoringRecordRepo;
+        this.lisParamRepo = lisParamRepo;
         this.patientLisItemRepo = patientLisItemRepo;
         this.patientLisResultRepo = patientLisResultRepo;
         this.medicationOrderGroupRepo = medicationOrderGroupRepo;
@@ -130,6 +132,108 @@ public class SepsisAndSepticShockBundleServiceTests extends TestsBase {
         assertThat(entity.getFluid30mlkg()).isTrue();
         assertThat(entity.getVasopressor()).isTrue();
         assertThat(entity.getRelactate()).isTrue();
+    }
+
+    @Test
+    void lactateUsesConfiguredExternalCodesThenStandardThenLegacyMapping() {
+        LocalDateTime t0 = LocalDateTime.of(2026, 1, 17, 8, 0);
+        PatientRecord patient = savePatient(890013L, t0);
+        long pid = patient.getId();
+        String reportId = "LAC-CODES-" + pid;
+        saveLisItem(patient, t0, reportId, "乳酸");
+        for (String code : List.of("LAC_TEST", "LAC_2", "LAC_A", "LAC_B", "LAC_OLD")) {
+            saveLactateResult(reportId, code, t0, "2.5", "mmol/L", false);
+        }
+        LisParam standard = LisParam.builder().paramCode("lis_LAC").paramName("血乳酸")
+            .externalParamCode(" LAC_A, LAC_B, LAC_A ").displayOrder(1).build();
+        LisParam legacy = LisParam.builder().paramCode("lis_Lac").paramName("历史乳酸")
+            .externalParamCode("LAC_OLD").displayOrder(2).build();
+        lisParamRepo.saveAllAndFlush(List.of(standard, legacy));
+
+        // 质控取全部配置的外部码，未命中时也不追加标准映射的结果。
+        service.setDiagnosisConfigOverrideForTest(testDiagnosisConfig().toBuilder()
+            .addLacExternalParamCode(" LAC_2 ").addLacExternalParamCode("LAC_TEST").build());
+        assertThat(lactateCodes(pid)).containsExactly("LAC_TEST", "LAC_2");
+        service.setDiagnosisConfigOverrideForTest(testDiagnosisConfig().toBuilder()
+            .clearLacExternalParamCode().addLacExternalParamCode("NO_MATCH").build());
+        assertThat(lactateCodes(pid)).isEmpty();
+
+        service.setDiagnosisConfigOverrideForTest(testDiagnosisConfig().toBuilder()
+            .clearLacExternalParamCode().build());
+        assertThat(lactateCodes(pid)).containsExactly("LAC_A", "LAC_B");
+        lisParamRepo.findById("lis_LAC").orElseThrow().setExternalParamCode(" , ");
+        lisParamRepo.flush();
+        assertThat(lactateCodes(pid)).containsExactly("LAC_OLD");
+        lisParamRepo.deleteById("lis_LAC");
+        lisParamRepo.flush();
+        assertThat(lactateCodes(pid)).containsExactly("LAC_OLD");
+    }
+
+    private List<String> lactateCodes(long pid) {
+        return service.buildSepticShockCasesReadOnly(List.of(pid)).getFirst().getInfo()
+            .getLactateList().stream().map(SepsisLactateEvidencePB::getExternalParamCode).toList();
+    }
+
+    @Test
+    void lisEvidenceUsesClosedReportApprovalWindowAndRetainsEmptyCultureHeaders() {
+        service.setDiagnosisConfigOverrideForTest(testDiagnosisConfig());
+        LocalDateTime t0 = LocalDateTime.of(2026, 1, 18, 8, 0);
+        LocalDateTime end = t0.plusHours(6);
+        PatientRecord patient = savePatient(890014L, t0);
+        long pid = patient.getId();
+        saveLisItem(patient, t0, "LAC-FIRST", "乳酸");
+        saveLactateResult("LAC-FIRST", "LAC_TEST", end.plusMinutes(5), "12.0", "mg/dL", false);
+        saveLactateResult("LAC-FIRST", "LAC_TEST", t0, "3", "mmol/L", true);
+        saveLisItem(patient, end, "LAC-LAST", "乳酸");
+        saveLactateResult("LAC-LAST", "LAC_TEST", null, "待复查", "", false);
+        saveLisItem(patient, end.plusNanos(1000), "LAC-LATE", "乳酸");
+        saveLactateResult("LAC-LATE", "LAC_TEST", t0, "5", "mmol/L", false);
+        saveLisItem(patient, end, "CULTURE-LAST", "血培养");
+        saveLisItem(patient, t0.minusNanos(1000), "CULTURE-EARLY", "血培养");
+        patientLisItemRepo.save(PatientLisItem.builder().reportId("UNAPPROVED")
+            .hisPid(patient.getHisPatientId()).lisItemName("血培养").collectTime(t0).build());
+        saveLactateResult("UNAPPROVED", "LAC_TEST", t0, "5", "mmol/L", false);
+        patientLisItemRepo.flush();
+
+        SepsisAndSepticShockInfoPB info = service.buildSepticShockCasesReadOnly(List.of(pid))
+            .getFirst().getInfo();
+        assertThat(info.getLactateList()).extracting(SepsisLactateEvidencePB::getReportId)
+            .containsExactly("LAC-FIRST", "LAC-LAST");
+        assertThat(info.getLactate(0).getUnit()).isEqualTo("mg/dL");
+        assertThat(info.getLactate(0).getResultStr()).isEqualTo("12.0");
+        assertThat(info.getLactate(1).getLactateNumericParsed()).isFalse();
+        assertThat(TimeUtils.fromIso8601String(info.getLactate(0).getAuthTimeIso8601(), "UTC"))
+            .isEqualTo(t0);
+        assertThat(TimeUtils.fromIso8601String(info.getLactate(1).getAuthTimeIso8601(), "UTC"))
+            .isEqualTo(end);
+        assertThat(info.getCultureLisItemsList()).extracting(SepsisLisItemEvidencePB::getReportId)
+            .containsExactly("CULTURE-LAST");
+    }
+
+    @Test
+    void voidedCultureCannotCompleteFirstHourButValidHeaderWithoutResultsCan() {
+        service.setDiagnosisConfigOverrideForTest(testDiagnosisConfig());
+        LocalDateTime t0 = LocalDateTime.of(2026, 1, 19, 8, 0);
+        PatientRecord patient = savePatient(890015L, t0);
+        List<Long> pids = List.of(patient.getId());
+        patientLisItemRepo.saveAndFlush(PatientLisItem.builder().reportId("CULTURE-VOID")
+            .hisPid(patient.getHisPatientId()).lisItemName("血培养")
+            .authTime(t0.plusMinutes(5)).status("已作废").build());
+
+        SepsisAndSepticShockCasePB before =
+            service.buildSepticShockCasesReadOnly(pids).getFirst();
+        assertThat(before.getInfo().getCultureLisItemsList()).isEmpty();
+        assertThat(before.getBundle().getH1CultureBeforeAbx()).isFalse();
+
+        LocalDateTime validTime = t0.plusMinutes(20);
+        saveLisItem(patient, validTime, "CULTURE-VALID", "血培养");
+        SepsisAndSepticShockCasePB after =
+            service.buildSepticShockCasesReadOnly(pids).getFirst();
+        assertThat(after.getInfo().getCultureLisItemsList())
+            .extracting(SepsisLisItemEvidencePB::getReportId).containsExactly("CULTURE-VALID");
+        assertThat(after.getBundle().getH1CultureBeforeAbx()).isTrue();
+        assertThat(TimeUtils.fromIso8601String(
+            after.getBundle().getH1CultureBeforeAbxIso8601(), "UTC")).isEqualTo(validTime);
     }
 
     @Test
@@ -530,22 +634,28 @@ public class SepsisAndSepticShockBundleServiceTests extends TestsBase {
             .build());
     }
 
-    private void saveLactate(PatientRecord patient, LocalDateTime authTime, String reportId, String resultStr) {
+    private void saveLactate(
+        PatientRecord patient, LocalDateTime authTime, String reportId, String resultStr
+    ) {
         saveLisItem(patient, authTime, reportId, "乳酸");
-        patientLisResultRepo.save(PatientLisResult.builder()
-            .reportId(reportId)
-            .externalParamCode("LAC_TEST")
-            .externalParamName("乳酸")
-            .resultStr(resultStr)
-            .unit("mmol/L")
-            .authTime(authTime)
-            .isDeleted(false)
-            .modifiedAt(TimeUtils.getNowUtc())
-            .build());
+        saveLactateResult(reportId, "LAC_TEST", authTime, resultStr, "mmol/L", false);
     }
 
-    private void saveLisItem(PatientRecord patient, LocalDateTime authTime, String reportId, String itemName) {
-        patientLisItemRepo.save(PatientLisItem.builder()
+    private void saveLactateResult(
+        String reportId, String code, LocalDateTime approval, String value, String unit,
+        boolean deleted
+    ) {
+        patientLisResultRepo.save(PatientLisResult.builder()
+            .reportId(reportId).externalParamCode(code).externalParamName("乳酸")
+            .resultStr(value).unit(unit).authTime(approval).isDeleted(deleted)
+            .modifiedAt(TimeUtils.getNowUtc()).build());
+    }
+
+    private void saveLisItem(
+        PatientRecord patient, LocalDateTime authTime, String reportId, String itemName
+    ) {
+        // 确保同一测试事务中的 JDBC 读取能看到尚无结果的报告头。
+        patientLisItemRepo.saveAndFlush(PatientLisItem.builder()
             .reportId(reportId)
             .mrn(patient.getHisMrn())
             .hisPid(patient.getHisPatientId())
@@ -613,6 +723,7 @@ public class SepsisAndSepticShockBundleServiceTests extends TestsBase {
     private final PatientRecordRepository patientRecordRepo;
     private final DiagnosisHistoryRepository diagnosisHistoryRepo;
     private final PatientMonitoringRecordRepository patientMonitoringRecordRepo;
+    private final LisParamRepository lisParamRepo;
     private final PatientLisItemRepository patientLisItemRepo;
     private final PatientLisResultRepository patientLisResultRepo;
     private final MedicationOrderGroupRepository medicationOrderGroupRepo;

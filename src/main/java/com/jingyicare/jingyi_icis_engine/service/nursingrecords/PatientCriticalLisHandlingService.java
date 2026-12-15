@@ -17,16 +17,18 @@ import lombok.*;
 import lombok.extern.slf4j.Slf4j;
 
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisLis.PatientLisItemPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisLis.PatientLisResultPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingRecord.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 
-import com.jingyicare.jingyi_icis_engine.entity.lis.*;
 import com.jingyicare.jingyi_icis_engine.entity.nursingrecords.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.*;
 import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
-import com.jingyicare.jingyi_icis_engine.repository.lis.*;
 import com.jingyicare.jingyi_icis_engine.repository.nursingrecords.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.lis.LisMapper;
+import com.jingyicare.jingyi_icis_engine.service.lis.PatientLisReader;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
@@ -47,8 +49,7 @@ public class PatientCriticalLisHandlingService {
         @Autowired NursingRecordUtils nursingRecordUtils,
         @Autowired PatientNursingReportInvalidationService pnrUtils,
         @Autowired NursingRecordRepository recordRepo,
-        @Autowired PatientLisItemRepository lisItemRepo,
-        @Autowired PatientLisResultRepository lisResultRepo,
+        PatientLisReader lisReader,
         @Autowired PatientCriticalLisResultRepository criticalLisResultRepo,
         @Autowired PatientCriticalLisHandlingRepository criticalLisHandlingRepo,
         @Autowired LockExecutor lockExecutor,
@@ -64,8 +65,7 @@ public class PatientCriticalLisHandlingService {
         this.nursingRecordUtils = nursingRecordUtils;
         this.pnrUtils = pnrUtils;
         this.recordRepo = recordRepo;
-        this.lisItemRepo = lisItemRepo;
-        this.lisResultRepo = lisResultRepo;
+        this.lisReader = lisReader;
         this.criticalLisResultRepo = criticalLisResultRepo;
         this.criticalLisHandlingRepo = criticalLisHandlingRepo;
         this.lockExecutor = lockExecutor;
@@ -427,14 +427,8 @@ public class PatientCriticalLisHandlingService {
         Long pid, String hisPid, String deptId, LocalDateTime queryStart, LocalDateTime queryEnd, String accountId
     ) {
         // 从lis表中同步记录
-        List<PatientLisItem> lisItems = lisItemRepo.findByHisPidAndAuthTimeBetween(hisPid, queryStart, queryEnd);
-        List<String> reportIds = lisItems.stream()
-            .map(PatientLisItem::getReportId)
-            .collect(Collectors.toList());
-        Map<String, List<PatientLisResult>> reportIdToResultsMap = lisResultRepo.findByReportIdInAndIsDeletedFalse(reportIds)
-            .stream()
-            .filter(result -> !StrUtils.isBlank(result.getDangerFlag()))
-            .collect(Collectors.groupingBy(PatientLisResult::getReportId));
+        List<PatientLisItemPB> lisItems =
+            lisReader.readCriticalReports(hisPid, queryStart, queryEnd);
 
         // 危急值记录查漏补缺
         List<PatientCriticalLisResult> criticalLisResults = criticalLisResultRepo
@@ -445,11 +439,10 @@ public class PatientCriticalLisHandlingService {
         LocalDateTime now = TimeUtils.getNowUtc();
 
         List<PatientCriticalLisResult> newCriticalLisResults = new ArrayList<>();
-        for (PatientLisItem item : lisItems) {
-            String reportId = item.getReportId();
-            List<PatientLisResult> results = reportIdToResultsMap.getOrDefault(reportId, Collections.emptyList());
-
-            for (PatientLisResult result : results) {
+        for (PatientLisItemPB item : lisItems) {
+            LocalDateTime authTime = LisMapper.time(item.getAuthTimeIso8601());
+            for (PatientLisResultPB result : item.getResultsList()) {
+                if (StrUtils.isBlank(result.getDangerFlag())) continue;
                 if (existingLisResultIds.contains(result.getId())) continue; // 已存在的危急值记录
 
                 // 创建新的危急值记录
@@ -457,8 +450,8 @@ public class PatientCriticalLisHandlingService {
                 criticalResult.setPid(pid);
                 criticalResult.setDeptId(deptId);
 
-                criticalResult.setReportId(reportId);
-                criticalResult.setAuthTime(item.getAuthTime());
+                criticalResult.setReportId(item.getReportId());
+                criticalResult.setAuthTime(authTime);
                 criticalResult.setOrderDoctor(item.getOrderDoctor());
                 criticalResult.setOrderDoctorId(item.getOrderDoctorId());
                 criticalResult.setLisItemName(item.getLisItemName());
@@ -549,8 +542,7 @@ public class PatientCriticalLisHandlingService {
     private final JdbcTemplate jdbcTemplate;
 
     private final NursingRecordRepository recordRepo;
-    private final PatientLisItemRepository lisItemRepo;
-    private final PatientLisResultRepository lisResultRepo;
+    private final PatientLisReader lisReader;
     private final PatientCriticalLisResultRepository criticalLisResultRepo;
     private final PatientCriticalLisHandlingRepository criticalLisHandlingRepo;
 }

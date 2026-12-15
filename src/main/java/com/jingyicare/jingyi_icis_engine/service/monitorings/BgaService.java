@@ -16,19 +16,21 @@ import com.google.protobuf.util.JsonFormat;
 import lombok.*;
 import lombok.extern.slf4j.Slf4j;
 
-import com.jingyicare.jingyi_icis_engine.entity.lis.*;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.*;
 import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisLis.PatientLisItemPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisLis.PatientLisResultPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
-import com.jingyicare.jingyi_icis_engine.repository.lis.*;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.lis.LisMapper;
+import com.jingyicare.jingyi_icis_engine.service.lis.PatientLisReader;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
@@ -51,8 +53,7 @@ public class BgaService {
         @Autowired RbacDepartmentRepository departmentRepo,
         @Autowired BgaParamRepository bgaParamRepo,
         @Autowired BgaCategoryMappingRepository bgaCategoryMappingRepo,
-        @Autowired PatientLisItemRepository lisItemRepo,
-        @Autowired PatientLisResultRepository lisResultRepo,
+        PatientLisReader lisReader,
         @Autowired PatientBgaRecordRepository recordRepo,
         @Autowired PatientBgaRecordDetailRepository recordDetailRepo,
         @Autowired RawBgaRecordRepository rawBgaRecordRepo,
@@ -77,8 +78,7 @@ public class BgaService {
 
         this.bgaParamRepository = bgaParamRepo;
         this.bgaCategoryMappingRepository = bgaCategoryMappingRepo;
-        this.patientLisItemRepository = lisItemRepo;
-        this.patientLisResultRepository = lisResultRepo;
+        this.lisReader = lisReader;
         this.recordRepository = recordRepo;
         this.recordDetailRepository = recordDetailRepo;
         this.rawBgaRecordRepository = rawBgaRecordRepo;
@@ -989,28 +989,14 @@ public class BgaService {
         );
         if (lisResultCodeToParamCodes.isEmpty()) return Collections.emptyList();
 
-        List<PatientLisItem> lisItems = collectPatientLisItems(
-            hisPid, new ArrayList<>(itemCodeToCategoryIds.keySet()), queryStartUtc, queryEndUtc
-        );
-        if (lisItems.isEmpty()) return Collections.emptyList();
+        List<PatientLisItemPB> lisItems = lisReader.readMappedReports(
+            hisPid, queryStartUtc, queryEndUtc, itemCodeToCategoryIds.keySet(),
+            lisResultCodeToParamCodes.keySet());
+        if (lisItems.isEmpty()) return List.of();
 
-        Map<String, PatientLisItem> reportIdToItemMap = lisItems.stream()
-            .collect(Collectors.toMap(
-                PatientLisItem::getReportId,
-                item -> item,
-                this::selectPreferredLisItem,
-                LinkedHashMap::new
-            ));
-        List<String> reportIds = lisItems.stream()
-            .map(PatientLisItem::getReportId)
-            .distinct()
-            .toList();
-        List<String> externalParamCodes = new ArrayList<>(lisResultCodeToParamCodes.keySet());
-        Map<String, Map<String, PatientLisResult>> latestResultMap = buildLatestLisResultMap(
-            reportIdToItemMap, reportIds, externalParamCodes
-        );
-        Set<String> paramCodes = latestResultMap.values().stream()
-            .flatMap(results -> results.keySet().stream())
+        Set<String> paramCodes = lisItems.stream()
+            .flatMap(item -> item.getResultsList().stream())
+            .map(PatientLisResultPB::getExternalParamCode)
             .map(lisResultCodeToParamCodes::get)
             .filter(Objects::nonNull)
             .flatMap(List::stream)
@@ -1019,14 +1005,13 @@ public class BgaService {
             deptMonMetaReader.getMonitoringParams(patientRecord.getDeptId(), paramCodes);
 
         List<BgaSyncRecordCandidate> candidates = new ArrayList<>();
-        for (PatientLisItem lisItem : lisItems) {
+        for (PatientLisItemPB lisItem : lisItems) {
             String lisItemCode = normalizeNullableString(lisItem.getLisItemCode());
             List<Integer> categoryIds = itemCodeToCategoryIds.get(lisItemCode);
-            LocalDateTime effectiveTime = resolveLisItemAuthTime(lisItem);
+            LocalDateTime effectiveTime = LisMapper.reportTime(lisItem);
             if (categoryIds == null || effectiveTime == null) continue;
 
             List<BgaSyncDetailCandidate> detailCandidates = buildLisDetailCandidates(
-                latestResultMap.getOrDefault(lisItem.getReportId(), Collections.emptyMap()),
                 lisResultCodeToParamCodes,
                 monitoringParams,
                 lisItem
@@ -1047,52 +1032,6 @@ public class BgaService {
             }
         }
         return candidates;
-    }
-
-    private List<PatientLisItem> collectPatientLisItems(
-        String hisPid, List<String> lisItemCodes, LocalDateTime queryStartUtc, LocalDateTime queryEndUtc
-    ) {
-        List<PatientLisItem> lisItems = new ArrayList<>(
-            patientLisItemRepository.findByHisPidAndLisItemCodeInAndAuthTimeBetween(
-                hisPid, lisItemCodes, queryStartUtc, queryEndUtc
-            )
-        );
-
-        for (PatientLisItem item : patientLisItemRepository.findByHisPidAndLisItemCodeInAndAuthTimeIsNull(
-            hisPid, lisItemCodes
-        )) {
-            LocalDateTime authTime = resolveLisItemAuthTime(item);
-            if (authTime == null || authTime.isBefore(queryStartUtc) || authTime.isAfter(queryEndUtc)) continue;
-            item.setAuthTime(authTime);
-            lisItems.add(item);
-        }
-        return lisItems;
-    }
-
-    private Map<String, Map<String, PatientLisResult>> buildLatestLisResultMap(
-        Map<String, PatientLisItem> reportIdToItemMap, List<String> reportIds, List<String> externalParamCodes
-    ) {
-        if (reportIds.isEmpty() || externalParamCodes.isEmpty()) return Collections.emptyMap();
-
-        Map<String, Map<String, PatientLisResult>> latestResultMap = new HashMap<>();
-        for (PatientLisResult result : patientLisResultRepository
-            .findByReportIdInAndExternalParamCodeInAndIsDeletedFalse(reportIds, externalParamCodes)
-        ) {
-            PatientLisItem lisItem = reportIdToItemMap.get(result.getReportId());
-            if (lisItem == null) continue;
-
-            LocalDateTime authTime = resolveLisResultAuthTime(result, lisItem);
-            if (authTime == null) continue;
-
-            result.setAuthTime(authTime);
-            latestResultMap.computeIfAbsent(result.getReportId(), key -> new HashMap<>())
-                .merge(
-                    result.getExternalParamCode(),
-                    result,
-                    (left, right) -> right.getAuthTime().isAfter(left.getAuthTime()) ? right : left
-                );
-        }
-        return latestResultMap;
     }
 
     private void upsertSyncedBgaRecords(
@@ -1350,13 +1289,19 @@ public class BgaService {
     }
 
     private List<BgaSyncDetailCandidate> buildLisDetailCandidates(
-        Map<String, PatientLisResult> latestResults,
         Map<String, List<String>> lisResultCodeToParamCodes,
         Map<String, MonitoringParamPB> monitoringParams,
-        PatientLisItem lisItem
+        PatientLisItemPB lisItem
     ) {
+        // 仅在同一份血气报告内取最新值，时间回退不修改 LIS 源字段。
+        Map<String, PatientLisResultPB> latestResults = new LinkedHashMap<>();
+        for (PatientLisResultPB result : lisItem.getResultsList()) {
+            latestResults.merge(result.getExternalParamCode(), result, (left, right) ->
+                LisMapper.displayTime(lisItem, right).isAfter(LisMapper.displayTime(lisItem, left))
+                    ? right : left);
+        }
         Map<String, BgaSyncDetailCandidate> detailCandidateMap = new LinkedHashMap<>();
-        for (PatientLisResult lisResult : latestResults.values()) {
+        for (PatientLisResultPB lisResult : latestResults.values()) {
             List<String> monitoringParamCodes = lisResultCodeToParamCodes.get(lisResult.getExternalParamCode());
             if (monitoringParamCodes == null || monitoringParamCodes.isEmpty()) continue;
 
@@ -1402,26 +1347,6 @@ public class BgaService {
         return resultCodeMap;
     }
 
-    private LocalDateTime resolveLisItemAuthTime(PatientLisItem lisItem) {
-        if (lisItem == null) return null;
-        if (lisItem.getAuthTime() != null) return lisItem.getAuthTime();
-        return lisItem.getCollectTime();
-    }
-
-    private PatientLisItem selectPreferredLisItem(PatientLisItem left, PatientLisItem right) {
-        LocalDateTime leftTime = resolveLisItemAuthTime(left);
-        LocalDateTime rightTime = resolveLisItemAuthTime(right);
-        if (leftTime == null) return right;
-        if (rightTime == null) return left;
-        return rightTime.isAfter(leftTime) ? right : left;
-    }
-
-    private LocalDateTime resolveLisResultAuthTime(PatientLisResult lisResult, PatientLisItem lisItem) {
-        if (lisResult == null) return null;
-        if (lisResult.getAuthTime() != null) return lisResult.getAuthTime();
-        return resolveLisItemAuthTime(lisItem);
-    }
-
     private BgaRecordSource classifyRecordSource(PatientBgaRecord record) {
         if (record == null) return BgaRecordSource.MANUAL;
         if (record.getRawRecordId() != null) return BgaRecordSource.RAW;
@@ -1454,7 +1379,7 @@ public class BgaService {
                 BgaCategoryMapping::getBgaCategoryId,
                 mapping -> mapping,
                 this::selectPreferredBgaCategoryMapping,
-                LinkedHashMap::new
+                LinkedHashMap<Integer, BgaCategoryMapping>::new
             ));
         if (activeMappings.size() == bgaCategoryIds.size()) return new ArrayList<>(activeMappings.values());
 
@@ -1467,7 +1392,7 @@ public class BgaService {
                 BgaCategoryMapping::getBgaCategoryId,
                 mapping -> mapping,
                 this::selectPreferredBgaCategoryMapping,
-                LinkedHashMap::new
+                LinkedHashMap<Integer, BgaCategoryMapping>::new
             ));
         Map<Integer, BgaCategoryMapping> deletedMappingMap = existingMappings.stream()
             .filter(mapping -> Boolean.TRUE.equals(mapping.getIsDeleted()))
@@ -1476,7 +1401,7 @@ public class BgaService {
                 BgaCategoryMapping::getBgaCategoryId,
                 mapping -> mapping,
                 this::selectPreferredBgaCategoryMapping,
-                LinkedHashMap::new
+                LinkedHashMap<Integer, BgaCategoryMapping>::new
             ));
 
         LocalDateTime nowUtc = TimeUtils.getNowUtc();
@@ -1573,8 +1498,7 @@ public class BgaService {
 
     private final BgaParamRepository bgaParamRepository;
     private final BgaCategoryMappingRepository bgaCategoryMappingRepository;
-    private final PatientLisItemRepository patientLisItemRepository;
-    private final PatientLisResultRepository patientLisResultRepository;
+    private final PatientLisReader lisReader;
     private final PatientBgaRecordRepository recordRepository;
     private final PatientBgaRecordDetailRepository recordDetailRepository;
     private final RawBgaRecordRepository rawBgaRecordRepository;

@@ -15,7 +15,7 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisUser.DepartmentPB;
 import com.jingyicare.jingyi_icis_engine.service.certs.CertificateService;
 import com.jingyicare.jingyi_icis_engine.service.doctors.DoctorConfig;
-import com.jingyicare.jingyi_icis_engine.service.lis.LisConfig;
+import com.jingyicare.jingyi_icis_engine.service.lis.LisMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.BgaMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.OrderMetaInitializer;
@@ -39,7 +39,7 @@ public class SystemInitializer {
         @Autowired MonMetaService monMetaService,
         @Autowired BgaMetaService bgaMetaService,
         @Autowired DoctorConfig doctorConfig,
-        @Autowired LisConfig lisConfig,
+        @Autowired LisMetaService lisMetaService,
         @Autowired CertificateService certificateService
     ) {
         this.context = context;
@@ -52,7 +52,7 @@ public class SystemInitializer {
         this.monMetaService = monMetaService;
         this.bgaMetaService = bgaMetaService;
         this.doctorConfig = doctorConfig;
-        this.lisConfig = lisConfig;
+        this.lisMetaService = lisMetaService;
         this.certificateService = certificateService;
     }
 
@@ -65,7 +65,7 @@ public class SystemInitializer {
         userConfig.initialize();
         orderMetaInitializer.initialize();
         doctorConfig.initialize();
-        lisConfig.initialize();
+        lisMetaService.initialize();
 
         // 初始化部门数据
         List<DepartmentPB> allDepts = userQuery.getAllDepartments();
@@ -124,6 +124,6 @@ public class SystemInitializer {
     private final MonMetaService monMetaService;
     private final BgaMetaService bgaMetaService;
     private DoctorConfig doctorConfig;
-    private LisConfig lisConfig;
+    private final LisMetaService lisMetaService;
     private CertificateService certificateService;
 }

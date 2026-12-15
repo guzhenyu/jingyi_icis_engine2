@@ -317,7 +317,10 @@ public class BgaServiceTests extends TestsBase {
         LocalDateTime rawEffectiveTime = queryStart.plusHours(2);
         String lisReportId = "report-" + UUID.randomUUID();
         createLisItem(patient.getHisPatientId(), lisReportId, "BGA_PANEL", lisAuthTime);
-        createLisResult(lisReportId, "ph_result_code", "7.35", lisAuthTime);
+        // 采集时间可用于血气展示，但读取不能补写报告或结果的批准时间。
+        jdbc.update("UPDATE patient_lis_items SET auth_time = NULL WHERE report_id = ?",
+            lisReportId);
+        createLisResult(lisReportId, "ph_result_code", "7.35", null);
 
         createRawBgaRecord(patient.getHisMrn(), 1, lisAuthTime, rawParamCode, "99.9");
         RawBgaRecord rawCategory2 = createRawBgaRecord(patient.getHisMrn(), 2, rawEffectiveTime, rawParamCode, "36.6");
@@ -346,6 +349,11 @@ public class BgaServiceTests extends TestsBase {
         assertThat(lisRecord.getRecordedBy()).isNotBlank();
         assertThat(lisRecord.getRecordedByAccountName()).isNotBlank();
         assertThat(lisRecord.getRecordedAt()).isEqualTo(lisAuthTime);
+        assertThat(jdbc.queryForObject("""
+            SELECT count(*) FROM patient_lis_items i
+            JOIN patient_lis_results r ON i.report_id = r.report_id
+            WHERE i.report_id = ? AND i.auth_time IS NULL AND r.auth_time IS NULL
+            """, Integer.class, lisReportId)).isOne();
 
         List<PatientBgaRecordDetail> lisDetails = patientBgaRecordDetailRepository.findByRecordIdAndIsDeletedFalse(
             lisRecord.getId()

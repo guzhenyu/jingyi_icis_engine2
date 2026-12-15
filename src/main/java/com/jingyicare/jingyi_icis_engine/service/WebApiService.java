@@ -80,7 +80,8 @@ public class WebApiService {
         @Autowired OrderMetaService orderMetaService,
         @Autowired PatientMonitoringService patientMonitoringService,
         @Autowired BgaService bgaService,
-        @Autowired LisService lisService,
+        @Autowired LisMetaService lisMetaService,
+        @Autowired PatientLisService patientLisService,
         @Autowired ScoreService scoreService,
         @Autowired ScoreMetaService scoreMetaService,
         @Autowired NursingRecordService nursingRecordService,
@@ -130,7 +131,8 @@ public class WebApiService {
         this.orderMetaService = orderMetaService;
         this.patientMonitoringService = patientMonitoringService;
         this.bgaService = bgaService;
-        this.lisService = lisService;
+        this.lisMetaService = lisMetaService;
+        this.patientLisService = patientLisService;
         this.scoreService = scoreService;
         this.scoreMetaService = scoreMetaService;
         this.nursingRecordService = nursingRecordService;
@@ -1806,55 +1808,59 @@ public class WebApiService {
     }
 
     public GetExternalLisParamsResp getExternalLisParams(String getExternalLisParamsReqJson) {
-        GetExternalLisParamsResp resp = lisService.getExternalLisParams(getExternalLisParamsReqJson);
+        GetExternalLisParamsResp resp =
+            lisMetaService.getExternalLisParams(getExternalLisParamsReqJson);
         resp = metricService.recordApiMetrics(resp, GetExternalLisParamsResp::getRt);
         return resp;
     }
 
     public GenericResp reorderExternalLisParams(String reorderExternalLisParamsReqJson) {
-        GenericResp resp = lisService.reorderExternalLisParams(reorderExternalLisParamsReqJson);
+        GenericResp resp =
+            lisMetaService.reorderExternalLisParams(reorderExternalLisParamsReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
 
     public GenericResp updateExternalLisParam(String updateExternalLisParamReqJson) {
-        GenericResp resp = lisService.updateExternalLisParam(updateExternalLisParamReqJson);
+        GenericResp resp = lisMetaService.updateExternalLisParam(updateExternalLisParamReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
 
     public GenericResp deleteExternalLisParam(String deleteExternalLisParamReqJson) {
-        GenericResp resp = lisService.deleteExternalLisParam(deleteExternalLisParamReqJson);
+        GenericResp resp = lisMetaService.deleteExternalLisParam(deleteExternalLisParamReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
 
     public GetLisParamsResp getLisParams(String getLisParamsReqJson) {
-        GetLisParamsResp resp = lisService.getLisParams(getLisParamsReqJson);
+        GetLisParamsResp resp = lisMetaService.getLisParams(getLisParamsReqJson);
         resp = metricService.recordApiMetrics(resp, GetLisParamsResp::getRt);
         return resp;
     }
 
     public GenericResp reorderLisParams(String reorderLisParamsReqJson) {
-        GenericResp resp = lisService.reorderLisParams(reorderLisParamsReqJson);
+        GenericResp resp = lisMetaService.reorderLisParams(reorderLisParamsReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
 
     public GenericResp updateLisParam(String updateLisParamReqJson) {
-        GenericResp resp = lisService.updateLisParam(updateLisParamReqJson);
+        GenericResp resp = lisMetaService.updateLisParam(updateLisParamReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
 
     public GetPatientLisResultsResp getPatientLisResults(String getPatientLisResultsReqJson) {
-        GetPatientLisResultsResp resp = lisService.getPatientLisResults(getPatientLisResultsReqJson);
+        GetPatientLisResultsResp resp =
+            patientLisService.getPatientLisResults(getPatientLisResultsReqJson);
         resp = metricService.recordApiMetrics(resp, GetPatientLisResultsResp::getRt);
         return resp;
     }
 
     public GenericResp deletePatientLisRecord(String deletePatientLisRecordReqJson) {
-        GenericResp resp = lisService.deletePatientLisRecord(deletePatientLisRecordReqJson);
+        GenericResp resp =
+            patientLisService.deletePatientLisRecord(deletePatientLisRecordReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
@@ -2317,7 +2323,8 @@ public class WebApiService {
     private final OrderMetaService orderMetaService;
     private PatientMonitoringService patientMonitoringService;
     private BgaService bgaService;
-    private LisService lisService;
+    private LisMetaService lisMetaService;
+    private PatientLisService patientLisService;
     private ScoreService scoreService;
     private final ScoreMetaService scoreMetaService;
     private NursingRecordService nursingRecordService;

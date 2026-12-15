@@ -66,6 +66,7 @@ message PatientLisResultPB {
     string normal_max_str = 13;  // 上限
     string danger_min_str = 14;  // 下限字符串
     string danger_max_str = 15;  // 上限字符串
+    string modified_at_iso8601 = 16;  // 源结果版本，由服务端读取，保留数据库时间精度
 }
 
 

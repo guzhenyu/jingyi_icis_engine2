@@ -15,16 +15,15 @@ import lombok.extern.slf4j.Slf4j;
 
 import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisLis.ExternalLisParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisOverview.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
 
-import com.jingyicare.jingyi_icis_engine.entity.lis.*;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.entity.overviews.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.*;
-import com.jingyicare.jingyi_icis_engine.repository.lis.*;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.repository.overviews.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
@@ -44,12 +43,11 @@ public class OverviewService {
         @Autowired UserQuery userQuery,
         @Autowired DeptMonMetaReader deptMonMetaReader,
         @Autowired PatientReader patientReader,
-        @Autowired LisService lisService,
+        @Autowired LisMetaReader lisMetaReader,
         @Autowired OverviewTemplateRepository templateRepo,
         @Autowired OverviewGroupRepository groupRepo,
         @Autowired OverviewParamRepository paramRepo,
         @Autowired BgaParamRepository bgaParamRepo,
-        @Autowired ExternalLisParamRepository externalLisParamRepo,
         @Autowired PatientMonitoringRecordRepository pmrRepo
     ) {
         this.ZONE_ID = protoService.getConfig().getZoneId();
@@ -80,13 +78,12 @@ public class OverviewService {
         this.userQuery = userQuery;
         this.deptMonMetaReader = deptMonMetaReader;
         this.patientReader = patientReader;
-        this.lisService = lisService;
+        this.lisMetaReader = lisMetaReader;
 
         this.templateRepo = templateRepo;
         this.groupRepo = groupRepo;
         this.paramRepo = paramRepo;
         this.bgaParamRepo = bgaParamRepo;
-        this.externalLisParamRepo = externalLisParamRepo;
         this.pmrRepo = pmrRepo;
     }
 
@@ -644,30 +641,12 @@ public class OverviewService {
             }
         }
 
-        List<StringIdEntityPB> lisParams = new ArrayList<>();
-        for (ExternalLisParam param : externalLisParamRepo.findAll()) {
-            ValueMetaPB valueMetaPB = ProtoUtils.decodeValueMeta(param.getTypePb());
-            if (valueMetaPB == null || !ValueMetaUtils.isNumber(valueMetaPB)) continue;
-
-            lisParams.add(StringIdEntityPB.newBuilder()
-                .setId(param.getParamCode())
-                .setName(param.getParamName())
-                .build());
-        }
-
         List<OverviewParamTypePB> paramTypes = new ArrayList<>();
         // paramTypes.add(OverviewParamTypePB.newBuilder()
         //     .setParamTypeId(PARAM_TYPE_BGA.getId())
         //     .setParamTypeName(PARAM_TYPE_BGA.getName())
         //     .setIsBalance(false)
         //     .addAllParam(bgaParams)
-        //     .build()
-        // );
-        // paramTypes.add(OverviewParamTypePB.newBuilder()
-        //     .setParamTypeId(PARAM_TYPE_LIS.getId())
-        //     .setParamTypeName(PARAM_TYPE_LIS.getName())
-        //     .setIsBalance(false)
-        //     .addAllParam(lisParams)
         //     .build()
         // );
         paramTypes.add(OverviewParamTypePB.newBuilder()
@@ -756,11 +735,13 @@ public class OverviewService {
         ValueMetaPB valueMetaPB = monParamPB != null ? monParamPB.getValueMeta() : null;
         param.setBalanceTypeId(0);
         if (valueMetaPB == null) {
-            valueMetaPB = lisService.getExternalLisParamValueMeta(paramPB.getParamCode());
+            String code = paramPB.getParamCode();
+            ExternalLisParamPB lisParam = lisMetaReader.externalParams(Set.of(code)).get(code);
+            if (lisParam != null && lisParam.hasValueMeta()) valueMetaPB = lisParam.getValueMeta();
         }
         if (valueMetaPB != null) {
             param.setValueMeta(ProtoUtils.encodeValueMeta(valueMetaPB));
-            param.setBalanceTypeId(monParamPB.getBalanceType());
+            if (monParamPB != null) param.setBalanceTypeId(monParamPB.getBalanceType());
         } else {
             log.error("Failed to get value_meta for param: {}", paramPB.getParamCode());
             return AddOverviewParamResp.newBuilder()
@@ -1131,12 +1112,11 @@ public class OverviewService {
     private final UserQuery userQuery;
     private final DeptMonMetaReader deptMonMetaReader;
     private final PatientReader patientReader;
-    private final LisService lisService;
+    private final LisMetaReader lisMetaReader;
 
     private final OverviewTemplateRepository templateRepo;
     private final OverviewGroupRepository groupRepo;
     private final OverviewParamRepository paramRepo;
     private final BgaParamRepository bgaParamRepo;
-    private final ExternalLisParamRepository externalLisParamRepo;
     private final PatientMonitoringRecordRepository pmrRepo;
 }

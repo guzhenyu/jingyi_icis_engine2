@@ -12,6 +12,15 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class LockKeysTests {
     @Test
+    void separatesLisMetadataPatientReportsAndCriticalResults() {
+        assertThat(LockKeys.lisMetadata()).isEqualTo("lis_metadata");
+        assertThat(LockKeys.patientLisItem(1)).isEqualTo("patient_lis_item:1")
+            .isNotEqualTo(LockKeys.patientLisItem(2))
+            .isNotEqualTo(LockKeys.patientCriticalLis(1));
+        assertThatIllegalArgumentException().isThrownBy(() -> LockKeys.patientLisItem(0));
+    }
+
+    @Test
     void shouldScopeBedKeysByDepartmentAndRoundCountTimeToMicros() {
         LocalDateTime time = LocalDateTime.parse("2026-11-03T23:59:59.999999900");
         LocalDateTime nextDay = LocalDateTime.parse("2026-11-04T00:00");

@@ -370,7 +370,8 @@ enum StatusCode {
     NURSING_ORDER_TEMPLATE_FREQUENCY_IN_USE = 329; // 频次已被有效的护嘱模板引用
     MEDICATION_INTAKE_READ_ONLY = 330; // 自动用药入量只能由用药执行生成
     MONITORING_TOTAL_READ_ONLY = 331; // 小时入量、出量由系统生成
-    LAST_CODE = 332;
+    LIS_REPORT_PATIENT_NOT_FOUND = 332; // 报告存在但未关联 ICIS 患者
+    LAST_CODE = 333;
 }
 
 /*****************************************************************************
@@ -4542,6 +4543,7 @@ message LisTimeValuePB {
     string recorded_at_iso8601 = 3;         // ISO 8601 格式的记录时间
     string alarm_flag = 4;                  // 报警标志，比如"高"、"低"、""
     string danger_flag = 5;                 // 危急标志，比如"危"、""
+    string time_source = 6;                 // RESULT 结果批准、REPORT 报告批准、COLLECT 采集
 }
 
 message OverviewLisResultPB {
@@ -4560,13 +4562,19 @@ message OverviewLisResultPB {
     shared.GenericValuePB result_value = 13; // 检验结果值
     string result_value_str = 14; // 检验结果值字符串表达
     string result_unit = 15; // 检验结果单位，比如"umol/L"
-    repeated LisTimeValuePB his_result = 16; // 历史检验结果
+    repeated LisTimeValuePB his_result = 16; // 含本次在内最近三次可比较的数值，按时间倒序
+    int64 result_id = 17;
+    string report_id = 18;
+    string recorded_at_iso8601 = 19; // 本指标的实际展示时间
+    string time_source = 20; // RESULT、REPORT 或 COLLECT
 }
 
 message OverviewLisItemPB {
     string lis_item_name = 1; // 检验项目名称，比如"肝功能"
-    string auth_time_iso8601 = 2; // 结果批准时间
+    string auth_time_iso8601 = 2; // 护理为本报告时间，医生为组内最新报告时间
     repeated OverviewLisResultPB result = 3; // 检验结果列表
+    string report_id = 4; // 仅护理按整单返回，医生概览见各指标的 report_id
+    string time_source = 5; // REPORT 或 COLLECT
 }
 
 message GetPatientLisResultsResp {
