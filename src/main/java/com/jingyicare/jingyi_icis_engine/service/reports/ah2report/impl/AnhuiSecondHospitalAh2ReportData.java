@@ -46,7 +46,9 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceCalculationInput;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceRecordMapper;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStats;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStatsCalculator;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
@@ -74,7 +76,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         @Autowired DeptMonMetaReader deptMonMetaReader,
         @Autowired PatientMonMetaService patientMonMetaService,
         @Autowired PatientMonitoringService patientMonitoringService,
-        @Autowired BalanceCalculator balanceCalculator,
+        @Autowired BalanceRecordMapper balanceMapper,
         @Autowired MedicationIntakeReportReader intakeReports,
         SettingsStore settingsStore,
         @Autowired PatientDrainageReader patientDrainageReader,
@@ -113,7 +115,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         this.deptMonMetaReader = deptMonMetaReader;
         this.patientMonMetaService = patientMonMetaService;
         this.patientMonitoringService = patientMonitoringService;
-        this.balanceCalculator = balanceCalculator;
+        this.balanceMapper = balanceMapper;
         this.intakeReports = intakeReports;
         this.patientDrainageReader = patientDrainageReader;
         this.ah2ReportCacheService = ah2ReportCacheService;
@@ -758,13 +760,13 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     ) {
         StatsDayWindow window = day.window();
         LocalDateTime shiftEndUtc = window.balanceEndUtc();
-        BalanceCalculationInput input = patientMonitoringService
+        BalanceStats full = patientMonitoringService
             .collectBalanceForStatsDayInTransaction(
-                pid, deptId, accountId, window, ctx.mpMap, groupBetaList);
+                pid, deptId, accountId, window, groupBetaList);
 
         // 统计天数据
         List<BalanceGroupSummaryPB> balanceGroupList =
-            balanceCalculator.summarizeBalanceGroups(input);
+            balanceMapper.toSummaries(full, ctx.mpMap);
         if (balanceGroupList == null || balanceGroupList.isEmpty()) {
             log.info("No balance group summary.");
             return StatusCode.OK;
@@ -778,8 +780,9 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         // 统计半天数据
         LocalDateTime halfDayEndUtc = day.halfDayEndUtc();
         if (!halfDayEndUtc.isBefore(shiftEndUtc)) return StatusCode.OK;
+        BalanceStats half = BalanceStatsCalculator.aggregate(full.input().until(halfDayEndUtc));
         List<BalanceGroupSummaryPB> halfDayBalanceGroupList =
-            balanceCalculator.summarizeBalanceGroups(input.until(halfDayEndUtc));
+            balanceMapper.toSummaries(half, ctx.mpMap);
         if (halfDayBalanceGroupList == null || halfDayBalanceGroupList.isEmpty()) {
             log.info("No half-day balance group summary.");
             return StatusCode.OK;
@@ -2157,7 +2160,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     private final DeptMonMetaReader deptMonMetaReader;
     private final PatientMonMetaService patientMonMetaService;
     private final PatientMonitoringService patientMonitoringService;
-    private final BalanceCalculator balanceCalculator;
+    private final BalanceRecordMapper balanceMapper;
     private final MedicationIntakeReportReader intakeReports;
     private final PatientDrainageReader patientDrainageReader;
     private final Ah2NursingReportCacheService ah2ReportCacheService;

@@ -29,7 +29,6 @@ departments.dept_id
     "10036"  // ChecklistServiceTests
     "10037"  // BedUtilizationCalcTests
     "10038"  // PatientSyncServiceTests
-    "10039"  // BalanceCalculatorTests
     "10040"  // DeviceDataFetcherTests
     "10041"  // PatientDeviceServiceTests
     "10042"  // ReportServiceTests
@@ -72,7 +71,6 @@ patient_records.id
     {dept_id: 10036, his_patient_id: "hisPatient1801"}  // ChecklistServiceTests
     {dept_id: 10037, his_patient_id: "hisPatient1901-1904"}  // BedUtilizationCalcTests
     {dept_id: 10038, his_patient_id: "hisPatient2001"}  // PatientSyncServiceTests
-    {dept_id: 10039, his_patient_id: "hisPatient2101"}  // BalanceCalculatorTests
     {dept_id: 10040, his_patient_id: "hisPatient2201-2206"}  // DeviceDataFetcherTests
     {dept_id: 10041, his_patient_id: "hisPatient2301", "hisPatient2305", "hisPatient2306"}  // PatientDeviceServiceTests
     {dept_id: 10043, his_patient_id: "hisPatientId9001-hisPatientId9006", id:9001-9006}  // MedicationPageDataTests

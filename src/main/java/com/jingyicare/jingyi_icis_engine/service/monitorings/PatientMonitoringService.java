@@ -10,7 +10,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Function;
-import java.util.function.Supplier;
 
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
@@ -37,6 +36,7 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.*;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingService;
@@ -227,51 +227,59 @@ public class PatientMonitoringService {
     public GetPatientMonitoringRecordsResp collectBalanceRecordsInTransaction(
         BalanceQuery query, PatientMonMetaService.BalanceGroups groups
     ) {
-        BalanceCalculationInput input = collectBalanceInputInTransaction(query, groups);
-        return GetPatientMonitoringRecordsResp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
-            .addAllGroupRecords(balanceCalculator.getGroupRecordsList(input))
-            .build();
+        return withBalanceStatsInTransaction(query, groups, (stats, params) ->
+            GetPatientMonitoringRecordsResp.newBuilder()
+                .setRt(protoService.getReturnCode(StatusCode.OK))
+                .addAllGroupRecords(balanceMapper.toGroupRecords(stats, params))
+                .build());
     }
 
     // 先按完整统计日写回，再为页面、标准报表或护理快捷项裁剪展示数据。
     @Transactional(propagation = Propagation.MANDATORY)
-    public BalanceCalculationInput collectBalanceInputInTransaction(
-        BalanceQuery query, PatientMonMetaService.BalanceGroups groups
+    public <T> T withBalanceStatsInTransaction(
+        BalanceQuery query, PatientMonMetaService.BalanceGroups groups,
+        BiFunction<BalanceStats, Map<String, MonitoringParamPB>, T> render
     ) {
-        BalanceCalculationInput stats = collectBalanceStats(query, groups.statsGroups(),
-            () -> deptMonMetaReader.getMonitoringParams(query.context().deptId()));
-        return stats.forDisplay(query.requestRange(), groups.displayGroups());
+        BalanceCalculationInput input = prepareBalanceInput(query, groups.statsGroups());
+        Map<String, MonitoringParamPB> params =
+            deptMonMetaReader.getMonitoringParams(query.context().deptId());
+        BalanceStats full = calculateAndStore(query, input);
+        BalanceCalculationInput visible =
+            input.forDisplay(query.requestRange(), groups.displayGroups());
+        BalanceStats display = visible == input ? full : BalanceStatsCalculator.aggregate(visible);
+        return render.apply(display, params);
     }
 
     // AH2 和 Compact 已装配好分组和参数，只同步用药，并由调用方持有业务锁。
     @Transactional(propagation = Propagation.MANDATORY)
-    public BalanceCalculationInput collectBalanceForStatsDayInTransaction(
+    public BalanceStats collectBalanceForStatsDayInTransaction(
         long pid, String deptId, String accountId, StatsDayWindow day,
-        Map<String, MonitoringParamPB> params, List<MonitoringGroupBetaPB> groups
+        List<MonitoringGroupBetaPB> groups
     ) {
         if (day.dayMidnightUtc() == null) {
             throw new IllegalArgumentException("出入量报表必须指定统计日");
         }
         RecordQueryContext context = new RecordQueryContext(
             pid, deptId, accountId, MonitoringRecordPreparer.MEDICATION_ONLY);
-        return collectBalanceStats(BalanceQuery.forStatsDay(context, day), groups, () -> params);
+        BalanceQuery query = BalanceQuery.forStatsDay(context, day);
+        return calculateAndStore(query, prepareBalanceInput(query, groups));
     }
 
-    // 页面在补写成功后才读参数，报表复用已有参数。读取和写回使用相同的统计分组。
-    private BalanceCalculationInput collectBalanceStats(
-        BalanceQuery query, List<MonitoringGroupBetaPB> statsGroups,
-        Supplier<Map<String, MonitoringParamPB>> params
+    private BalanceCalculationInput prepareBalanceInput(
+        BalanceQuery query, List<MonitoringGroupBetaPB> statsGroups
     ) {
-        RecordQueryContext context = query.context();
         preparer.prepareBalance(query, statsGroups);
-        List<PatientMonitoringRecord> records =
-            balanceReader.read(context.pid(), query.readRange());
-        BalanceCalculationInput input = BalanceCalculationInput.fromRecords(
-            context.pid(), context.deptId(), context.accountId(), query.readRange(),
-            params.get(), statsGroups, records);
-        balanceCalculator.storeGroupRecordsStats(input, query.statsDays());
-        return input;
+        long pid = query.context().pid();
+        return BalanceCalculationInput.fromRecords(
+            pid, query.readRange(), statsGroups, balanceReader.read(pid, query.readRange()));
+    }
+
+    private BalanceStats calculateAndStore(BalanceQuery query, BalanceCalculationInput input) {
+        BalanceStats stats = BalanceStatsCalculator.aggregate(input);
+        RecordQueryContext context = query.context();
+        balanceStatsWriter.storeForQuery(
+            stats, query.statsDays(), context.deptId(), context.accountId());
+        return stats;
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
@@ -281,8 +289,9 @@ public class PatientMonitoringService {
     ) {
         preparer.rebuildMedicationIntake(pid, deptId, range, calcTimeUtc, accountId);
         BalanceCalculationInput input = BalanceCalculationInput.fromRecords(
-            pid, deptId, accountId, range, Map.of(), groups, balanceReader.read(pid, range));
-        balanceCalculator.rebuildGroupRecordsStats(input, days);
+            pid, range, groups, balanceReader.read(pid, range));
+        balanceStatsWriter.rebuildForMedication(
+            BalanceStatsCalculator.aggregate(input), days, deptId, accountId);
     }
 
     public AddPatientMonitoringRecordResp addPatientMonitoringRecord(String requestJson) {
@@ -491,7 +500,8 @@ public class PatientMonitoringService {
     private final DeptMonMetaReader deptMonMetaReader;
     private final PatientMonMetaService patientMonMetaService;
     private final SettingService settingService;
-    private final BalanceCalculator balanceCalculator;
+    private final BalanceRecordMapper balanceMapper;
+    private final BalanceStatsWriter balanceStatsWriter;
     private final MonitoringRecordPreparer preparer;
     private final ObservationRecordReader observationReader;
     private final BalanceRecordReader balanceReader;

@@ -47,7 +47,7 @@ message CompactReportTemplatePB {
 其他已确认决策：
 
 - `table-228` 首期配置 3 个参数：`intravenous_intake`、`hourly_intake`、`total_intake`
-- `balance_group` 中允许配置 Balance 页面中合法的出入量/平衡相关参数，不限定为原始 `patient_monitoring_records` 参数；由 `BalanceCalculator` 产生的计算参数也应被支持
+- `balance_group` 中允许配置 Balance 页面中合法的出入量/平衡相关参数，包含 `patient_monitoring_records` 原始参数和 `BalanceStatsCalculator` 产生的计算参数
 - 后续还会有 `出量`、`平衡量` 对应的 `table-230`、`table-232` 等表格，`patient_balance_records` 应设计成可复用多表格、多 `balance_group` 的通用数据源
 - 前端 Balance 页面中的分组和 compact 报表中的分组不要求完全一致，例如 `累计入量` 在前端属于 `平衡量` 组，但在报表中可以按模板配置放到其他出入量分段中
 - 引流管动态参数通过 `balance_group.param_code` 中的占位值进行原位展开，不再要求模板枚举每个患者实际存在的引流管参数
@@ -56,10 +56,10 @@ message CompactReportTemplatePB {
 - 引流管参数必须在原占位位置展开，以保持模板中“尿量、引流管们、每小时出量、累计出量”等人工配置顺序
 - 展开后应基于完整有效参数列表做取数、计算和格式转换；占位参数本身不应输出为报表行
 - `acc_ml` 列代表“一行加总的量”
-- `hourly_intake.acc_ml` 直接使用 `BalanceCalculator` 返回的虚拟合计值，语义上等价于当前时间范围内每小时入量的加总
-- `total_intake.acc_ml` 直接使用 `BalanceCalculator` 返回的最后一个虚拟累计值，累计范围跟随当前请求时间窗 `[startTime, endTime)`
+- `hourly_intake.acc_ml` 直接使用 `BalanceRecordMapper` 返回的虚拟合计值，语义上等价于当前时间范围内每小时入量的加总
+- `total_intake.acc_ml` 直接使用 `BalanceRecordMapper` 返回的最后一个虚拟累计值，累计范围跟随当前请求时间窗 `[startTime, endTime)`
 - `NET_ACCUMULATED_IN_CODE`、`NET_ACCUMULATED_OUT_CODE`、`NET_ACCUMULATED_NET_CODE` 这三行的 `acc_ml` 等于该行最后一个累计值
-- 其他 `toSummarizeCode == true` 的参数，`acc_ml` 使用该参数在当前时间范围内的值加总；应最大化复用 `BalanceCalculator` 内已有函数，不重复实现汇总逻辑
+- 其他入量或出量参数的 `acc_ml` 复用 `BalanceRecordMapper` 返回的项目合计值
 - 生成报表时由 `PatientMonitoringService.collectBalanceForStatsDayInTransaction` 写回选中统计日的小时和日汇总
 - 小时列严格按照整点匹配，只接受 `effective_time` 严格落在对应整点的值
 - Compact 报表使用当前用户的 `accountId` 作为汇总记录的 `modifiedBy`
@@ -351,8 +351,9 @@ data_sources {
 - 后端
   - `PatientMonitoringService.getPatientMonitoringRecords`
   - `PatientMonitoringService.collectBalanceForStatsDayInTransaction`
-  - `BalanceCalculator.getGroupRecordsList`
-  - `BalanceCalculator.storeGroupRecordsStats`
+  - `BalanceStatsCalculator.aggregate`
+  - `BalanceStatsWriter.storeForQuery`
+  - `BalanceRecordMapper.toGroupRecords`
 
 出入量报表不能简单只查 `patient_monitoring_records` 原始记录，因为部分行是计算值：
 
@@ -364,7 +365,7 @@ data_sources {
 - 累计平衡量：`total_balance`
 - 组内合计：`MonEnums.PARAM_CODE_SUMMARY`（`all`）
 
-这些值由 `BalanceCalculator` 根据原始入量、出量记录计算得到。
+这些值由 `BalanceStatsCalculator` 根据原始入量、出量记录计算得到。
 
 ### 引流管参数占位扩展
 
@@ -413,7 +414,7 @@ jingyi.report.compact.patient-balance-records.drainage-tube-params
 
 ## 建议实现路径
 
-### 方案 A：复用 PatientMonitoringService/BalanceCalculator 计算链路
+### 方案 A　复用监护服务和出入量计算模块
 
 核心思路：
 
@@ -422,8 +423,8 @@ jingyi.report.compact.patient-balance-records.drainage-tube-params
 3. 根据 `balance_param_codes`、引流管占位配置和引流管参数展开有效输出参数列表
 4. 通过 `PatientMonMetaService` 获取 `GROUP_TYPE_BALANCE` 分组，批量生成时复用已有的患者分组锁
 5. 在外层用药、监护和护理单锁事务内调用 `PatientMonitoringService.collectBalanceForStatsDayInTransaction`
-6. 该方法只同步药液，读取选中统计日的原始记录，写回汇总并返回 `BalanceCalculationInput`
-7. 调用 `BalanceCalculator.getGroupRecordsList(input)` 得到参数行、合计行、平衡量行和累计行
+6. 该方法只同步药液，读取选中统计日的原始记录，写回汇总并返回整日 `BalanceStats`
+7. 调用 `balanceMapper.toGroupRecords(stats, paramMap)` 得到参数行、合计行、平衡量行和累计行
 8. 根据展开后的 `param_code` 顺序筛选输出行
 
 优点：
@@ -434,7 +435,7 @@ jingyi.report.compact.patient-balance-records.drainage-tube-params
 
 注意事项：
 
-- 统计日入口已经调用 `BalanceCalculator.storeGroupRecordsStats(input, days)`，数据源不重复写入
+- 统计日入口已经调用 `BalanceStatsWriter.storeForQuery`，数据源不重复写入
 - `accountId` / `modifiedBy` 使用当前用户
 
 ### 方案 B：在 patient_balance_records handler 中手动重算
@@ -454,10 +455,10 @@ jingyi.report.compact.patient-balance-records.drainage-tube-params
 风险：
 
 - 容易与前端出入量页面计算不一致
-- 需要重复实现 `BalanceCalculator` 已经存在的规则
+- 需要重复实现 `BalanceStatsCalculator` 已经存在的规则
 - tube 参数、组内合计、虚拟记录、累计记录容易漏
 
-建议采用方案 A，最大化复用 `PatientMonitoringService` 和 `BalanceCalculator` 内已有计算逻辑。
+建议采用方案 A，最大化复用 `PatientMonitoringService` 和 `BalanceStatsCalculator` 内已有计算逻辑。
 
 ## 输出组织规则
 
@@ -485,15 +486,13 @@ handler 最终输出 `JfkDataSourcePB` 时，应构造列式数据：
    - 计算参数如 `hourly_intake`、`total_intake` 使用对应 `MonitoringParamPB.name`
 4. `acc_ml`：
    - 代表“一行加总的量”
-   - `hourly_intake` 使用 `BalanceCalculator` 返回的虚拟合计值，语义上等价于当前时间范围内每小时入量的加总
-   - `total_intake` 使用 `BalanceCalculator` 返回的最后一个虚拟累计值，累计范围跟随当前请求时间窗 `[startTime, endTime)`
+   - `hourly_intake` 使用 `BalanceRecordMapper` 返回的虚拟合计值，语义上等价于当前时间范围内每小时入量的加总
+   - `total_intake` 使用 `BalanceRecordMapper` 返回的最后一个虚拟累计值，累计范围跟随当前请求时间窗 `[startTime, endTime)`
    - `NET_ACCUMULATED_IN_CODE`、`NET_ACCUMULATED_OUT_CODE`、`NET_ACCUMULATED_NET_CODE` 这三行，`acc_ml` 等于该行最后一个累计值
-   - 其他 `toSummarizeCode == true` 的参数，`acc_ml` 使用当前时间范围内的值加总
-   - `toSummarizeCode == true` 的定义以 `BalanceCalculator.getCodeRecords(...)` 当前逻辑为准，即 `MonitoringParamPB.balance_type` 为入量或出量的参数
-   - 应优先复用 `BalanceCalculator` 内已有虚拟汇总值和累计值计算，不重复实现一套汇总逻辑
+   - 其他 `MonitoringParamPB.balance_type` 为入量或出量的参数，`acc_ml` 复用当前时间范围内的项目合计值
 5. `hour1` 至 `hour24`：
    - 对应 `balanceStartUtc + (i - 1) hours`
-   - 值来自 `BalanceCalculator` 计算后的 `MonitoringRecordValPB`
+   - 值来自 `BalanceRecordMapper` 输出的 `MonitoringRecordValPB`
    - 严格整点匹配，只接受 `recordedAtIso8601` 对应 UTC 时间等于该小时整点的值
    - 没有值则输出空字符串
 
@@ -541,20 +540,13 @@ handler 最终输出 `JfkDataSourcePB` 时，应构造列式数据：
 - `Balance/index.tsx` 的合计列读取 `record.recordValue.find(i => String(i.id) === '-1' && !i.recordedAtIso8601)?.valueStr`
 - 因此前端“合计”列依赖后端返回的虚拟记录：`id == -1` 且 `recordedAtIso8601` 为空
 
-后端 `BalanceCalculator` 对这两行的来源：
+后端 `BalanceStatsCalculator.netAndCumulative` 按以下规则生成两行数值，`BalanceRecordMapper` 按科室字典输出展示文本。
 
-- `hourly_intake` 对应配置 `NET_HOURLY_IN_CODE`
-  - 由 `getNetGroupRecordsMap(...)` 从入量组汇总行 `inList` 生成
-  - `inList` 来自入量组的 `all` 汇总行
-  - 因此 `hourly_intake` 本质是入量组所有入量参数在每个时间点的合计
-- `total_intake` 对应配置 `NET_ACCUMULATED_IN_CODE`
-  - 由 `getAccumulatedVals(inList, inGroupBeta.getSumValueMeta())` 生成
-  - 本质是对 `hourly_intake` 的时间序列做累计
+- `hourly_intake` 对应 `NET_HOURLY_IN_CODE`，和入量组的 `all` 汇总行共享同一组时点合计。
+- `total_intake` 对应 `NET_ACCUMULATED_IN_CODE`，按时间顺序累加入量组的时点合计。
 
-基于这次调研，已确认：
-
-- `hourly_intake.acc_ml` 直接使用 `BalanceCalculator` 返回的虚拟合计值，即前端合计列当前读取的那一个值；语义上等价于当前时间范围内每小时入量的加总
-- `total_intake.acc_ml` 直接使用 `BalanceCalculator` 返回的最后一个虚拟累计值；在当前 `PatientMonitoringService` 流程中，展示用的累计范围跟随请求时间窗 `[startTime, endTime)`，Balance 页面通常传入完整 24 小时出入量时间窗
+- `hourly_intake.acc_ml` 直接使用 `BalanceRecordMapper` 返回的虚拟合计值，即前端合计列当前读取的值，语义上等价于当前时间范围内每小时入量的加总
+- `total_intake.acc_ml` 直接使用 `BalanceRecordMapper` 返回的最后一个虚拟累计值。在当前 `PatientMonitoringService` 流程中，展示用的累计范围跟随请求时间窗 `[startTime, endTime)`，Balance 页面通常传入完整 24 小时出入量时间窗
 
 ## 与 compactreport 的集成
 
@@ -682,7 +674,7 @@ src/main/java/com/jingyicare/jingyi_icis_engine/service/reports/jfkdatasources/P
 - 配置 `jingyi.report.compact.patient-balance-records.drainage-tube-params=compactreportdrainagetubeparams` 后，占位参数被原位展开
 - 模板没有配置引流管占位参数时，不输出动态引流管行
 - 引流管占位参数展开为空时，不输出占位行，其他参数行顺序不变
-- 包含 tube/drainage 动态出量参数，并且动态参数参与 `PatientMonMetaService.listPatientMonitoringGroups(...)` 和 `BalanceCalculator.getGroupRecordsList(...)`
+- 包含 tube/drainage 动态出量参数，并且动态参数参与 `PatientMonMetaService.listPatientMonitoringGroups(...)` 和 `BalanceRecordMapper.toGroupRecords(...)`
 - 文本折行
 
 ### ReportProperties 测试

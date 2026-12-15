@@ -30,12 +30,12 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.BalanceCalculator;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceCalculationInput;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceRecordMapper;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStats;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.JfkPdfUtils;
@@ -58,7 +58,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
         PatientMonMetaService patientMonMetaService,
         DeptMonMetaReader deptMonMetaReader,
         PatientMonitoringService patientMonitoringService,
-        BalanceCalculator balanceCalculator,
+        BalanceRecordMapper balanceMapper,
         PatientDrainageReader patientDrainageReader,
         UserQuery userQuery,
         ReportProperties reportProperties,
@@ -69,7 +69,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
         this.patientMonMetaService = patientMonMetaService;
         this.deptMonMetaReader = deptMonMetaReader;
         this.patientMonitoringService = patientMonitoringService;
-        this.balanceCalculator = balanceCalculator;
+        this.balanceMapper = balanceMapper;
         this.patientDrainageReader = patientDrainageReader;
         this.userQuery = userQuery;
         this.reportProperties = reportProperties;
@@ -172,11 +172,11 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
 
         // 布局准备完成后，由外层在用药锁事务内读取记录并写入汇总。
         return new PreparedBalance(pid, () -> {
-            BalanceCalculationInput balanceInput = patientMonitoringService
+            BalanceStats stats = patientMonitoringService
                 .collectBalanceForStatsDayInTransaction(
-                    pid, deptId, account.autoAcctId(), window, paramMap, groupBetaList);
+                    pid, deptId, account.autoAcctId(), window, groupBetaList);
             Map<String, MonitoringCodeRecordsPB> codeRecordsByCode =
-                indexCodeRecords(balanceCalculator.getGroupRecordsList(balanceInput));
+                indexCodeRecords(balanceMapper.toGroupRecords(stats, paramMap));
             Map<String, Map<Integer, MonitoringRecordValPB>> hourValsByCode =
                 indexHourVals(codeRecordsByCode, window.balanceStartUtc(), window.balanceEndUtc());
 
@@ -467,7 +467,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
     private final PatientMonMetaService patientMonMetaService;
     private final DeptMonMetaReader deptMonMetaReader;
     private final PatientMonitoringService patientMonitoringService;
-    private final BalanceCalculator balanceCalculator;
+    private final BalanceRecordMapper balanceMapper;
     private final PatientDrainageReader patientDrainageReader;
     private final UserQuery userQuery;
     private final ReportProperties reportProperties;

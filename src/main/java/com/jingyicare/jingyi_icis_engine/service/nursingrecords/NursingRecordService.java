@@ -14,6 +14,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -47,6 +48,8 @@ import com.jingyicare.jingyi_icis_engine.service.lis.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordPreparer;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceRecordMapper;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStats;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.*;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
@@ -70,7 +73,7 @@ public class NursingRecordService {
         @Autowired PatientReader patientReader,
         @Autowired MedicationIntakeReportReader intakeReports,
         @Autowired PatientMonitoringService patientMonitoringService,
-        @Autowired BalanceCalculator balanceCalculator,
+        @Autowired BalanceRecordMapper balanceMapper,
         StatsDayWindowResolver statsDayWindowResolver,
         @Autowired LisService lisService,
         @Autowired PatientNursingReportInvalidationService pnrUtils,
@@ -91,7 +94,7 @@ public class NursingRecordService {
         this.patientReader = patientReader;
         this.intakeReports = intakeReports;
         this.patientMonitoringService = patientMonitoringService;
-        this.balanceCalculator = balanceCalculator;
+        this.balanceMapper = balanceMapper;
         this.statsDayWindowResolver = statsDayWindowResolver;
         this.lisService = lisService;
         this.pnrUtils = pnrUtils;
@@ -494,7 +497,7 @@ public class NursingRecordService {
                 .build();
         }
         Pair<StatusCode, List<BalanceGroupSummaryPB>> balancePair = withShortcutBalanceRecords(
-            query, balanceCalculator::summarizeBalanceGroups);
+            query, balanceMapper::toSummaries);
         if (balancePair.getFirst() != StatusCode.OK) {
             return GetNursingRecordShortcutsResp.newBuilder()
                 .setRt(protoService.getReturnCode(balancePair.getFirst()))
@@ -601,26 +604,27 @@ public class NursingRecordService {
     }
 
     private <T> Pair<StatusCode, T> withShortcutBalanceRecords(
-        BalanceQuery query, Function<BalanceCalculationInput, T> summarize
+        BalanceQuery query, BiFunction<BalanceStats, Map<String, MonitoringParamPB>, T> render
     ) {
         PatientMonMetaService.BalanceGroups groups =
             patientMonitoringService.loadStatsBalanceGroups(query);
         try {
             return lockExecutor.execute(PatientMonitoringService.recordLockKeys(query), () -> {
-                BalanceCalculationInput input =
-                    patientMonitoringService.collectBalanceInputInTransaction(query, groups);
-                return new Pair<>(StatusCode.OK, summarize.apply(input));
+                T result = patientMonitoringService.withBalanceStatsInTransaction(
+                    query, groups, render);
+                return new Pair<>(StatusCode.OK, result);
             });
         } catch (MonitoringRecordPreparer.PreparationFailure e) {
             return new Pair<>(e.status(), null);
         }
     }
 
-    private List<NrShortcutBalancesPB> buildShortcutBalances(BalanceCalculationInput input) {
-        Map<String, MonitoringParamPB> paramMap = input.params();
+    private List<NrShortcutBalancesPB> buildShortcutBalances(
+        BalanceStats stats, Map<String, MonitoringParamPB> paramMap
+    ) {
         List<MonitoringGroupRecordsPB> groupRecordsList =
-            balanceCalculator.getGroupRecordsList(input);
-        Map<Integer, Integer> balanceRolesByGroupId = input.groups().stream()
+            balanceMapper.toGroupRecords(stats, paramMap);
+        Map<Integer, Integer> balanceRolesByGroupId = stats.input().groups().stream()
             .filter(MonitoringGroupBetaPB::hasBalanceRole)
             .collect(Collectors.toMap(
                 MonitoringGroupBetaPB::getId, MonitoringGroupBetaPB::getBalanceRole));
@@ -637,10 +641,13 @@ public class NursingRecordService {
 
         Map<LocalDateTime, NrShortcutBalancesPB.Builder> balanceMap = new TreeMap<>();
 
+        // 统计输入取自写回前，这里重查本次事务刚更新的时点合计。
+        RecordTimeRange range = stats.input().range();
         List<PatientMonitoringRecord> hourlyRecords = monitoringRecordRepo
             .findByPidAndParamCodesAndEffectiveTimeRange(
-                input.pid(), List.of(MonEnums.NET_HOURLY_IN_CODE, MonEnums.NET_HOURLY_OUT_CODE),
-                input.range().startUtc(), input.range().endExclusiveUtc()
+                stats.input().pid(),
+                List.of(MonEnums.NET_HOURLY_IN_CODE, MonEnums.NET_HOURLY_OUT_CODE),
+                range.startUtc(), range.endExclusiveUtc()
             ).stream()
             .sorted(Comparator.comparing(PatientMonitoringRecord::getEffectiveTime))
             .toList();
@@ -912,7 +919,7 @@ public class NursingRecordService {
     private final PatientReader patientReader;
     private final MedicationIntakeReportReader intakeReports;
     private final PatientMonitoringService patientMonitoringService;
-    private final BalanceCalculator balanceCalculator;
+    private final BalanceRecordMapper balanceMapper;
     private final StatsDayWindowResolver statsDayWindowResolver;
     private final LisService lisService;
     private final PatientNursingReportInvalidationService pnrUtils;

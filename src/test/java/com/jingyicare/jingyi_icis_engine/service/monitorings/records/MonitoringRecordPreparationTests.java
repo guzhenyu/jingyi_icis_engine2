@@ -10,7 +10,6 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -58,7 +57,7 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringSe
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceCalculationInput;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceQuery;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.ObservationQuery;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
@@ -226,7 +225,6 @@ class MonitoringRecordPreparationTests extends TestsBase {
             record(pid, DEVICE_CODE, "manual", end.minusHours(1), 15),
             record(pid, DEVICE_CODE, "manual", start, 10),
             record(pid, DEVICE_CODE, "manual", end, 40)));
-        Map<String, MonitoringParamPB> params = deptMetadata.getMonitoringParams(DEPT);
         List<MonitoringGroupBetaPB> balanceGroups = deptMetadata.listDeptMonitoringGroups(
             DEPT, MonEnums.GROUP_TYPE_BALANCE, List.of(), false);
 
@@ -235,7 +233,7 @@ class MonitoringRecordPreparationTests extends TestsBase {
             LockKeys.patientNursingReport(pid)), () -> {
             BalanceCalculationInput input =
                 monitoring.collectBalanceForStatsDayInTransaction(
-                    pid, DEPT, "admin", day, params, balanceGroups);
+                    pid, DEPT, "admin", day, balanceGroups).input();
             assertThat(input.range()).isEqualTo(new RecordTimeRange(start, end));
             assertThat(input.groups()).isEqualTo(balanceGroups);
             assertThat(input.recordsByCode().get(DEVICE_CODE))

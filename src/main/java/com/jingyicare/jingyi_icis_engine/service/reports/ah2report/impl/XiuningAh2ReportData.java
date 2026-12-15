@@ -44,7 +44,9 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceCalculationInput;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceRecordMapper;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStats;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStatsCalculator;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderRules;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
@@ -70,7 +72,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         @Autowired DeptMonMetaReader deptMonMetaReader,
         @Autowired PatientMonMetaService patientMonMetaService,
         @Autowired PatientMonitoringService patientMonitoringService,
-        @Autowired BalanceCalculator balanceCalculator,
+        @Autowired BalanceRecordMapper balanceMapper,
         LockExecutor lockExecutor,
         @Autowired PatientDrainageReader patientDrainageReader,
         @Autowired PatientMonitoringRecordRepository pmrRepo,
@@ -99,7 +101,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         this.deptMonMetaReader = deptMonMetaReader;
         this.patientMonMetaService = patientMonMetaService;
         this.patientMonitoringService = patientMonitoringService;
-        this.balanceCalculator = balanceCalculator;
+        this.balanceMapper = balanceMapper;
         this.lockExecutor = lockExecutor;
         this.patientDrainageReader = patientDrainageReader;
         this.pmrRepo = pmrRepo;
@@ -681,14 +683,14 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         List<MonitoringGroupBetaPB> groupBetaList, /* OUT */ List<Ah2PageData.RowBlock> rows
     ) {
         StatsDayWindow day = reportDay.window();
-        BalanceCalculationInput input = patientMonitoringService
+        BalanceStats full = patientMonitoringService
             .collectBalanceForStatsDayInTransaction(
-                pid, deptId, accountId, day, ctx.mpMap, groupBetaList);
+                pid, deptId, accountId, day, groupBetaList);
 
         LocalDateTime shiftEndUtc = day.balanceEndUtc();
         if (shouldAddFullDaySummary(dataEndUtc, shiftEndUtc)) {
             List<BalanceGroupSummaryPB> fullSummary =
-                balanceCalculator.summarizeBalanceGroups(input);
+                balanceMapper.toSummaries(full, ctx.mpMap);
             if (fullSummary != null && !fullSummary.isEmpty()) {
                 rows.add(createSummaryRowBlock(ctx, shiftEndUtc,
                     Consts.REPORT_TEMPLATE_AH2_FULL_DAY_SUMMARY, fullSummary));
@@ -698,8 +700,9 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         LocalDateTime halfDayEndUtc = reportDay.halfDayEndUtc();
         if (!halfDayEndUtc.isBefore(dataEndUtc)) return;
 
+        BalanceStats half = BalanceStatsCalculator.aggregate(full.input().until(halfDayEndUtc));
         List<BalanceGroupSummaryPB> halfSummary =
-            balanceCalculator.summarizeBalanceGroups(input.until(halfDayEndUtc));
+            balanceMapper.toSummaries(half, ctx.mpMap);
         if (halfSummary != null && !halfSummary.isEmpty()) {
             rows.add(createSummaryRowBlock(ctx, halfDayEndUtc,
                 Consts.REPORT_TEMPLATE_AH2_HALF_DAY_SUMMARY, halfSummary));
@@ -1685,7 +1688,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     private final DeptMonMetaReader deptMonMetaReader;
     private final PatientMonMetaService patientMonMetaService;
     private final PatientMonitoringService patientMonitoringService;
-    private final BalanceCalculator balanceCalculator;
+    private final BalanceRecordMapper balanceMapper;
     private final LockExecutor lockExecutor;
     private final PatientDrainageReader patientDrainageReader;
     private final PatientMonitoringRecordRepository pmrRepo;

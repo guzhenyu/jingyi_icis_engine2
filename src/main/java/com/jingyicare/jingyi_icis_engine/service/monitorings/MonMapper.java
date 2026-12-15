@@ -40,6 +40,12 @@ public final class MonMapper {
     ) {
         MonitoringValuePB value = ProtoUtils.decodeMonitoringValue(record.getParamValue());
         if (value == null) return null;
+        return toMonitoringRecordValPB(record, value, zoneId);
+    }
+
+    public static MonitoringRecordValPB toMonitoringRecordValPB(
+        PatientMonitoringRecord record, MonitoringValuePB value, String zoneId
+    ) {
         return MonitoringRecordValPB.newBuilder().setId(record.getId())
             .setValue(value.getValue()).addAllValues(value.getValuesList())
             .setValueStr(record.getParamValueStr())
