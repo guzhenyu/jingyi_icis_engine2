@@ -449,14 +449,15 @@ class MonitoringRecordPreparationTests extends TestsBase {
         long pid = seedCompletedMedication(662);
         PatientMonitoringRecord stored = records.save(
             record(pid, DEVICE_CODE, "medication", start, 20));
-        lockExecutor.execute(List.of(LockKeys.patientMonitoringRecord(pid)), () -> {
+        lockExecutor.execute(MonitoringRecordLocks.observationWrite(pid), () -> {
             writer.saveDeviceRecords(pid, List.of(
                 record(pid, MEDICATION_CODE, "dev-1", start, 10)));
-            assertThat(writer.saveScoreRecord(
+            assertThat(writer.saveScoreRecord(1L,
                 record(pid, MEDICATION_CODE, "", start.plusHours(1), 10))).isFalse();
-            assertThat(writer.saveScoreRecord(
+            assertThat(writer.saveScoreRecord(1L,
                 record(pid, DEVICE_CODE, "", start, 10))).isFalse();
-            assertThat(writer.deleteScoreRecord(pid, DEVICE_CODE, start, "admin", start)).isFalse();
+            assertThat(writer.deleteScoreRecord(
+                1L, pid, DEVICE_CODE, start, "admin", start)).isFalse();
             return null;
         });
         assertThat(records.findByPidAndIsDeletedFalse(pid)).containsExactly(stored);

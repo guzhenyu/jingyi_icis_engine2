@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -32,19 +32,24 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.GenericResp;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringRecordJdbc;
+import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringRecordJdbc.Owner;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringTimePointJdbc;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringTimePointRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.PatientNursingReportInvalidationService;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingService;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.utils.MonitoringRecordUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ReturnCodeUtils;
+import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 
@@ -56,7 +61,7 @@ public class PatientRecordWriter {
         ConfigProtoService proto, PatientReader patients, DeptMonMetaReader metadata,
         SettingService settings, PatientNursingReportInvalidationService reports,
         PatientMonitoringRecordRepository records, PatientMonitoringTimePointRepository points,
-        LockExecutor locks, JdbcTemplate jdbc
+        LockExecutor locks, JdbcTemplate jdbc, SnapshotService snapshots
     ) {
         this.proto = proto;
         this.patients = patients;
@@ -67,6 +72,7 @@ public class PatientRecordWriter {
         this.points = points;
         this.locks = locks;
         this.jdbc = jdbc;
+        this.snapshots = snapshots;
         // 使用启动配置中的专用码，运行期途径映射的变化不改变既有普通码的归属。
         medicationCodes = proto.getConfig().getMedication().getIntakeTypes().getIntakeTypeList()
             .stream().map(IntakeTypePB::getMonitoringParamCode)
@@ -79,9 +85,8 @@ public class PatientRecordWriter {
         long pid = req.getPid();
         String dept = req.getDeptId();
         String code = req.getParamCode();
-        if (medicationCodes.contains(code)) {
-            return addError(StatusCode.MEDICATION_INTAKE_READ_ONLY);
-        }
+        StatusCode writable = checkWritable(code, "");
+        if (writable != StatusCode.OK) return addError(writable);
         MonitoringParamPB param = metadata.getMonitoringParams(dept).get(code);
         if (param == null) return addError(StatusCode.VALUE_META_NOT_FOUND);
         PatientMonitoringRecord record;
@@ -97,9 +102,12 @@ public class PatientRecordWriter {
         if (time == null) return addError(StatusCode.INVALID_TIME_FORMAT);
         if (pid <= 0) return addError(StatusCode.PATIENT_NOT_FOUND);
         record.setEffectiveTime(time);
-        return locks.execute(recordKeys(pid), () -> {
+        return locks.execute(MonitoringRecordLocks.observationWrite(pid), () -> {
             PatientRecord patient = patients.findById(pid).orElse(null);
             if (patient == null) return addError(StatusCode.PATIENT_NOT_FOUND);
+            if (!dept.equals(patient.getDeptId())) {
+                return addError(StatusCode.PATIENT_DEPT_MISMATCH);
+            }
             StatusCode status = patients.validateTime(patient, time);
             if (status != StatusCode.OK) return addError(status);
             if (!records.findByPidAndParamCodeAndEffectiveTimeRange(
@@ -112,7 +120,7 @@ public class PatientRecordWriter {
                 PatientMonitoringRecordJdbc.insert(conn, record);
                 return null;
             });
-            reports.updateLatestDataTime(pid, dept, time, time, record.getModifiedAt());
+            invalidateObservations(pid, dept, List.of(time), record.getModifiedAt());
             return AddPatientMonitoringRecordResp.newBuilder()
                 .setRt(proto.getReturnCode(StatusCode.OK)).setId(record.getId()).build();
         });
@@ -120,10 +128,9 @@ public class PatientRecordWriter {
 
     public GenericResp updateRecord(UpdatePatientMonitoringRecordReq req, String accountId) {
         return withActiveRecord(req.getId(), StatusCode.PATIENT_MONITORING_RECORD_NOT_EXIST,
-            existing -> {
+            (existing, patientDept) -> {
                 String dept = existing.getDeptId();
                 String code = existing.getMonitoringParamCode();
-                if (isMedication(existing)) return response(StatusCode.MEDICATION_INTAKE_READ_ONLY);
                 MonitoringParamPB param = metadata.getMonitoringParams(dept).get(code);
                 if (param == null) return response(StatusCode.VALUE_META_NOT_FOUND);
                 PatientMonitoringRecord next;
@@ -133,42 +140,61 @@ public class PatientRecordWriter {
                 } catch (IllegalArgumentException e) {
                     return response(StatusCode.INVALID_PARAM_VALUE);
                 }
+                // 评分联写未存单位。原样确认时不能仅因字典补了单位而解除评分归属。
+                if (existing.getSource().startsWith(SCORE_PREFIX)
+                    && Objects.equals(existing.getParamValue(), next.getParamValue())
+                    && Objects.equals(existing.getParamValueStr(), next.getParamValueStr())) {
+                    return response(StatusCode.OK);
+                }
                 next.setModifiedAt(TimeUtils.getNowUtc());
-                jdbc.execute((ConnectionCallback<PatientMonitoringRecord>) conn ->
-                    replaceIfChanged(conn, existing, next));
-                LocalDateTime time = next.getEffectiveTime();
-                reports.updateLatestDataTime(next.getPid(), dept, time, time, next.getModifiedAt());
+                PatientMonitoringRecord saved = jdbc.execute(
+                    (ConnectionCallback<PatientMonitoringRecord>) conn ->
+                        replaceIfChanged(conn, existing, next));
+                if (saved == next) {
+                    invalidateObservations(next.getPid(), patientDept,
+                        List.of(next.getEffectiveTime()), next.getModifiedAt());
+                }
                 return response(StatusCode.OK);
             });
     }
 
     public GenericResp deleteRecord(long id, String accountId) {
-        return withActiveRecord(id, StatusCode.OK, record -> {
-            if (isMedication(record)) return response(StatusCode.MEDICATION_INTAKE_READ_ONLY);
+        return withActiveRecord(id, StatusCode.OK, (record, patientDept) -> {
             LocalDateTime now = TimeUtils.getNowUtc();
             record.setIsDeleted(true);
             record.setDeletedBy(accountId);
             record.setDeletedAt(now);
             record.setDeleteReason(MonitoringRecordUtils.DELETED_REASON_DELETED);
             LocalDateTime time = record.getEffectiveTime();
-            reports.updateLatestDataTime(record.getPid(), record.getDeptId(), time, time, now);
+            invalidateObservations(record.getPid(), patientDept, List.of(time), now);
             return response(StatusCode.OK);
         });
     }
 
     private GenericResp withActiveRecord(
-        long id, StatusCode missing, Function<PatientMonitoringRecord, GenericResp> action
+        long id, StatusCode missing, BiFunction<PatientMonitoringRecord, String, GenericResp> action
     ) {
-        Supplier<Long> owner = () -> PatientMonitoringRecordJdbc.findActivePatientIdById(jdbc, id);
-        return locks.executePlannedIfPresent(owner, PatientRecordWriter::recordKeys,
-            pid -> pid.equals(owner.get()),
-            pid -> records.findByIdAndIsDeletedFalse(id)
-                .map(action).orElseGet(() -> response(missing)),
+        Supplier<Owner> owner = () -> PatientMonitoringRecordJdbc.findActiveOwner(jdbc, id);
+        return locks.executePlannedIfPresent(owner,
+            plan -> MonitoringRecordLocks.observationWrite(plan.pid()),
+            plan -> plan.equals(owner.get()), plan -> {
+                PatientMonitoringRecord record = records.findByIdAndIsDeletedFalse(id).orElse(null);
+                if (record == null) return response(missing);
+                StatusCode status = checkWritable(
+                    record.getMonitoringParamCode(), record.getSource());
+                if (status != StatusCode.OK) return response(status);
+                String dept = StrUtils.getStringOrDefault(plan.patientDeptId(), record.getDeptId());
+                return action.apply(record, dept);
+            },
             response(missing));
     }
 
-    private static List<String> recordKeys(long pid) {
-        return List.of(LockKeys.patientMonitoringRecord(pid), LockKeys.patientNursingReport(pid));
+    private void invalidateObservations(
+        long pid, String dept, List<LocalDateTime> times, LocalDateTime now
+    ) {
+        snapshots.markModified(SnapshotModule.Kind.OBSERVATION,
+            times.stream().map(time -> new SnapshotService.Change(pid, time)).toList(), now);
+        reports.invalidateMonitoringTimes(pid, dept, times, now);
     }
 
     private PatientMonitoringRecord withValue(
@@ -203,6 +229,9 @@ public class PatientRecordWriter {
         return locks.execute(List.of(LockKeys.patientMonitoringRecord(pid)), () -> {
             PatientRecord patient = patients.findById(pid).orElse(null);
             if (patient == null) return pointError(StatusCode.PATIENT_NOT_FOUND);
+            if (!req.getDeptId().equals(patient.getDeptId())) {
+                return pointError(StatusCode.PATIENT_DEPT_MISMATCH);
+            }
             if (distinct.isEmpty()) return pointError(StatusCode.MONITORING_TIME_POINTS_EMPTY);
             if (distinct.contains(null)) return pointError(StatusCode.INVALID_TIME_FORMAT);
             for (LocalDateTime time : distinct) {
@@ -259,12 +288,17 @@ public class PatientRecordWriter {
             if (!Objects.equals(record.getPid(), pid) || record.getId() != null) {
                 throw new IllegalArgumentException("设备记录必须是当前患者的新增候选");
             }
-            if (!isMedication(record)) return true;
-            log.warn("跳过占用自动药液码的设备候选 pid={}, code={}, time={}",
+            if (checkWritable(record.getMonitoringParamCode(), record.getSource())
+                == StatusCode.OK) return true;
+            log.warn("跳过占用系统专用码的设备候选 pid={}, code={}, time={}",
                 pid, record.getMonitoringParamCode(), record.getEffectiveTime());
             return false;
         }).toList();
+        if (additions.isEmpty()) return;
         records.saveAll(additions);
+        List<LocalDateTime> times = additions.stream()
+            .map(PatientMonitoringRecord::getEffectiveTime).distinct().toList();
+        invalidateObservations(pid, additions.getFirst().getDeptId(), times, TimeUtils.getNowUtc());
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
@@ -300,8 +334,9 @@ public class PatientRecordWriter {
     ) throws SQLException {
         if (existing != null) {
             if (!MonitoringRecordUtils.hasRecordChanged(existing, next)) return existing;
-            // 只有手录能替换设备值。先判定实际变更，原采样信息仅留在历史行。
-            if (existing.getSource().startsWith("dev-")) {
+            // 手改后解除设备或评分归属，原来源和备注只留在软删除历史中。
+            if (existing.getSource().startsWith("dev-")
+                || existing.getSource().startsWith(SCORE_PREFIX)) {
                 next.setSource("");
                 next.setDeviceId(null);
                 next.setNote("");
@@ -319,10 +354,13 @@ public class PatientRecordWriter {
     // 评分模块持有患者观察记录锁，负责评分、护理单与快照的统一失效。
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean deleteScoreRecord(
-        long pid, String code, LocalDateTime time, String accountId, LocalDateTime now
+        long scoreId, long pid, String code, LocalDateTime time, String accountId, LocalDateTime now
     ) {
-        PatientMonitoringRecord existing = findActive(pid, code, time);
-        if (existing == null || isMedication(existing)) return false;
+        PatientMonitoringRecord existing = records
+            .findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(pid, code, time)
+            .orElse(null);
+        if (existing == null || !(SCORE_PREFIX + scoreId).equals(existing.getSource())
+            || checkWritable(code, existing.getSource()) != StatusCode.OK) return false;
         existing.setIsDeleted(true);
         existing.setDeletedBy(accountId);
         existing.setDeletedAt(now);
@@ -330,15 +368,22 @@ public class PatientRecordWriter {
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public boolean saveScoreRecord(PatientMonitoringRecord record) {
-        PatientMonitoringRecord existing = findActive(
-            record.getPid(), record.getMonitoringParamCode(), record.getEffectiveTime());
-        if (isMedication(record) || (existing != null && isMedication(existing))) {
-            log.warn("跳过与自动药液码冲突的评分联写 pid={}, code={}",
+    public boolean saveScoreRecord(long scoreId, PatientMonitoringRecord record) {
+        if (checkWritable(record.getMonitoringParamCode(), record.getSource()) != StatusCode.OK) {
+            log.warn("跳过与系统专用码冲突的评分联写 pid={}, code={}",
                 record.getPid(), record.getMonitoringParamCode());
             return false;
         }
-        if (existing != null) {
+        // 新评分按分钟占格。旧值即使带秒，也不能因整分钟没有记录而被新评分遮盖。
+        LocalDateTime minute = TimeUtils.truncateToMinute(record.getEffectiveTime());
+        List<PatientMonitoringRecord> matching = records.findByPidAndParamCodeAndEffectiveTimeRange(
+            record.getPid(), record.getMonitoringParamCode(), minute, minute.plusMinutes(1));
+        String source = SCORE_PREFIX + scoreId;
+        record.setSource(source);
+        if (!matching.isEmpty()) {
+            PatientMonitoringRecord existing = matching.getFirst();
+            if (matching.size() != 1 || !source.equals(existing.getSource())) return false;
+            if (!MonitoringRecordUtils.hasRecordChanged(existing, record)) return false;
             existing.setIsDeleted(true);
             existing.setDeleteReason("replaced by new score record");
             existing.setDeletedBy(record.getModifiedBy());
@@ -350,14 +395,12 @@ public class PatientRecordWriter {
         return true;
     }
 
-    private boolean isMedication(PatientMonitoringRecord record) {
-        return MEDICATION.equals(record.getSource())
-            || medicationCodes.contains(record.getMonitoringParamCode());
-    }
-
-    private PatientMonitoringRecord findActive(long pid, String code, LocalDateTime time) {
-        return records.findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
-            pid, code, time).orElse(null);
+    private StatusCode checkWritable(String code, String source) {
+        if (MonEnums.isHourlyTotal(code)) return StatusCode.MONITORING_TOTAL_READ_ONLY;
+        if (MEDICATION.equals(source) || medicationCodes.contains(code)) {
+            return StatusCode.MEDICATION_INTAKE_READ_ONLY;
+        }
+        return StatusCode.OK;
     }
 
     private AddPatientMonitoringRecordResp addError(StatusCode status) {
@@ -375,6 +418,7 @@ public class PatientRecordWriter {
     }
 
     private static final String MEDICATION = "medication";
+    private static final String SCORE_PREFIX = "score:";
 
     private final ConfigProtoService proto;
     private final PatientReader patients;
@@ -385,5 +429,6 @@ public class PatientRecordWriter {
     private final PatientMonitoringTimePointRepository points;
     private final LockExecutor locks;
     private final JdbcTemplate jdbc;
+    private final SnapshotService snapshots;
     private final Set<String> medicationCodes;
 }

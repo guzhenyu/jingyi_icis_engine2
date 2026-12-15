@@ -104,7 +104,8 @@ class MonitoringRecordsQueryTests {
         ObservationQuery observationQuery = new ObservationQuery(observation, range);
         assertThat(MonitoringRecordLocks.observation(observationQuery))
             .containsExactlyInAnyOrderElementsOf(sync
-                ? List.of(records, LockKeys.patientDeviceBindings(pid)) : List.of(records));
+                ? List.of(records, report, LockKeys.patientSnapshot(pid),
+                    LockKeys.patientDeviceBindings(pid)) : List.of(records));
         BalanceQuery query = new BalanceQuery(balance, range, List.of());
         assertThat(MonitoringRecordLocks.balance(pid, sync))
             .isEqualTo(MonitoringRecordLocks.balance(query));

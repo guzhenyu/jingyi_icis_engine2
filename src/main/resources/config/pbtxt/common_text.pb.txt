@@ -329,6 +329,7 @@
     status_code_msg: "该频次已被护嘱引用，只能修改显示名称。如需调整排程，请新增频次"
     status_code_msg: "该频次已被护嘱模板引用，请先更换模板的频次"
     status_code_msg: "自动用药入量由用药执行生成，手工补量请使用独立入量项"
+    status_code_msg: "小时入量和出量合计由系统生成，请修改对应的明细记录"
     units {
         unit: {
             id: 1

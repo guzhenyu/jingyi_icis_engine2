@@ -27,11 +27,13 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringV
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TimedGenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonMapper;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
+import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 
@@ -75,10 +77,27 @@ public class ObservationRecordReader {
                     Collectors.toSet())));
     }
 
-    // 实际记录按带宽限的半开区间读取。
+    // 按调用方的半开区间读取，页面可传入带宽限的窗口。
     public List<PatientMonitoringRecord> read(long pid, RecordTimeRange range) {
         return records.findObservationsInTimeOrder(
             pid, range.startUtc(), range.endExclusiveUtc());
+    }
+
+    // 与页面读取共用时段查询，沿用快照调用方的锁和事务，不采集设备、不补写记录。
+    // 保留同一分钟的全部实记。自动药液和时点合计由其他模块写回，避免随观察快照固化。
+    public List<MonitoringRecordFact> readSourceFacts(long pid, RecordTimeRange range) {
+        List<MonitoringRecordFact> facts = new ArrayList<>();
+        for (PatientMonitoringRecord row : read(pid, range)) {
+            if ("medication".equals(row.getSource())
+                || MonEnums.isHourlyTotal(row.getMonitoringParamCode())) continue;
+            MonitoringRecordFact fact = MonMapper.toMonitoringRecordFact(row);
+            if (fact.recordId() <= 0 || StrUtils.isBlank(fact.paramCode())
+                || fact.value() == null) {
+                throw new IllegalStateException("观察实记缺少有效标识、编码或原值 " + fact.recordId());
+            }
+            facts.add(fact);
+        }
+        return facts;
     }
 
     // 评分独立读取单项原值，按实际时间排序，保留同一分钟的多条读数。

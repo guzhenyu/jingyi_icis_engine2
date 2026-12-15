@@ -369,7 +369,8 @@ enum StatusCode {
     NURSING_ORDER_FREQUENCY_IN_USE = 328; // 频次已被未删除的护嘱引用
     NURSING_ORDER_TEMPLATE_FREQUENCY_IN_USE = 329; // 频次已被有效的护嘱模板引用
     MEDICATION_INTAKE_READ_ONLY = 330; // 自动用药入量只能由用药执行生成
-    LAST_CODE = 331;
+    MONITORING_TOTAL_READ_ONLY = 331; // 小时入量、出量由系统生成
+    LAST_CODE = 332;
 }
 
 /*****************************************************************************
@@ -2442,7 +2443,7 @@ message SavePatientScoreResp {
  */
 message DeletePatientScoreReq {
     int64 id = 1;  // patient_scores.id
-    bool by_monitoring = 2;  // true: 从观察项界面删除；false: 从评分界面删除
+    bool by_monitoring = 2;  // 保留来源标识，两种入口均联删本评分拥有的观察值
 }
 
 /*

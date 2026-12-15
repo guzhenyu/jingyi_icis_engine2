@@ -82,6 +82,11 @@ public final class MonEnums {
             .build();
     }
 
+    // 只有这两个合计会回写到监护记录表，来源字段和手录一样可能为空。
+    public static boolean isHourlyTotal(String code) {
+        return NET_HOURLY_IN_CODE.equals(code) || NET_HOURLY_OUT_CODE.equals(code);
+    }
+
     private static EnumValue value(int id, String name) {
         return EnumValue.newBuilder().setId(id).setName(name).build();
     }

@@ -41,6 +41,7 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingScore.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MonitoringRecordFactPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.GenericResp;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
@@ -140,11 +141,13 @@ class ScoreMetadataServiceTests extends TestsBase {
         assertThat(payload.getMeasureList()).isEqualTo(request.getMeasureList());
         PatientMonitoringRecord linked = linked(TIME);
         assertThat(linked.getParamValueStr()).isEqualTo("15分");
+        assertThat(linked.getSource()).isEqualTo("score:" + stored.getId());
         assertThat(linked.getModifiedBy()).isEqualTo("123");
         assertThat(linked.getNote()).isEqualTo("列备注");
         assertThat(linked.getModifiedAt()).isEqualTo(stored.getModifiedAt());
         verify(users, never()).getNameByAutoId(anyString());
         assertMarked(TIME);
+        assertThat(snapshot(TIME).getObservationLmaIso8601()).isNotBlank();
     }
 
     @ParameterizedTest
@@ -311,6 +314,10 @@ class ScoreMetadataServiceTests extends TestsBase {
         List<LocalDate> oldDates = dates(TIME);
         assertThat(snapshots.get(PID, oldDates, false).getFirst().getCode())
             .isEqualTo(StatusCode.OK_VALUE);
+        assertThat(snapshot(TIME).getObservation().getRecordList())
+            .extracting(MonitoringRecordFactPB::getRecordId).containsExactly(linked(TIME).getId());
+        clearModuleMarks(TIME);
+        clearInvocations(invalidation);
         LocalDateTime moved = TIME.plusDays(2);
         assertThat(write("UPDATE", request(moved).toBuilder().setId(id).build()))
             .isEqualTo(StatusCode.OK_VALUE);
@@ -320,6 +327,7 @@ class ScoreMetadataServiceTests extends TestsBase {
             PID, PARAM, TIME)).isEmpty();
         assertThat(active(moved).getId()).isEqualTo(id);
         assertThat(linked(moved).getParamValueStr()).isEqualTo("15分");
+        assertThat(linked(moved).getSource()).isEqualTo("score:" + id);
         List<String> keys = patientLockKeys();
         assertThat(keys).contains(LockKeys.patientScore(PID, CODE, TIME),
             LockKeys.patientScore(PID, CODE, moved), LockKeys.patientNursingReport(PID));
@@ -329,28 +337,111 @@ class ScoreMetadataServiceTests extends TestsBase {
             .containsExactly(LockKeys.patientSnapshot(PID));
         assertMarked(TIME);
         assertMarked(moved);
+        assertThat(snapshot(TIME).getObservationLmaIso8601()).isNotBlank();
+        assertThat(snapshot(moved).getObservationLmaIso8601()).isNotBlank();
+        verify(invalidation).invalidateMonitoringTimes(
+            eq(PID), eq(DEPT), eq(List.of(TIME, moved)), any());
         assertThat(snapshots.get(PID, oldDates, false).getSecond())
-            .allSatisfy(snapshot -> assertThat(snapshot.getScoreGroupsList()).isEmpty());
+            .allSatisfy(snapshot -> {
+                assertThat(snapshot.getScoreGroupsList()).isEmpty();
+                assertThat(snapshot.getObservation().getRecordList()).isEmpty();
+            });
         assertThat(snapshots.get(PID, dates(moved), false).getSecond())
             .anySatisfy(snapshot -> assertThat(snapshot.getScoreGroupsList())
                 .extracting(ScoreGroupPB::getId).contains(id));
+        assertThat(snapshot(moved).getObservation().getRecordList())
+            .extracting(MonitoringRecordFactPB::getRecordId).containsExactly(linked(moved).getId());
+    }
+
+    @Test
+    void movingScoreWithoutOldObservationMarksOnlyTheNewObservationDay() {
+        long id = seed(TIME, CODE).getId();
+        LocalDateTime moved = TIME.plusDays(2);
+        assertThat(write("UPDATE", request(moved).toBuilder().setId(id).build()))
+            .isEqualTo(StatusCode.OK_VALUE);
+        assertMarked(TIME);
+        assertMarked(moved);
+        assertThat(snapshot(TIME).getObservationLmaIso8601()).isEmpty();
+        assertThat(snapshot(moved).getObservationLmaIso8601()).isNotBlank();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "score:9223372036854775807", "dev-1"})
+    void scoreWritesAndDeletionPreserveUnownedObservation(String source) {
+        PatientMonitoringRecord original = otherObservation(TIME, source);
+        assertThat(write("ADD", request(TIME))).isEqualTo(StatusCode.OK_VALUE);
+        long id = active(TIME).getId();
+        assertThat(snapshot(TIME).getObservationLmaIso8601()).isEmpty();
+        assertThat(write("UPSERT", request(TIME).toBuilder().setNote("新备注").build()))
+            .isEqualTo(StatusCode.OK_VALUE);
+        assertThat(active(TIME).getNote()).isEqualTo("新备注");
+        assertThat(delete(id, false)).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(scores.findById(id).orElseThrow().getIsDeleted()).isTrue();
+        assertThat(linked(TIME)).isEqualTo(original);
+        assertThat(count("patient_monitoring_records")).isEqualTo(1);
+        assertThat(snapshot(TIME).getObservationLmaIso8601()).isEmpty();
+    }
+
+    @Test
+    void movingScoreToManuallyRecordedTargetOnlyMarksDeletedObservationDay() {
+        assertThat(write("ADD", request(TIME))).isEqualTo(StatusCode.OK_VALUE);
+        long id = active(TIME).getId();
+        clearModuleMarks(TIME);
+        LocalDateTime moved = TIME.plusDays(2);
+        PatientMonitoringRecord target = otherObservation(moved, "");
+        assertThat(write("UPDATE", request(moved).toBuilder().setId(id).build()))
+            .isEqualTo(StatusCode.OK_VALUE);
+        assertThat(active(moved).getId()).isEqualTo(id);
+        assertThat(monitoring.findByPidAndIsDeletedFalse(PID)).containsExactly(target);
+        assertThat(snapshot(TIME).getObservationLmaIso8601()).isNotBlank();
+        assertThat(snapshot(moved).getObservationLmaIso8601()).isEmpty();
+        assertMarked(TIME);
+        assertMarked(moved);
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void deletionIsIdempotentMarksSnapshotAndPreservesMonitoringFlag(boolean byMonitoring) {
+    void bothDeleteRequestsRemoveOwnedObservationAndMarkBothSnapshots(boolean byMonitoring) {
         assertThat(write("ADD", request(TIME))).isEqualTo(StatusCode.OK_VALUE);
         long id = active(TIME).getId();
+        clearModuleMarks(TIME);
         assertThat(delete(id, byMonitoring)).isEqualTo(StatusCode.OK_VALUE);
+        assertMarked(TIME);
+        assertThat(snapshot(TIME).getObservationLmaIso8601()).isNotBlank();
         String version = snapshotVersion();
         assertThat(delete(id, byMonitoring)).isEqualTo(StatusCode.OK_VALUE);
         assertThat(snapshotVersion()).isEqualTo(version);
         assertThat(scores.findById(id).orElseThrow().getIsDeleted()).isTrue();
-        assertThat(monitoring.findByPidAndIsDeletedFalse(PID)).hasSize(byMonitoring ? 0 : 1);
+        assertThat(monitoring.findByPidAndIsDeletedFalse(PID)).isEmpty();
         assertThat(write("UPDATE", request(TIME).toBuilder().setId(id).build()))
             .isEqualTo(StatusCode.PATIENT_SCORE_NOT_FOUND_VALUE);
         assertThat(snapshots.get(PID, dates(TIME), false).getSecond())
-            .allSatisfy(snapshot -> assertThat(snapshot.getScoreGroupsList()).isEmpty());
+            .allSatisfy(snapshot -> {
+                assertThat(snapshot.getScoreGroupsList()).isEmpty();
+                assertThat(snapshot.getObservation().getRecordList()).isEmpty();
+            });
+    }
+
+    @Test
+    void recreatingScoreAtDeletedTimeLinksOnlyTheNewObservation() {
+        assertThat(write("ADD", request(TIME))).isEqualTo(StatusCode.OK_VALUE);
+        long oldId = active(TIME).getId();
+        long oldObservationId = linked(TIME).getId();
+        String requestJson = ProtoUtils.protoToJson(
+            DeletePatientScoreReq.newBuilder().setId(oldId).build());
+        assertThat(service.deletePatientScore(requestJson).getRt().getCode())
+            .isEqualTo(StatusCode.OK_VALUE);
+        assertThat(write("ADD", request(TIME))).isEqualTo(StatusCode.OK_VALUE);
+        long newId = active(TIME).getId();
+        assertThat(newId).isNotEqualTo(oldId);
+        assertThat(linked(TIME).getId()).isNotEqualTo(oldObservationId);
+        assertThat(linked(TIME).getSource()).isEqualTo("score:" + newId);
+        assertThat(monitoring.findByPidAndIsDeletedTrue(PID))
+            .extracting(PatientMonitoringRecord::getId).containsExactly(oldObservationId);
+        // 旧请求重试不能联删同一时点的新评分记录。
+        assertThat(delete(oldId, true)).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(active(TIME).getId()).isEqualTo(newId);
+        assertThat(linked(TIME).getSource()).isEqualTo("score:" + newId);
     }
 
     @Test
@@ -381,12 +472,12 @@ class ScoreMetadataServiceTests extends TestsBase {
         assertThat(deleted.getScore()).isEqualTo("%%%");
         assertThat(deleted.getEffectiveTime()).isEqualTo(original.getEffectiveTime());
         assertMarked(original.getEffectiveTime());
+        assertThat(snapshot(original.getEffectiveTime()).getObservationLmaIso8601()).isEmpty();
         verifyNoInteractions(calculator);
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void concurrentDeletesRemainIdempotentAndInvalidateOnce(boolean byMonitoring) throws Exception {
+    @Test
+    void concurrentDeletesFromBothPagesInvalidateOnce() throws Exception {
         assertThat(write("ADD", request(TIME))).isEqualTo(StatusCode.OK_VALUE);
         long id = active(TIME).getId();
         clearInvocations(invalidation);
@@ -401,8 +492,8 @@ class ScoreMetadataServiceTests extends TestsBase {
                     return null;
                 }));
             assertTrue(locked.await(10, TimeUnit.SECONDS));
-            Future<Integer> first = pool.submit(() -> delete(id, byMonitoring));
-            Future<Integer> second = pool.submit(() -> delete(id, byMonitoring));
+            Future<Integer> first = pool.submit(() -> delete(id, true));
+            Future<Integer> second = pool.submit(() -> delete(id, false));
             assertTrue(waitForBlocked(2));
             assertThat(active(TIME).getIsDeleted()).isFalse();
             release.countDown();
@@ -412,10 +503,10 @@ class ScoreMetadataServiceTests extends TestsBase {
             PatientScore deleted = scores.findById(id).orElseThrow();
             assertThat(deleted.getIsDeleted()).isTrue();
             assertThat(deleted.getDeletedBy()).isEqualTo("123");
-            assertThat(monitoring.findByPidAndIsDeletedFalse(PID)).hasSize(byMonitoring ? 0 : 1);
+            assertThat(monitoring.findByPidAndIsDeletedFalse(PID)).isEmpty();
             assertThat(count("patient_monitoring_records")).isEqualTo(1);
-            verify(invalidation, times(1))
-                .updateLatestDataTime(any(), any(), any(), any(), any());
+            verify(invalidation).invalidateMonitoringTimes(
+                eq(PID), eq(DEPT), eq(List.of(TIME)), any());
             assertMarked(TIME);
         } finally {
             release.countDown();
@@ -526,8 +617,8 @@ class ScoreMetadataServiceTests extends TestsBase {
             assertThat(jdbc.queryForObject("""
                 SELECT COUNT(*) FROM app_transaction_locks WHERE resource_key = ?
                 """, Integer.class, LockKeys.patientSnapshot(PID))).isEqualTo(1);
-            verify(invalidation).updateLatestDataTime(
-                eq(PID), eq(targetDept), eq(TIME), eq(TIME), any());
+            verify(invalidation).invalidateMonitoringTimes(
+                eq(PID), eq(targetDept), eq(List.of(TIME)), any());
             assertThat(snapshots.get(PID, List.of(newDate), false).getSecond())
                 .allSatisfy(snapshot -> assertThat(snapshot.getScoreGroupsList()).isEmpty());
         } finally {
@@ -548,11 +639,10 @@ class ScoreMetadataServiceTests extends TestsBase {
         String beforeSnapshot = snapshotVersion();
         String beforeReport = reportVersions();
         doAnswer(invocation -> {
-            realInvalidation.updateLatestDataTime(invocation.getArgument(0),
-                invocation.getArgument(1), invocation.getArgument(2),
-                invocation.getArgument(3), invocation.getArgument(4));
+            realInvalidation.invalidateMonitoringTimes(invocation.getArgument(0),
+                invocation.getArgument(1), invocation.getArgument(2), invocation.getArgument(3));
             throw new IllegalStateException("测试联写后失败");
-        }).when(invalidation).updateLatestDataTime(any(), any(), any(), any(), any());
+        }).when(invalidation).invalidateMonitoringTimes(anyLong(), any(), any(), any());
         int result;
         if (mode.equals("DELETE")) {
             result = delete(beforeScores.get(0).getId(), true);
@@ -564,7 +654,8 @@ class ScoreMetadataServiceTests extends TestsBase {
             result = write(mode, request);
         }
         assertThat(result).isEqualTo(StatusCode.INTERNAL_EXCEPTION_VALUE);
-        verify(invalidation, atLeastOnce()).updateLatestDataTime(any(), any(), any(), any(), any());
+        verify(invalidation, atLeastOnce())
+            .invalidateMonitoringTimes(anyLong(), any(), any(), any());
         assertThat(scores.findByPidAndIsDeletedFalse(PID)).isEqualTo(beforeScores);
         assertThat(monitoring.findByPidAndIsDeletedFalse(PID)).isEqualTo(beforeMonitoring);
         assertThat(snapshotVersion()).isEqualTo(beforeSnapshot);
@@ -592,7 +683,7 @@ class ScoreMetadataServiceTests extends TestsBase {
     }
 
     @Test
-    void unchangedUpsertKeepsScoreAuditAndSnapshotWhileRefreshingMonitoring() {
+    void unchangedUpsertKeepsScoreObservationAndSnapshot() {
         assertThat(write("ADD", request(TIME))).isEqualTo(StatusCode.OK_VALUE);
         PatientScore before = active(TIME);
         String version = snapshotVersion();
@@ -600,20 +691,21 @@ class ScoreMetadataServiceTests extends TestsBase {
         assertThat(write("UPSERT", request(TIME))).isEqualTo(StatusCode.OK_VALUE);
         assertThat(active(TIME)).isEqualTo(before);
         assertThat(snapshotVersion()).isEqualTo(version);
-        assertThat(linked(TIME).getId()).isNotEqualTo(monitoringId);
-        assertThat(count("patient_monitoring_records")).isEqualTo(2);
-        assertThat(monitoring.findByPidAndIsDeletedTrue(PID)).hasSize(1);
-        verify(invalidation, times(2)).updateLatestDataTime(any(), any(), any(), any(), any());
+        assertThat(linked(TIME).getId()).isEqualTo(monitoringId);
+        assertThat(count("patient_monitoring_records")).isEqualTo(1);
+        verify(invalidation).invalidateMonitoringTimes(anyLong(), any(), any(), any());
     }
 
     @Test
     void unchangedScoreStillRepairsMissingMonitoringWithoutInvalidatingScoreSnapshot() {
         assertThat(write("ADD", request(TIME))).isEqualTo(StatusCode.OK_VALUE);
-        String version = snapshotVersion();
+        clearModuleMarks(TIME);
         jdbc.update("DELETE FROM patient_monitoring_records WHERE pid = ?", PID);
         assertThat(write("UPSERT", request(TIME))).isEqualTo(StatusCode.OK_VALUE);
         assertThat(linked(TIME).getParamValueStr()).isEqualTo("15分");
-        assertThat(snapshotVersion()).isEqualTo(version);
+        PatientSnapshotPB after = snapshot(TIME);
+        assertThat(after.getScoreGroupLmaIso8601()).isEmpty();
+        assertThat(after.getObservationLmaIso8601()).isNotBlank();
     }
 
     @ParameterizedTest
@@ -627,6 +719,7 @@ class ScoreMetadataServiceTests extends TestsBase {
         assertThat(count("patient_scores")).isEqualTo(1);
         assertThat(count("patient_monitoring_records")).isZero();
         assertMarked(TIME);
+        assertThat(snapshot(TIME).getObservationLmaIso8601()).isEmpty();
     }
 
     @Test
@@ -806,7 +899,7 @@ class ScoreMetadataServiceTests extends TestsBase {
             }
             assertThat(count("patient_scores")).isEqualTo(1);
             assertThat(monitoring.findByPidAndIsDeletedFalse(PID)).hasSize(1);
-            assertThat(count("patient_monitoring_records")).isEqualTo(mode.equals("ADD") ? 1 : 2);
+            assertThat(count("patient_monitoring_records")).isEqualTo(1);
         } finally {
             release.countDown();
             pool.shutdownNow();
@@ -1005,7 +1098,7 @@ class ScoreMetadataServiceTests extends TestsBase {
         PatientScore original = seed(oldTime, CODE);
         PatientMonitoringRecord previous = monitoring.save(PatientMonitoringRecord.builder()
             .pid(PID).deptId(DEPT).monitoringParamCode(PARAM).effectiveTime(oldTime)
-            .paramValue("历史观察值").paramValueStr("历史15分").source("")
+            .paramValue("历史观察值").paramValueStr("历史15分").source("score:" + original.getId())
             .modifiedBy("123").modifiedAt(TIME).isDeleted(false).build());
         assertThat(write("UPDATE", request(oldTime).toBuilder().setId(original.getId()).build()))
             .isEqualTo(StatusCode.OK_VALUE);
@@ -1019,12 +1112,27 @@ class ScoreMetadataServiceTests extends TestsBase {
     }
 
     @Test
+    void editingHistoricalScoreLeavesUnmarkedObservationAtTheOriginalSecond() {
+        LocalDateTime oldTime = TIME.plusSeconds(35);
+        PatientScore score = seed(oldTime, CODE);
+        PatientMonitoringRecord original = otherObservation(oldTime, "");
+        assertThat(write("UPDATE", request(oldTime).toBuilder().setId(score.getId()).build()))
+            .isEqualTo(StatusCode.OK_VALUE);
+        assertThat(active(TIME).getId()).isEqualTo(score.getId());
+        assertThat(monitoring.findByPidAndIsDeletedFalse(PID)).containsExactly(original);
+        assertThat(snapshot(TIME).getObservationLmaIso8601()).isEmpty();
+        assertThat(delete(score.getId(), true)).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(linked(oldTime)).isEqualTo(original);
+    }
+
+    @Test
     void deleteKeepsLegacyTimeAndLeavesTheMinuteMonitoringRecordUntouched() {
         LocalDateTime oldTime = TIME.plusSeconds(35);
         PatientScore original = seed(oldTime, CODE);
         PatientMonitoringRecord previous = monitoring.save(PatientMonitoringRecord.builder()
             .pid(PID).deptId(DEPT).monitoringParamCode(PARAM).effectiveTime(oldTime)
-            .paramValue("历史观察值").source("").modifiedAt(TIME).isDeleted(false).build());
+            .paramValue("历史观察值").source("score:" + original.getId())
+            .modifiedAt(TIME).isDeleted(false).build());
         PatientMonitoringRecord atMinute = monitoring.save(
             previous.toBuilder().id(null).effectiveTime(TIME).build());
         assertThat(delete(original.getId(), true)).isEqualTo(StatusCode.OK_VALUE);
@@ -1075,8 +1183,34 @@ class ScoreMetadataServiceTests extends TestsBase {
             PID, PARAM, time).orElseThrow();
     }
 
+    private PatientMonitoringRecord otherObservation(LocalDateTime time, String source) {
+        MonitoringValuePB value = MonitoringValuePB.newBuilder()
+            .setValue(GenericValuePB.newBuilder().setStrVal("原值")).build();
+        return monitoring.save(PatientMonitoringRecord.builder()
+            .pid(PID).deptId(DEPT).monitoringParamCode(PARAM).effectiveTime(time)
+            .paramValue(ProtoUtils.encodeMonitoringValue(value)).paramValueStr("原值")
+            .source(source).modifiedBy("其他用户").modifiedAt(TIME).build());
+    }
+
     private List<LocalDate> dates(LocalDateTime time) {
         return resolver.resolveStatisticDates(time, DEPT);
+    }
+
+    private PatientSnapshotPB snapshot(LocalDateTime time) {
+        LocalDate date = resolver.resolveMonitoringDates(List.of(time), DEPT).get(time).getFirst();
+        return ProtoUtils.decodePatientSnapshot(jdbc.queryForObject("""
+            SELECT payload FROM patient_snapshots WHERE pid = ? AND statistics_date = ?
+            """, String.class, PID, date));
+    }
+
+    // 模块修改时间精确到秒。清除旧标记，避免同秒两次写入无法区分。
+    private void clearModuleMarks(LocalDateTime time) {
+        PatientSnapshotPB cleared = snapshot(time).toBuilder()
+            .clearScoreGroupLmaIso8601().clearObservationLmaIso8601().build();
+        jdbc.update("""
+            UPDATE patient_snapshots SET payload = ? WHERE pid = ? AND statistics_date = ?
+            """, ProtoUtils.encodePatientSnapshot(cleared), PID,
+            LocalDate.parse(cleared.getStatisticsDate()));
     }
 
     private void assertMarked(LocalDateTime time) {

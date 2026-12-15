@@ -3,6 +3,7 @@ package com.jingyicare.jingyi_icis_engine.service.monitorings.records.device;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -12,15 +13,20 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.entity.patients.*;
+import com.jingyicare.jingyi_icis_engine.entity.reports.PatientNursingReport;
+import com.jingyicare.jingyi_icis_engine.entity.snapshots.PatientSnapshot;
 import com.jingyicare.jingyi_icis_engine.entity.users.RbacDepartment;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.MonitoringRecordPreparationPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.DeptMonitoringSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TypeEnumPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.*;
+import com.jingyicare.jingyi_icis_engine.repository.reports.PatientNursingReportRepository;
+import com.jingyicare.jingyi_icis_engine.repository.snapshots.PatientSnapshotRepository;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordLocks;
@@ -29,11 +35,57 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.Recor
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.device.DeviceEnums;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 
 class DeviceRecordCollectorTests extends TestsBase {
+    @Test
+    void collectedCutoffSampleMarksOnlyItsSnapshotAndBothAffectedReportsOnce() {
+        admit(2217L);
+        LocalDate day = LocalDate.of(2025, 8, 8);
+        List<LocalDate> dates = List.of(day.minusDays(1), day);
+        StatsDayWindow window = windows.resolveByDate(day, DEPT);
+        LocalDateTime cutoff = window.monitoringStartUtc();
+        assertThat(cutoff).isEqualTo(window.balanceStartUtc());
+        for (LocalDate date : dates) {
+            reports.save(PatientNursingReport.builder().pid(pid)
+                .effectiveTimeMidnight(windows.resolveByDate(date, DEPT).dayMidnightUtc())
+                .latestDataTime(START).lastProcessedAt(START).build());
+        }
+        samples.save(sample(HR, cutoff, "72"));
+        // 刷新快照不能主动采集设备，即使采样表已有数据。
+        assertThat(snapshotService.get(pid, dates, false).getSecond()).hasSize(2)
+            .allSatisfy(pb -> assertThat(pb.getObservation().getRecordCount()).isZero());
+        assertThat(active()).isEmpty();
+        RecordTimeRange range = new RecordTimeRange(cutoff, cutoff.plusHours(1));
+        collect(SETTINGS, range, List.of(), HR);
+
+        List<PatientNursingReport> changed = reports.findByPid(pid);
+        assertThat(changed).hasSize(2).allSatisfy(report ->
+            assertThat(report.getLatestDataTime()).isAfter(START));
+        List<PatientSnapshotPB> refreshed = snapshotService.get(pid, dates, false).getSecond();
+        assertThat(refreshed).hasSize(2);
+        assertThat(refreshed.getFirst().getObservationLmaIso8601()).isEmpty();
+        assertThat(refreshed.getFirst().getObservation().getRecordCount()).isZero();
+        assertThat(refreshed.getLast().getObservationLmaIso8601()).isNotBlank();
+        assertThat(refreshed.getLast().getObservation().getRecordList()).singleElement()
+            .satisfies(fact -> {
+                assertThat(fact.getSource()).isEqualTo("dev-" + DeviceEnums.DEVICE_TYPE_MONITOR);
+                assertThat(fact.getRecordedValueText()).isEqualTo("72");
+                assertThat(fact.getRecordId()).isEqualTo(active().getFirst().getId());
+            });
+
+        List<PatientSnapshot> before = snapshots.findByPidAndStatisticsDateIn(pid, dates);
+        collect(SETTINGS, range, List.of(), HR);
+        assertThat(snapshots.findByPidAndStatisticsDateIn(pid, dates))
+            .containsExactlyInAnyOrderElementsOf(before);
+        assertThat(reports.findByPid(pid)).containsExactlyInAnyOrderElementsOf(changed);
+    }
+
     @Test
     void onlyRawSamplesContributeAndAnHourOnTheCustomListIsWrittenOnce() {
         admit(2201L);
@@ -470,6 +522,10 @@ class DeviceRecordCollectorTests extends TestsBase {
     @Autowired private DeviceDataHourlyApproxRepository approximate;
     @Autowired private DeviceRecordCollector collector;
     @Autowired private LockExecutor locks;
+    @Autowired private StatsDayWindowResolver windows;
+    @Autowired private PatientNursingReportRepository reports;
+    @Autowired private PatientSnapshotRepository snapshots;
+    @Autowired private SnapshotService snapshotService;
     @Autowired private JdbcTemplate jdbc;
     private long pid;
     private String bed;

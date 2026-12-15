@@ -6,8 +6,10 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
@@ -68,6 +70,33 @@ public class PatientNursingReportInvalidationService {
             report.setLatestDataTime(calcUtc);
         }
         pnrRepo.saveAll(reportsToUpdate);
+    }
+
+    // 护理单的普通观察包含结束整点，出入量包含开始整点。
+    // 同一条实记可被不同分组使用，按两种窗口的并集批量更新已有缓存。
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void invalidateMonitoringTimes(
+        long pid, String deptId, List<LocalDateTime> times, LocalDateTime now
+    ) {
+        if (StrUtils.isBlank(deptId) || times.isEmpty()) return;
+        Set<LocalDateTime> boundaries = new LinkedHashSet<>();
+        for (LocalDateTime time : times) {
+            boundaries.add(time);
+            boundaries.add(time.minusNanos(1));
+        }
+        Map<LocalDateTime, List<LocalDateTime>> starts =
+            statsDayWindowResolver.resolveBalanceStartsUtc(deptId, List.copyOf(boundaries));
+        Set<LocalDateTime> days = new LinkedHashSet<>();
+        starts.forEach((time, windows) -> {
+            if (windows.isEmpty()) {
+                days.addAll(getFallbackReportMidnightsUtc(time));
+            } else {
+                for (LocalDateTime start : windows) {
+                    days.add(TimeUtils.getLocalMidnightUtc(start, zone.getId()));
+                }
+            }
+        });
+        invalidateDays(pid, days, now);
     }
 
     // 按已确定的统计日更新已有护理单，调用方须持有患者护理单锁。
