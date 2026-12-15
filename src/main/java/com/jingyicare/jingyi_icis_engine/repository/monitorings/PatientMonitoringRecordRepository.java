@@ -66,6 +66,19 @@ public interface PatientMonitoringRecordRepository extends JpaRepository<Patient
         @Param("end") LocalDateTime end
     );
 
+    @Query("""
+        SELECT p FROM PatientMonitoringRecord p
+        WHERE p.pid = :pid AND p.isDeleted = FALSE
+            AND p.effectiveTime >= :start AND p.effectiveTime < :end
+            AND p.monitoringParamCode IN :codes
+            AND (p.source = 'medication' OR p.monitoringParamCode IN :totals)
+        """)
+    List<PatientMonitoringRecord> findStoredProjections(
+        @Param("pid") long pid, @Param("codes") Collection<String> codes,
+        @Param("start") LocalDateTime start, @Param("end") LocalDateTime end,
+        @Param("totals") Collection<String> totals
+    );
+
     interface RecordedTime {
         String getParamCode();
         LocalDateTime getEffectiveTime();

@@ -3,7 +3,7 @@
 accounts.account_id
     "test-account-001" - "test-account-005"  // UserServiceTests
 
-// next_dept_id: 10046
+// next_dept_id: 10047
 departments.dept_id
     "10001"
     "10002"
@@ -35,6 +35,7 @@ departments.dept_id
     "10043"  // MedicationPageDataTests
     "10044"  // ObservationSnapshotTests
     "10045"  // BalanceSnapshotTests
+    "10046"  // BalanceSnapshotReaderTests
 
 bed_configs.his_bed_number
     {deptid: 10027, "hisBedNumber1201 - hisBedNumber1204", "hisBedNumber1211 - hisBedNumber1213"}  // PatientDeviceServiceTests
@@ -78,6 +79,8 @@ patient_records.id
     {dept_id: 10043, his_patient_id: "hisPatientId9001-hisPatientId9006", id:9001-9006}  // MedicationPageDataTests
     {dept_id: 10044, his_patient_id: "hisPatientId29381"}  // ObservationSnapshotTests
     {dept_id: 10045, his_patient_id: "hisPatientId29382"}  // BalanceSnapshotTests
+    {dept_id: 10046, his_patient_id: "hisPatientId29383"}  // BalanceSnapshotReaderTests
+    {dept_id: balance_exclusion, his_patient_id: "hisPatientId29384"}  // MedicationBalanceExclusionReaderTests
 
 medications.code:
     "med_mdtcode_1" - "med_mdtcode_2"  // MedicationDictionaryTests

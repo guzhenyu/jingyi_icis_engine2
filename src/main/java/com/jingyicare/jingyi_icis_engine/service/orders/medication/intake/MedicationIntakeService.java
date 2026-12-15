@@ -27,12 +27,10 @@ import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRec
 import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.FluidIntakePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosageGroupPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
-import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
-import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordFact;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.PatientRecordWriter;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
@@ -40,7 +38,6 @@ import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
-import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 
 @Component
 @Slf4j
@@ -81,6 +78,39 @@ public class MedicationIntakeService {
         long patientId, String deptId, RecordTimeRange range,
         LocalDateTime calcTimeUtc, String accountId
     ) {
+        List<MedicationIntakeProjection.Hour> hours =
+            readHours(patientId, deptId, range, calcTimeUtc);
+        if (hours.isEmpty()) return;
+        Set<String> paramCodes = hours.stream().map(MedicationIntakeProjection.Hour::paramCode)
+            .collect(Collectors.toSet());
+        Map<String, MonitoringParamPB> paramsByCode =
+            deptMonMetaReader.getMonitoringParams(deptId, paramCodes);
+
+        // 按编码和整点写入，随后由出入量读取流程统一取得落库后的实际记录。
+        LocalDateTime nowUtc = TimeUtils.getNowUtc();
+        for (MonitoringRecordFact fact :
+            MedicationIntakeProjection.project(range, paramsByCode, hours)) {
+            PatientMonitoringRecord record = PatientMonitoringRecord.builder()
+                .pid(patientId)
+                .deptId(deptId)
+                .monitoringParamCode(fact.paramCode())
+                .effectiveTime(fact.effectiveTime())
+                .paramValue(ProtoUtils.encodeMonitoringValue(fact.value()))
+                .paramValueStr(fact.valueText())
+                .unit(fact.unit())
+                .source(fact.source())
+                .modifiedBy(accountId)
+                .modifiedAt(nowUtc)
+                .build();
+            recordWriter.saveMedicationRecord(record);
+        }
+    }
+
+    // 调用方持患者用药锁。按实时口径返回计入的逐执行小时量，保留来源以供快照对账。
+    @Transactional(propagation = Propagation.MANDATORY, readOnly = true)
+    public List<MedicationIntakeProjection.Hour> readHours(
+        long patientId, String deptId, RecordTimeRange range, LocalDateTime calcTimeUtc
+    ) {
         Objects.requireNonNull(calcTimeUtc, "calcTimeUtc");
         LocalDateTime startUtc = range.startUtc();
         LocalDateTime endUtc = range.endExclusiveUtc();
@@ -94,7 +124,7 @@ public class MedicationIntakeService {
             recordMap.put(record.getId(), record);
         }
         recordMap.values().removeIf(record -> record.getStartTime().isAfter(calcTimeUtc));
-        if (recordMap.isEmpty()) return;
+        if (recordMap.isEmpty()) return List.of();
 
         Set<Long> orderGroupIds = recordMap.values().stream()
             .map(MedicationExecutionRecord::getMedicationOrderGroupId).collect(Collectors.toSet());
@@ -131,33 +161,24 @@ public class MedicationIntakeService {
             }
         }
 
-        // 获取用药途径信息&用药参数元数据
         Map<String, RouteDetails> routeDetailsMap =
             administrationReader.indexRouteDetailsByCode(deptId);
-        Set<String> paramCodes = routeDetailsMap.values().stream()
-            .map(RouteDetails::getMonitoringParamCode)
-            .filter(paramCode -> paramCode != null)
-            .collect(Collectors.toSet());
-        Map<String, MonitoringParamPB> paramsByCode =
-            deptMonMetaReader.getMonitoringParams(deptId, paramCodes);
 
         // 只有旧执行才需要查科室的历史基线，批内只读取一次。
-        Set<String> legacyExclusions = recordMap.values().stream()
+        BalanceExclusions legacyExclusions = recordMap.values().stream()
             .anyMatch(record -> record.getExcludedFromBalanceIn() == null)
-            ? exclusionNames(settingsStore.legacyBalanceExclusions(deptId)) : Set.of();
+            ? BalanceExclusions.from(settingsStore.legacyBalanceExclusions(deptId))
+            : new BalanceExclusions(Set.of());
 
-        // 按观察项和时间累计用药入量。
-        Map<String/*paramCode*/, Map<LocalDateTime, Double>> paramVolMap = new HashMap<>();
+        // 已完成执行优先读取已存小时统计，其余执行回放有效动作。
+        List<MedicationIntakeProjection.Hour> hours = new ArrayList<>();
         for (Map.Entry<Long, MedicationExecutionRecord> entry : recordMap.entrySet()) {
             final Long recordId = entry.getKey();
             final MedicationExecutionRecord record = entry.getValue();
             final MedicationDosageGroupPB dosagePb = getDosageGroupPBOrDefault(
                 record, groupDosageMap.get(record.getMedicationOrderGroupId())
             );
-            Boolean excluded = record.getExcludedFromBalanceIn();
-            if (excluded != null ? excluded : isExcludedFromBalanceIn(dosagePb, legacyExclusions)) {
-                continue;
-            }
+            if (legacyExclusions.excludes(record.getExcludedFromBalanceIn(), dosagePb)) continue;
 
             // 获取用药途径信息
             final String routeCode = StrUtils.isBlank(record.getAdministrationRouteCode())
@@ -170,20 +191,15 @@ public class MedicationIntakeService {
             }
             final Boolean isContinuous = routeDetails.getIsContinuous();
             final String paramCode = routeDetails.getMonitoringParamCode();
-            Map<LocalDateTime, Double> timeVolMap =
-                paramVolMap.computeIfAbsent(paramCode, key -> new HashMap<>());
-
-            // 获取用药剂量信息
+            if (StrUtils.isBlank(paramCode)) continue;
             if (recordStatMap.containsKey(recordId)) {
                 List<MedicationExecutionRecordStat> recordStats = recordStatMap.get(recordId);
                 for (MedicationExecutionRecordStat recordStat : recordStats) {
-                    LocalDateTime statsTime = recordStat.getStatsTime();
-                    if (timeVolMap.containsKey(statsTime)) {
-                        timeVolMap.put(statsTime,
-                            timeVolMap.get(statsTime) + recordStat.getConsumedMl());
-                    } else {
-                        timeVolMap.put(statsTime, recordStat.getConsumedMl());
-                    }
+                    LocalDateTime time = recordStat.getStatsTime();
+                    if (!range.contains(time)) continue;
+                    hours.add(new MedicationIntakeProjection.Hour(recordId, routeCode, paramCode,
+                        time, recordStat.getConsumedMl(),
+                        MedicationIntakeProjection.Source.STORED_STAT));
                 }
             } else {
                 List<MedicationExecutionAction> actions = actionMap.get(recordId);
@@ -193,48 +209,15 @@ public class MedicationIntakeService {
 
                 FluidIntakeData intake =
                     calcActualFluidIntake(isContinuous, dosagePb, actions, calcTimeUtc);
-                for (Map.Entry<LocalDateTime, Double> statsEntry : intake.intakeMap.entrySet()) {
-                    Double consumedMl =
-                        timeVolMap.getOrDefault(statsEntry.getKey(), 0.0) + statsEntry.getValue();
-                    timeVolMap.put(statsEntry.getKey(), consumedMl);
-                }
+                intake.intakeMap.forEach((time, ml) -> {
+                    if (range.contains(time)) {
+                        hours.add(new MedicationIntakeProjection.Hour(recordId, routeCode,
+                            paramCode, time, ml, MedicationIntakeProjection.Source.ACTIONS));
+                    }
+                });
             }
         }
-
-        // 按编码和整点写入，随后由出入量读取流程统一取得落库后的实际记录。
-        LocalDateTime nowUtc = TimeUtils.getNowUtc();
-        for (Map.Entry<String, Map<LocalDateTime, Double>> entry : paramVolMap.entrySet()) {
-            final String paramCode = entry.getKey();
-            if (paramCode == null) continue;
-            final Map<LocalDateTime, Double> timeVolMap = entry.getValue();
-            MonitoringParamPB param = paramsByCode.get(paramCode);
-            if (param == null) continue;
-            final ValueMetaPB paramMeta = param.getValueMeta();
-
-            for (Map.Entry<LocalDateTime, Double> timeVolEntry : timeVolMap.entrySet()) {
-                final LocalDateTime statsTime = timeVolEntry.getKey();
-                if (!range.contains(statsTime)) continue;
-                final Double consumedMl = timeVolEntry.getValue();
-                GenericValuePB valuePb = ValueMetaUtils.getValue(paramMeta, consumedMl);
-                String valueStr = ValueMetaUtils.extractAndFormatParamValue(valuePb, paramMeta);
-
-                PatientMonitoringRecord record = PatientMonitoringRecord.builder()
-                    .pid(patientId)
-                    .deptId(deptId)
-                    .monitoringParamCode(paramCode)
-                    .effectiveTime(statsTime)
-                    .paramValue(ProtoUtils.encodeMonitoringValue(
-                        MonitoringValuePB.newBuilder().setValue(valuePb).build()
-                    ))
-                    .paramValueStr(valueStr)
-                    .unit(paramMeta.getUnit())
-                    .source("medication")
-                    .modifiedBy(accountId)
-                    .modifiedAt(nowUtc)
-                    .build();
-                recordWriter.saveMedicationRecord(record);
-            }
-        }
+        return List.copyOf(hours);
     }
 
     public Boolean isRouteContinuous(String deptId, String routeCode) {
@@ -341,22 +324,7 @@ public class MedicationIntakeService {
     public boolean excludeFromBalanceIn(String deptId, MedicationDosageGroupPB dosage) {
         List<String> names = settingsStore.getMedOrderGroupSettingsPB(deptId)
             .getMedicationNamesExcludedFromBalanceInList();
-        return isExcludedFromBalanceIn(dosage, exclusionNames(names));
-    }
-
-    private static Set<String> exclusionNames(List<String> names) {
-        return names.stream().filter(name -> !StrUtils.isBlank(name))
-            .map(String::trim).collect(Collectors.toSet());
-    }
-
-    private static boolean isExcludedFromBalanceIn(
-        MedicationDosageGroupPB dosageGroupPb, Set<String> excludedMedicationNames
-    ) {
-        if (dosageGroupPb == null || dosageGroupPb.getMdCount() != 1) return false;
-
-        String medicationName = dosageGroupPb.getMd(0).getName();
-        return !StrUtils.isBlank(medicationName)
-            && excludedMedicationNames.contains(medicationName.trim());
+        return BalanceExclusions.from(names).excludes(dosage);
     }
 
     public FluidIntakePB calcFluidIntake(

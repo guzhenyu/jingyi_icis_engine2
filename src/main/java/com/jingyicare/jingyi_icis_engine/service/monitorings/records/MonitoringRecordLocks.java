@@ -11,6 +11,12 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.Obser
 public final class MonitoringRecordLocks {
     private MonitoringRecordLocks() {}
 
+    // 在同一事务中刷新日快照、补读未覆盖的实记并核对用药决定。无需写回护理单。
+    public static List<String> snapshotRead(long pid) {
+        return List.of(LockKeys.patientMonitoringRecord(pid), LockKeys.medicationOrderGroup(pid),
+            LockKeys.patientSnapshot(pid));
+    }
+
     public static List<String> observationWrite(long pid) {
         return List.of(LockKeys.patientMonitoringRecord(pid), LockKeys.patientNursingReport(pid),
             LockKeys.patientSnapshot(pid));

@@ -2210,6 +2210,18 @@ message GetPatientMonitoringRecordsResp {
 }
 
 /*
+ * 4D.2 统计日对账构想（尚未实现）
+ * message ReconcilePatientMonitoringRecordsReq {
+ *     string statistics_date = 1;  // 医院当地统计日期，YYYYMMDD，例如 20261215
+ *     string dept_id = 2;
+ *     optional int64 pid = 3;      // 指定时仅核对该患者，省略时按科室逐患者核对
+ * }
+ * 将统计日期解析为 LocalDate，调用 StatsDayWindowResolver.resolveByDate(day, deptId)。
+ * 观察项和出入量分别使用该统计日各自的窗口，按相同分组和截止时刻比较实时值与快照值。
+ * 科室批量核对时的患者纳入范围待定。
+ */
+
+/*
  * /api/monitoring/addpatientmonitoringrecord
  *  input: AddPatientMonitoringRecordReq
  *  output: AddPatientMonitoringRecordResp

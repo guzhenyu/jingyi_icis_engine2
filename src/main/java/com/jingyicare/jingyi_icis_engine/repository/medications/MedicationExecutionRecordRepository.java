@@ -3,6 +3,7 @@ package com.jingyicare.jingyi_icis_engine.repository.medications;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
@@ -150,6 +151,27 @@ public interface MedicationExecutionRecordRepository extends JpaRepository<Medic
     List<MedicationExecutionRecord> findActualDayCandidates(
         @Param("patientId") long patientId, @Param("startUtc") LocalDateTime startUtc,
         @Param("endUtc") LocalDateTime endUtc, @Param("snapshotAt") LocalDateTime snapshotAt);
+
+    interface BalanceDecision {
+        long getExecutionId();
+        long getOrderGroupId();
+        Boolean getExcludedFromBalanceIn();
+    }
+
+    // 已被覆盖的医嘱组仍可能有实际执行。兼容历史上只有起止时间或只有动作的记录。
+    @Query("""
+        SELECT r.id AS executionId, g.id AS orderGroupId,
+               r.excludedFromBalanceIn AS excludedFromBalanceIn
+        FROM MedicationExecutionRecord r
+        JOIN MedicationOrderGroup g ON g.id = r.medicationOrderGroupId
+        WHERE r.patientId = :pid AND g.patientId = :pid AND r.isDeleted = false
+          AND r.id IN :ids
+          AND (r.startTime IS NOT NULL OR r.endTime IS NOT NULL OR EXISTS (
+               SELECT 1 FROM MedicationExecutionAction a
+               WHERE a.medicationExecutionRecordId = r.id AND a.isDeleted = false))
+        """)
+    List<BalanceDecision> findActualBalanceDecisions(
+        @Param("pid") long pid, @Param("ids") Set<Long> ids);
 
     @Query(value = """
         SELECT EXISTS (

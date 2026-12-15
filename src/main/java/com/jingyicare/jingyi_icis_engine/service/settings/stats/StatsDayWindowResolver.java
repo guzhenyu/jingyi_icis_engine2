@@ -190,6 +190,18 @@ public class StatsDayWindowResolver {
     public List<StatsDayWindow> resolveBalanceWindowsOverlapping(
         String deptId, LocalDateTime startUtc, LocalDateTime endUtc
     ) {
+        return resolveOverlapping(deptId, startUtc, endUtc, true);
+    }
+
+    public List<StatsDayWindow> resolveMonitoringWindowsOverlapping(
+        String deptId, LocalDateTime startUtc, LocalDateTime endUtc
+    ) {
+        return resolveOverlapping(deptId, startUtc, endUtc, false);
+    }
+
+    private List<StatsDayWindow> resolveOverlapping(
+        String deptId, LocalDateTime startUtc, LocalDateTime endUtc, boolean balance
+    ) {
         requireDepartment(deptId);
         if (startUtc == null || endUtc == null || startUtc.isAfter(endUtc)) {
             throw new IllegalArgumentException("Invalid time range");
@@ -205,9 +217,12 @@ public class StatsDayWindowResolver {
         // 加入两侧相邻日，以覆盖跨午夜的统计窗口和夏令时回拨。
         return firstDay.minusDays(1).datesUntil(lastDay.plusDays(2))
             .map(day -> resolveDay(day, shifts))
-            .filter(window -> window.balanceStartUtc().isBefore(window.balanceEndUtc())
-                && window.balanceStartUtc().isBefore(endUtc)
-                && startUtc.isBefore(window.balanceEndUtc()))
+            .filter(window -> {
+                LocalDateTime start = balance
+                    ? window.balanceStartUtc() : window.monitoringStartUtc();
+                LocalDateTime end = balance ? window.balanceEndUtc() : window.monitoringEndUtc();
+                return start.isBefore(end) && start.isBefore(endUtc) && startUtc.isBefore(end);
+            })
             .toList();
     }
 

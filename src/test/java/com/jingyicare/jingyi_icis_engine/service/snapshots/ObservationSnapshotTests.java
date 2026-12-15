@@ -34,8 +34,12 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddPatientMonitoringRe
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddPatientMonitoringRecordResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddPatientMonitoringTimePointsReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddPatientMonitoringTimePointsResp;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.MonitoringRecordPreparationPB;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.UpdatePatientMonitoringRecordReq;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.DeptMonitoringSettingsPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MonitoringRecordFactPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
@@ -46,10 +50,17 @@ import com.jingyicare.jingyi_icis_engine.repository.reports.PatientNursingReport
 import com.jingyicare.jingyi_icis_engine.repository.snapshots.PatientSnapshotRepository;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordFact;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordLocks;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.PatientRecordWriter;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.ObservationQuery;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordQueryContext;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.snapshot.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
+import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
@@ -72,6 +83,8 @@ class ObservationSnapshotTests extends TestsBase {
 
     @AfterEach
     void cleanUp() {
+        jdbc.update("DELETE FROM dept_system_settings WHERE dept_id = ? AND function_id = ?",
+            DEPT, SettingsStore.GET_DEPT_MONITORING_SETTINGS);
         jdbc.update("DELETE FROM balance_stats_shifts WHERE dept_id = ?", DEPT);
         jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", pid);
         jdbc.update("DELETE FROM patient_nursing_reports WHERE pid = ?", pid);
@@ -259,6 +272,39 @@ class ObservationSnapshotTests extends TestsBase {
     }
 
     @Test
+    void customObservationGroupReadsStoredMedicationAndHourlyTotalWithinGraceOnly() {
+        locks.execute(List.of(LockKeys.deptSystemSettings(
+            DEPT, SettingsStore.GET_DEPT_MONITORING_SETTINGS)), () -> {
+                settings.saveDeptMonitoringSettingsPB(DEPT, DeptMonitoringSettingsPB.newBuilder()
+                    .setHeadCustomTimePointGraceMinutes(1).setTailCustomTimePointGraceMinutes(2)
+                    .build(), "admin");
+                return null;
+            });
+        long manual = add(time);
+        LocalDateTime start = time.withMinute(0);
+        String iv = "intravenous_intake";
+        String total = MonEnums.NET_HOURLY_IN_CODE;
+        PatientMonitoringRecord template = records.findById(manual).orElseThrow().toBuilder()
+            .id(null).source("medication").monitoringParamCode(iv).effectiveTime(start).build();
+        List<PatientMonitoringRecord> stored = records.saveAll(List.of(
+            template,
+            template.toBuilder().source("").monitoringParamCode(total)
+                .effectiveTime(start.plusHours(1)).build(),
+            template.toBuilder().monitoringParamCode("gastric_intake").build(),
+            template.toBuilder().effectiveTime(start.minusMinutes(1)).build(),
+            template.toBuilder().effectiveTime(start.plusMinutes(61)).build(),
+            template.toBuilder().effectiveTime(time).isDeleted(true).build()));
+
+        // 实记快照只含手录。读取时按自定义组补回已经落库的药液和小时合计。
+        assertThat(get(DAY).getObservation().getRecordList())
+            .extracting(MonitoringRecordFactPB::getRecordId).containsExactly(manual);
+        assertThat(read(start.plusMinutes(1), start.plusMinutes(59), "test_param5_in", iv, total))
+            .extracting(MonitoringRecordFact::recordId)
+            .containsExactly(stored.get(0).getId(), manual, stored.get(1).getId());
+        assertThat(records.findByPidAndIsDeletedFalse(pid)).hasSize(6);
+    }
+
+    @Test
     void monitoringAndBalanceDatesAreMarkedSeparatelyAcrossCutoffsAndOverlappingDays() {
         // 出入量每天 06:00 起，监测日由 09:00 调整为次日 08:00 起，产生一小时重叠。
         LocalDate tomorrow = DAY.plusDays(1);
@@ -294,6 +340,31 @@ class ObservationSnapshotTests extends TestsBase {
             .extracting(MonitoringRecordFactPB::getRecordId).containsExactly(atCutoff, overlap);
         assertThat(get(tomorrow).getObservation().getRecordList())
             .extracting(MonitoringRecordFactPB::getRecordId).containsExactly(overlap);
+        assertThat(read(cutoff, midnight(tomorrow).plusHours(10), "test_param5_in"))
+            .extracting(MonitoringRecordFact::recordId).containsExactly(atCutoff, overlap);
+    }
+
+    @Test
+    void observationReadIncludesFactsFromTheGapBetweenStatisticsDays() {
+        LocalDate tomorrow = DAY.plusDays(1);
+        jdbc.update("""
+            INSERT INTO balance_stats_shifts
+                (dept_id, start_hour, mon_start_hour, effective_time, is_deleted, modified_at)
+            VALUES (?, 6, 8, ?, FALSE, ?), (?, 6, 9, ?, FALSE, ?)
+            """, DEPT, midnight(DAY.minusDays(2)), time, DEPT, midnight(tomorrow), time);
+        LocalDateTime gap = TimeUtils.getUtcFromLocalDateTime(
+            tomorrow.atTime(8, 0), config.getZoneId());
+        long before = add(gap.minusMinutes(1));
+        long between = add(gap);
+        long after = add(gap.plusHours(1));
+        assertThat(get(DAY).getObservation().getRecordList())
+            .extracting(MonitoringRecordFactPB::getRecordId).containsExactly(before);
+        assertThat(get(tomorrow).getObservation().getRecordList())
+            .extracting(MonitoringRecordFactPB::getRecordId).containsExactly(after);
+        assertThat(read(gap.minusMinutes(1), gap.plusMinutes(61), "test_param5_in"))
+            .extracting(MonitoringRecordFact::recordId).containsExactly(before, between, after);
+        assertThat(read(gap, gap.plusHours(1), "test_param5_in"))
+            .extracting(MonitoringRecordFact::recordId).containsExactly(between);
     }
 
     @Test
@@ -352,6 +423,18 @@ class ObservationSnapshotTests extends TestsBase {
             """, Integer.class, holder, "%" + table + "%"), backend -> backend > 0);
     }
 
+    private List<MonitoringRecordFact> read(
+        LocalDateTime start, LocalDateTime end, String... codes
+    ) {
+        RecordQueryContext context = new RecordQueryContext(pid, DEPT, "admin",
+            MonitoringRecordPreparationPB.getDefaultInstance());
+        ObservationQuery query = new ObservationQuery(context, new RecordTimeRange(start, end));
+        MonitoringGroupBetaPB.Builder group = MonitoringGroupBetaPB.newBuilder()
+            .setGroupType(MonEnums.GROUP_TYPE_MONITORING);
+        for (String code : codes) group.addParam(MonitoringParamPB.newBuilder().setCode(code));
+        return reader.read(query, List.of(group.build()));
+    }
+
     private long add(LocalDateTime recordedAt) {
         AddPatientMonitoringRecordResp response = writer.addRecord(
             AddPatientMonitoringRecordReq.newBuilder().setPid(pid).setDeptId(DEPT)
@@ -401,6 +484,8 @@ class ObservationSnapshotTests extends TestsBase {
     @Autowired private PatientSnapshotRepository snapshots;
     @Autowired private PatientMonitoringRecordRepository records;
     @Autowired private PatientRecordWriter writer;
+    @Autowired private ObservationSnapshotReader reader;
+    @Autowired private SettingsStore settings;
     @Autowired private LockExecutor locks;
     @Autowired private SnapshotService service;
     private LocalDateTime time;

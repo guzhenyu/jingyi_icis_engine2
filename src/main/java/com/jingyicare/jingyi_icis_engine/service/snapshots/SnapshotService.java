@@ -89,7 +89,18 @@ public class SnapshotService {
         List<String> keys = List.of(LockKeys.medicationOrderGroup(pid),
             LockKeys.patientSnapshot(pid));
         try {
-            return lockExecutor.execute(keys, () -> getLocked(pid, dates, forceRefresh));
+            return lockExecutor.execute(keys, () -> {
+                LocalDateTime snapshotAt = TimeUtils.getNowUtc();
+                PatientRecord patient = patientRepo.findById(pid).orElse(null);
+                if (patient == null || StrUtils.isBlank(patient.getDeptId())) {
+                    return response(StatusCode.PATIENT_NOT_FOUND, List.of());
+                }
+                List<StatsDayWindow> windows = windowResolver.resolve(dates.stream()
+                    .map(date -> TimeUtils.getDayMidnightUtc(date, ZoneId.of(zoneId))).toList(),
+                    patient.getDeptId());
+                return response(StatusCode.OK, refreshLocked(pid, patient.getDeptId(),
+                    windows, snapshotAt, forceRefresh));
+            });
         } catch (RuntimeException e) {
             // 必须在 LockExecutor 完成回滚后转成错误响应，不能提交部分刷新结果。
             log.error("Failed to refresh patient snapshots, pid={}", pid, e);
@@ -241,20 +252,58 @@ public class SnapshotService {
         if (!updates.isEmpty()) snapshotRepo.saveAll(updates);
     }
 
-    private Pair<ReturnCode, List<PatientSnapshotPB>> getLocked(
-        Long pid, List<LocalDate> dates, boolean forceRefresh
+    /**
+     * 组合读取已持患者快照锁和用药锁，沿用同一事务和锁内截止时刻。
+     * 调用方的统计日来自锁外查询计划，窗口变化时拒绝混用两份配置。
+     */
+    public List<PatientSnapshotPB> getBalanceDaysInTransaction(
+        long pid, String deptId, List<StatsDayWindow> days, LocalDateTime snapshotAt
     ) {
-        LocalDateTime snapshotAt = TimeUtils.getNowUtc();
-        PatientRecord patient = patientRepo.findById(pid).orElse(null);
-        if (patient == null || StrUtils.isBlank(patient.getDeptId())) {
-            return response(StatusCode.PATIENT_NOT_FOUND, List.of());
+        checkPatientInTransaction(pid, deptId, snapshotAt);
+        if (days.isEmpty()) return List.of();
+        if (days.stream().anyMatch(day -> day.dayMidnightUtc() == null)) {
+            throw new IllegalArgumentException("读取快照须指定统计日");
         }
-        List<StatsDayWindow> windows = windowResolver.resolve(dates.stream()
-            .map(date -> TimeUtils.getDayMidnightUtc(date, ZoneId.of(zoneId))).toList(),
-            patient.getDeptId());
+        List<LocalDateTime> midnights = days.stream().map(StatsDayWindow::dayMidnightUtc)
+            .distinct().sorted().toList();
+        List<StatsDayWindow> windows = windowResolver.resolve(midnights, deptId);
+        if (!new HashSet<>(windows).equals(new HashSet<>(days))) {
+            throw new IllegalStateException("统计日窗口已变化，请重新查询");
+        }
+        return refreshLocked(pid, deptId, windows, snapshotAt, false);
+    }
+
+    /** 观察范围已包含页面宽限，直接在锁内解析一次监测日窗口。 */
+    public List<PatientSnapshotPB> getObservationDaysInTransaction(
+        long pid, String deptId, LocalDateTime start, LocalDateTime end, LocalDateTime snapshotAt
+    ) {
+        checkPatientInTransaction(pid, deptId, snapshotAt);
+        List<StatsDayWindow> days = windowResolver.resolveMonitoringWindowsOverlapping(
+            deptId, start, end);
+        return refreshLocked(pid, deptId, days, snapshotAt, false);
+    }
+
+    private void checkPatientInTransaction(long pid, String deptId, LocalDateTime snapshotAt) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("快照组合读取须加入调用方事务");
+        }
+        Objects.requireNonNull(snapshotAt, "snapshotAt");
+        PatientRecord patient = patientRepo.findById(pid).orElse(null);
+        if (patient == null || StrUtils.isBlank(deptId) || !deptId.equals(patient.getDeptId())) {
+            throw new IllegalArgumentException("患者或所属科室不匹配 " + pid);
+        }
+    }
+
+    private List<PatientSnapshotPB> refreshLocked(
+        long pid, String deptId, List<StatsDayWindow> windows, LocalDateTime snapshotAt,
+        boolean forceRefresh
+    ) {
+        if (windows.isEmpty()) return List.of();
+        List<LocalDate> dates = windows.stream().map(StatsDayWindow::dayMidnightUtc)
+            .map(time -> TimeUtils.getLocalDateTimeFromUtc(time, zoneId).toLocalDate()).toList();
         Map<LocalDate, PatientSnapshot> existing = loadSnapshots(pid, dates);
         List<SnapshotModule> patientModules = modules.values().stream()
-            .map(module -> module.forBatch(pid, patient.getDeptId(), windows)).toList();
+            .map(module -> module.forBatch(pid, deptId, windows)).toList();
         List<PatientSnapshot> updates = new ArrayList<>();
         List<PatientSnapshotPB> result = new ArrayList<>();
         for (int i = 0; i < dates.size(); i++) {
@@ -268,7 +317,7 @@ public class SnapshotService {
             // 身份正确时保留其他模块和未知字段；不复用错属患者或日期的内容。
             PatientSnapshotPB.Builder builder = valid ? pb.toBuilder() : newPayload(pid, date);
             SnapshotModule.Context context = new SnapshotModule.Context(
-                pid, patient.getDeptId(), date, window, snapshotAt);
+                pid, deptId, date, window, snapshotAt);
             boolean refreshed = false;
             for (SnapshotModule module : patientModules) {
                 if (refreshAll || module.needsRefresh(context, pb)) {
@@ -285,7 +334,7 @@ public class SnapshotService {
             result.add(builder.build());
         }
         if (!updates.isEmpty()) snapshotRepo.saveAll(updates);
-        return response(StatusCode.OK, result);
+        return List.copyOf(result);
     }
 
     private Map<LocalDate, PatientSnapshot> loadSnapshots(Long pid, Collection<LocalDate> dates) {
