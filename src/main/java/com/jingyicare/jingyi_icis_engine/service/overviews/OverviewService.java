@@ -942,7 +942,6 @@ public class OverviewService {
                 .setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgList, StatusCode.INVALID_TIME_RANGE))
                 .build();
         }
-        endTime = endTime.minusMinutes(1); // 结束时间前推1分钟
 
         // 提取观察项模板参数列表
         OverviewTemplatePB templatePB = toOverviewTemplatePB(template);
@@ -953,15 +952,11 @@ public class OverviewService {
             }
         }
 
-        // 根据参数列表查询数据
+        // 仓库使用半开区间，直接传结束时刻以保留最后一分钟的记录。
         List<PatientMonitoringRecord> records = pmrRepo
             .findByPidAndParamCodesAndEffectiveTimeRange(pid, paramCodes, startTime, endTime)
             .stream()
-            .filter(pmr -> pmr.getEffectiveTime() != null // &&
-                // pmr.getEffectiveTime().getMinute() == 0 &&
-                // pmr.getEffectiveTime().getSecond() == 0 &&
-                // pmr.getEffectiveTime().getNano() == 0
-            )
+            .filter(pmr -> pmr.getEffectiveTime() != null)
             .sorted(Comparator.comparing(PatientMonitoringRecord::getEffectiveTime))
             .toList();
         Map<String, List<PatientMonitoringRecord>> recordsByParamCode = records.stream()

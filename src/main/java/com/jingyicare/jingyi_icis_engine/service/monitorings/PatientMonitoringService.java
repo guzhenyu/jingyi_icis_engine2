@@ -10,6 +10,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
@@ -36,6 +37,7 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.*;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingService;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
@@ -55,206 +57,232 @@ public class PatientMonitoringService {
                 requestJson, GetPatientMonitoringRecordsReq.newBuilder());
         } catch (Exception e) {
             log.error("解析患者监护记录查询请求失败: {}", e.getMessage());
-            return GetPatientMonitoringRecordsResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED)).build();
+            return queryError(StatusCode.PARSE_JSON_FAILED);
         }
-        Pair<StatusCode, PreparedMonitoringRecordsQuery> prepared =
-            prepareMonitoringRecordsQuery(req);
-        if (prepared.getFirst() != StatusCode.OK) {
-            return GetPatientMonitoringRecordsResp.newBuilder()
-                .setRt(protoService.getReturnCode(prepared.getFirst()))
-                .build();
-        }
-        PreparedMonitoringRecordsQuery query = prepared.getSecond();
-        long pid = query.pid();
-        List<String> keys = new ArrayList<>();
-        keys.add(LockKeys.patientMonitoringRecord(pid));
-        if (query.preparation().getSyncMedicationIntake()) {
-            keys.add(LockKeys.medicationOrderGroup(pid));
-        }
-        if (query.groupType() == MonEnums.GROUP_TYPE_BALANCE) {
-            keys.add(LockKeys.patientNursingReport(pid));
-        }
+
         try {
-            return lockExecutor.execute(keys,
-                () -> collectMonitoringRecordsWithMedicationLock(query));
+            if (req.getGroupType() == MonEnums.GROUP_TYPE_BALANCE) {
+                return getPageBalanceRecords(req);
+            }
+            Pair<StatusCode, ObservationQuery> prepared = prepareObservationQuery(req);
+            if (prepared.getFirst() != StatusCode.OK) return queryError(prepared.getFirst());
+
+            ObservationQuery query = prepared.getSecond();
+            List<MonitoringGroupBetaPB> groups = loadObservationGroups(query, req.getGroupType());
+            return lockExecutor.execute(recordLockKeys(query),
+                () -> collectObservationInTransaction(query, groups));
         } catch (MonitoringRecordPreparer.PreparationFailure e) {
-            return GetPatientMonitoringRecordsResp.newBuilder()
-                .setRt(protoService.getReturnCode(e.status())).build();
+            return queryError(e.status());
         }
     }
 
-    // 事务外准备布局，记录处理可以在调用方的业务事务中执行。
-    public Pair<StatusCode, PreparedMonitoringRecordsQuery> prepareMonitoringRecordsQuery(
+    private GetPatientMonitoringRecordsResp getPageBalanceRecords(
         GetPatientMonitoringRecordsReq req
     ) {
-        return prepareMonitoringRecordsQuery(req, null);
-    }
+        RecordTimeRange range = requestRange(req);
+        Pair<StatusCode, RecordQueryContext> validated = validateQueryContext(req, range);
+        if (validated.getFirst() != StatusCode.OK) return queryError(validated.getFirst());
 
-    public Pair<StatusCode, PreparedMonitoringRecordsQuery> prepareBalanceRecordsForStatsDay(
-        GetPatientMonitoringRecordsReq req, StatsDayWindow day
-    ) {
-        return prepareMonitoringRecordsQuery(req, Objects.requireNonNull(day));
-    }
-
-    private Pair<StatusCode, PreparedMonitoringRecordsQuery> prepareMonitoringRecordsQuery(
-        GetPatientMonitoringRecordsReq req, StatsDayWindow reportDay
-    ) {
-        if (!req.hasPreparation()) {
-            return new Pair<>(StatusCode.INVALID_PARAM_VALUE, null);
-        }
-
-        // 获取用户信息
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("Account ID is empty.");
-            return new Pair<>(StatusCode.ACCOUNT_NOT_FOUND, null);
-        }
-
-        // 解析参数
-        final Long pid = req.getPid();
-        final String deptId = req.getDeptId();
-        final int groupType = req.getGroupType();
-        if (reportDay != null && groupType != MonEnums.GROUP_TYPE_BALANCE) {
-            return new Pair<>(StatusCode.INVALID_PARAM_VALUE, null);
-        }
-        final MonitoringRecordPreparationPB preparation = req.getPreparation();
-
-        // 解析时间范围
-        LocalDateTime startTime = TimeUtils.fromIso8601String(req.getQueryStartIso8601(), "UTC");
-        final LocalDateTime endTime = TimeUtils.fromIso8601String(req.getQueryEndIso8601(), "UTC");
-        if (startTime == null || endTime == null || !startTime.isBefore(endTime)) {
-            log.error("Invalid time range.");
-            return new Pair<>(StatusCode.INVALID_TIME_RANGE, null);
-        }
-
-        PatientRecord patient = patientReader.findById(pid).orElse(null);
-        if (patient == null) {
-            return new Pair<>(StatusCode.PATIENT_NOT_FOUND, null);
-        }
-        if (!Objects.equals(patient.getDeptId(), deptId)) {
-            return new Pair<>(StatusCode.PATIENT_DEPT_MISMATCH, null);
-        }
-
-        if (groupType != MonEnums.GROUP_TYPE_BALANCE) {
-            List<MonitoringGroupBetaPB> groups = patientMonMetaService.listPatientMonitoringGroups(
-                pid, deptId, groupType, List.of(), account.autoAcctId());
-            return new Pair<>(StatusCode.OK, new PreparedMonitoringRecordsQuery(
-                pid, deptId, groupType, startTime, endTime, preparation, groups, groups,
-                account.autoAcctId(), null));
-        }
-
-        if (reportDay != null) {
-            BalanceRecordsQueryPlan plan = BalanceRecordsQueryPlan.forStatsDay(reportDay);
-            List<String> tubeCodes = patientDrainageReader.listParamCodes(
-                pid, plan.readStartUtc(), plan.readEndUtc());
-            List<MonitoringGroupBetaPB> groups = patientMonMetaService.listPatientMonitoringGroups(
-                pid, deptId, groupType, tubeCodes, account.autoAcctId());
-            return new Pair<>(StatusCode.OK, new PreparedMonitoringRecordsQuery(
-                pid, deptId, groupType, plan.readStartUtc(), plan.readEndUtc(), preparation,
-                groups, groups, account.autoAcctId(), plan));
-        }
-
+        RecordQueryContext context = validated.getSecond();
         List<StatsDayWindow> days;
         try {
             days = statsDayWindowResolver.resolveBalanceWindowsOverlapping(
-                deptId, startTime, endTime);
+                context.deptId(), range.startUtc(), range.endExclusiveUtc());
         } catch (IllegalArgumentException e) {
-            log.warn("Failed to resolve balance statistics days for department {}", deptId, e);
+            log.warn("出入量统计窗口配置无效，科室 {}", context.deptId(), e);
+            return queryError(StatusCode.INVALID_PARAM_VALUE);
+        }
+
+        BalanceQuery query = new BalanceQuery(context, range, days);
+        PatientMonMetaService.BalanceGroups groups = loadPageBalanceGroups(query);
+        return lockExecutor.execute(recordLockKeys(query),
+            () -> collectBalanceRecordsInTransaction(query, groups));
+    }
+
+    private GetPatientMonitoringRecordsResp queryError(StatusCode status) {
+        return GetPatientMonitoringRecordsResp.newBuilder()
+            .setRt(protoService.getReturnCode(status)).build();
+    }
+
+    // 页面、标准报表与护理快捷项均在装配分组后取得记录锁，补药液时加用药锁。
+    public static List<String> recordLockKeys(ObservationQuery query) {
+        return commonRecordLockKeys(query.context());
+    }
+
+    public static List<String> recordLockKeys(BalanceQuery query) {
+        List<String> keys = commonRecordLockKeys(query.context());
+        keys.add(LockKeys.patientNursingReport(query.context().pid()));
+        return keys;
+    }
+
+    private static List<String> commonRecordLockKeys(RecordQueryContext context) {
+        List<String> keys = new ArrayList<>();
+        keys.add(LockKeys.patientMonitoringRecord(context.pid()));
+        if (context.preparation().getSyncMedicationIntake()) {
+            keys.add(LockKeys.medicationOrderGroup(context.pid()));
+        }
+        return keys;
+    }
+
+    public Pair<StatusCode, ObservationQuery> prepareObservationQuery(
+        GetPatientMonitoringRecordsReq req
+    ) {
+        if (req.getGroupType() == MonEnums.GROUP_TYPE_BALANCE) {
             return new Pair<>(StatusCode.INVALID_PARAM_VALUE, null);
         }
-        BalanceRecordsQueryPlan plan = BalanceRecordsQueryPlan.forDisplay(startTime, endTime, days);
-        List<String> statsTubeCodes = patientDrainageReader.listParamCodes(
-            pid, plan.readStartUtc(), plan.readEndUtc());
-        Pair<LocalDateTime, LocalDateTime> displayRange =
-            balanceDisplayRangeResolver.resolve(deptId, startTime, endTime);
-        List<String> displayTubeCodes = patientDrainageReader.listParamCodes(
-            pid, displayRange.getFirst(), displayRange.getSecond());
-        PatientMonMetaService.BalanceGroups groups = patientMonMetaService.listPatientBalanceGroups(
-            pid, deptId, displayTubeCodes, statsTubeCodes, account.autoAcctId());
-        return new Pair<>(StatusCode.OK, new PreparedMonitoringRecordsQuery(
-            pid, deptId, groupType, startTime, endTime, preparation, groups.statsGroups(),
-            groups.displayGroups(), account.autoAcctId(), plan));
+        RecordTimeRange range = requestRange(req);
+        Pair<StatusCode, RecordQueryContext> validated = validateQueryContext(req, range);
+        if (validated.getFirst() != StatusCode.OK) return new Pair<>(validated.getFirst(), null);
+        return new Pair<>(StatusCode.OK, new ObservationQuery(validated.getSecond(), range));
     }
 
-    // HTTP 入口和标准报表分别在自己的 LockExecutor 事务内调用。
-    @Transactional(propagation = Propagation.MANDATORY)
-    public GetPatientMonitoringRecordsResp collectMonitoringRecordsWithMedicationLock(
-        PreparedMonitoringRecordsQuery query
+    // 标准平衡单校验原请求，实际查询使用所选日期的完整统计日。
+    public Pair<StatusCode, BalanceQuery> prepareBalanceQueryForStatsDay(
+        GetPatientMonitoringRecordsReq req, StatsDayWindow day
     ) {
-        long pid = query.pid();
-        String deptId = query.deptId();
-        BalanceRecordsQueryPlan plan = query.balancePlan();
-        GetPatientMonitoringRecordsResp.Builder response = GetPatientMonitoringRecordsResp
-            .newBuilder().setRt(protoService.getReturnCode(StatusCode.OK));
-        if (plan == null) {
-            MonitoringRecordsQueryRange range =
-                MonitoringRecordsQueryRange.withCustomTimePointGrace(query.startTime(),
-                    query.endTime(), settingService.getDeptMonitoringSettings(deptId));
-            List<PatientMonitoringTimePointPB> points =
-                observationReader.listTimePoints(pid, range);
-            preparer.prepareObservation(pid, deptId, range, query.preparation(),
-                query.statsGroups(), points, query.accountId());
-            return response.addAllCustomTimePoint(points)
-                .addAllGroupRecords(observationReader.readGroups(pid, range, query.displayGroups()))
-                .build();
+        if (req.getGroupType() != MonEnums.GROUP_TYPE_BALANCE) {
+            return new Pair<>(StatusCode.INVALID_PARAM_VALUE, null);
         }
-
-        preparer.prepareBalance(pid, deptId, plan, query.preparation(),
-            query.statsGroups(), query.accountId());
-        List<PatientMonitoringRecord> records = balanceReader.read(pid, plan);
-        BalanceCalculator.GetGroupRecordsListArgs args =
-            new BalanceCalculator.GetGroupRecordsListArgs(pid, deptId,
-                plan.readStartUtc(), plan.readEndUtc(),
-                deptMonMetaReader.getMonitoringParams(deptId), query.statsGroups(),
-                records, query.accountId());
-        // 先按完整统计日写回，再按页面原始时段和展示分组生成响应。
-        balanceCalculator.storeGroupRecordsStats(args, plan.statsDays());
-        args.recordList = records.stream()
-            .filter(record -> !record.getEffectiveTime().isBefore(query.startTime())
-                && record.getEffectiveTime().isBefore(query.endTime()))
-            .toList();
-        args.groupBetaList = query.displayGroups();
-        args.startTime = query.startTime();
-        args.endTime = query.endTime();
-        return response.addAllGroupRecords(balanceCalculator.getGroupRecordsList(args)).build();
+        Pair<StatusCode, RecordQueryContext> validated =
+            validateQueryContext(req, requestRange(req));
+        if (validated.getFirst() != StatusCode.OK) return new Pair<>(validated.getFirst(), null);
+        return new Pair<>(StatusCode.OK, BalanceQuery.forStatsDay(validated.getSecond(), day));
     }
 
-    // 护理快捷项、AH2 和 Compact 已取得患者用药锁及观察记录锁。
-    @Transactional(propagation = Propagation.MANDATORY)
-    public List<PatientMonitoringRecord> getBalanceRecordsWithMedicationLock(
-        long pid, String deptId, BalanceRecordsQueryPlan plan,
-        MonitoringRecordPreparationPB preparation, List<MonitoringGroupBetaPB> statsGroups,
-        String accountId
+    private static RecordTimeRange requestRange(GetPatientMonitoringRecordsReq req) {
+        LocalDateTime start = TimeUtils.fromIso8601String(req.getQueryStartIso8601(), "UTC");
+        LocalDateTime end = TimeUtils.fromIso8601String(req.getQueryEndIso8601(), "UTC");
+        if (start == null || end == null || !start.isBefore(end)) return null;
+        return new RecordTimeRange(start, end);
+    }
+
+    private Pair<StatusCode, RecordQueryContext> validateQueryContext(
+        GetPatientMonitoringRecordsReq req, RecordTimeRange range
     ) {
-        preparer.prepareBalance(pid, deptId, plan, preparation, statsGroups, accountId);
-        return balanceReader.read(pid, plan);
+        if (!req.hasPreparation()) return new Pair<>(StatusCode.INVALID_PARAM_VALUE, null);
+        CurrentAccount account = userQuery.getCurrentAccount();
+        if (account == null) return new Pair<>(StatusCode.ACCOUNT_NOT_FOUND, null);
+        if (range == null) return new Pair<>(StatusCode.INVALID_TIME_RANGE, null);
+
+        PatientRecord patient = patientReader.findById(req.getPid()).orElse(null);
+        if (patient == null) return new Pair<>(StatusCode.PATIENT_NOT_FOUND, null);
+        if (!Objects.equals(patient.getDeptId(), req.getDeptId())) {
+            return new Pair<>(StatusCode.PATIENT_DEPT_MISMATCH, null);
+        }
+        return new Pair<>(StatusCode.OK, new RecordQueryContext(
+            req.getPid(), req.getDeptId(), account.autoAcctId(), req.getPreparation()));
+    }
+
+    // 事务外装配分组。标准观察单的记录分组与报表表头分开读取。
+    public List<MonitoringGroupBetaPB> loadObservationGroups(
+        ObservationQuery query, int groupType
+    ) {
+        RecordQueryContext context = query.context();
+        return List.copyOf(patientMonMetaService.listPatientMonitoringGroups(
+            context.pid(), context.deptId(), groupType, List.of(), context.accountId()));
+    }
+
+    private PatientMonMetaService.BalanceGroups loadPageBalanceGroups(BalanceQuery query) {
+        RecordQueryContext context = query.context();
+        List<String> statsTubeCodes = listTubeCodes(context.pid(), query.readRange());
+        RecordTimeRange layoutRange = balanceDisplayRangeResolver.resolve(
+            context.deptId(), query.requestRange());
+        List<String> displayTubeCodes = layoutRange.equals(query.readRange())
+            ? statsTubeCodes : listTubeCodes(context.pid(), layoutRange);
+        return patientMonMetaService.listPatientBalanceGroups(context.pid(), context.deptId(),
+            displayTubeCodes, statsTubeCodes, context.accountId());
+    }
+
+    // 标准平衡单和护理快捷项只按统计范围选管道，展示与统计使用同一套分组。
+    public PatientMonMetaService.BalanceGroups loadStatsBalanceGroups(BalanceQuery query) {
+        RecordQueryContext context = query.context();
+        List<MonitoringGroupBetaPB> groups = patientMonMetaService.listPatientMonitoringGroups(
+            context.pid(), context.deptId(), MonEnums.GROUP_TYPE_BALANCE,
+            listTubeCodes(context.pid(), query.readRange()), context.accountId());
+        return PatientMonMetaService.BalanceGroups.shared(groups);
+    }
+
+    private List<String> listTubeCodes(long pid, RecordTimeRange range) {
+        return patientDrainageReader.listParamCodes(pid, range.startUtc(), range.endExclusiveUtc());
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public List<PatientMonitoringRecord> getBalanceRecordsForStatsDayWithMedicationLock(
-        Long pid, String deptId, StatsDayWindow day, String accountId
+    public GetPatientMonitoringRecordsResp collectObservationInTransaction(
+        ObservationQuery query, List<MonitoringGroupBetaPB> groups
     ) {
-        return getBalanceRecordsWithMedicationLock(pid, deptId,
-            BalanceRecordsQueryPlan.forStatsDay(day), MonitoringRecordPreparer.MEDICATION_ONLY,
-            List.of(), accountId);
+        RecordQueryContext context = query.context();
+        RecordTimeRange readRange = query.readRange(
+            settingService.getDeptMonitoringSettings(context.deptId()));
+        List<PatientMonitoringTimePointPB> points =
+            observationReader.listTimePoints(context.pid(), readRange);
+        preparer.prepareObservation(query, readRange, groups, points);
+        return GetPatientMonitoringRecordsResp.newBuilder()
+            .setRt(protoService.getReturnCode(StatusCode.OK))
+            .addAllCustomTimePoint(points)
+            .addAllGroupRecords(observationReader.readGroups(context.pid(), readRange, groups))
+            .build();
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public GetPatientMonitoringRecordsResp collectBalanceRecordsInTransaction(
+        BalanceQuery query, PatientMonMetaService.BalanceGroups groups
+    ) {
+        BalanceCalculationInput input = collectBalanceInputInTransaction(query, groups);
+        return GetPatientMonitoringRecordsResp.newBuilder()
+            .setRt(protoService.getReturnCode(StatusCode.OK))
+            .addAllGroupRecords(balanceCalculator.getGroupRecordsList(input))
+            .build();
+    }
+
+    // 先按完整统计日写回，再为页面、标准报表或护理快捷项裁剪展示数据。
+    @Transactional(propagation = Propagation.MANDATORY)
+    public BalanceCalculationInput collectBalanceInputInTransaction(
+        BalanceQuery query, PatientMonMetaService.BalanceGroups groups
+    ) {
+        BalanceCalculationInput stats = collectBalanceStats(query, groups.statsGroups(),
+            () -> deptMonMetaReader.getMonitoringParams(query.context().deptId()));
+        return stats.forDisplay(query.requestRange(), groups.displayGroups());
+    }
+
+    // AH2 和 Compact 已装配好分组和参数，只同步用药，并由调用方持有业务锁。
+    @Transactional(propagation = Propagation.MANDATORY)
+    public BalanceCalculationInput collectBalanceForStatsDayInTransaction(
+        long pid, String deptId, String accountId, StatsDayWindow day,
+        Map<String, MonitoringParamPB> params, List<MonitoringGroupBetaPB> groups
+    ) {
+        if (day.dayMidnightUtc() == null) {
+            throw new IllegalArgumentException("出入量报表必须指定统计日");
+        }
+        RecordQueryContext context = new RecordQueryContext(
+            pid, deptId, accountId, MonitoringRecordPreparer.MEDICATION_ONLY);
+        return collectBalanceStats(BalanceQuery.forStatsDay(context, day), groups, () -> params);
+    }
+
+    // 页面在补写成功后才读参数，报表复用已有参数。读取和写回使用相同的统计分组。
+    private BalanceCalculationInput collectBalanceStats(
+        BalanceQuery query, List<MonitoringGroupBetaPB> statsGroups,
+        Supplier<Map<String, MonitoringParamPB>> params
+    ) {
+        RecordQueryContext context = query.context();
+        preparer.prepareBalance(query, statsGroups);
+        List<PatientMonitoringRecord> records =
+            balanceReader.read(context.pid(), query.readRange());
+        BalanceCalculationInput input = BalanceCalculationInput.fromRecords(
+            context.pid(), context.deptId(), context.accountId(), query.readRange(),
+            params.get(), statsGroups, records);
+        balanceCalculator.storeGroupRecordsStats(input, query.statsDays());
+        return input;
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void refreshBalanceGroupRecordStats(
-        long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
-        LocalDateTime calcTimeUtc, List<StatsDayWindow> days,
-        List<MonitoringGroupBetaPB> groups, String accountId
+        long pid, String deptId, RecordTimeRange range, LocalDateTime calcTimeUtc,
+        List<StatsDayWindow> days, List<MonitoringGroupBetaPB> groups, String accountId
     ) {
-        BalanceRecordsQueryPlan plan = new BalanceRecordsQueryPlan(startUtc, endUtc, days);
-        preparer.rebuildMedicationIntake(pid, deptId, plan, calcTimeUtc, accountId);
-        List<PatientMonitoringRecord> records = balanceReader.read(pid, plan);
-        BalanceCalculator.GetGroupRecordsListArgs args =
-            BalanceCalculator.GetGroupRecordsListArgs.builder()
-                .pid(pid).deptId(deptId).startTime(startUtc).endTime(endUtc)
-                .groupBetaList(groups).recordList(records).modifiedBy(accountId)
-                .build();
-        balanceCalculator.rebuildGroupRecordsStats(args, days);
+        preparer.rebuildMedicationIntake(pid, deptId, range, calcTimeUtc, accountId);
+        BalanceCalculationInput input = BalanceCalculationInput.fromRecords(
+            pid, deptId, accountId, range, Map.of(), groups, balanceReader.read(pid, range));
+        balanceCalculator.rebuildGroupRecordsStats(input, days);
     }
 
     public AddPatientMonitoringRecordResp addPatientMonitoringRecord(String requestJson) {
@@ -452,24 +480,6 @@ public class PatientMonitoringService {
         GenericValuePB genericValue = ValueMetaUtils.convertFloatTo(value, valueMeta);
         return ValueMetaUtils.extractAndFormatParamValue(genericValue, valueMeta)
             + valueMeta.getUnit();
-    }
-
-    public record PreparedMonitoringRecordsQuery(
-        long pid,
-        String deptId,
-        int groupType,
-        LocalDateTime startTime,
-        LocalDateTime endTime,
-        MonitoringRecordPreparationPB preparation,
-        List<MonitoringGroupBetaPB> statsGroups,
-        List<MonitoringGroupBetaPB> displayGroups,
-        String accountId,
-        BalanceRecordsQueryPlan balancePlan
-    ) {
-        public PreparedMonitoringRecordsQuery {
-            statsGroups = List.copyOf(statsGroups);
-            displayGroups = List.copyOf(displayGroups);
-        }
     }
 
     private final ConfigProtoService protoService;

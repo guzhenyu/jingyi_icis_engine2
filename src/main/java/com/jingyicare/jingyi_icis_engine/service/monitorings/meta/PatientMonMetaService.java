@@ -155,9 +155,18 @@ public class PatientMonMetaService {
     }
 
     public record BalanceGroups(
-        List<MonitoringGroupBetaPB> displayGroups,  // 前端 出入量界面 统计的分组
-        List<MonitoringGroupBetaPB> statsGroups  // 护理记录单 统计的分组
-    ) {}
+        List<MonitoringGroupBetaPB> displayGroups, List<MonitoringGroupBetaPB> statsGroups
+    ) {
+        public BalanceGroups {
+            displayGroups = List.copyOf(displayGroups);
+            statsGroups = List.copyOf(statsGroups);
+        }
+
+        public static BalanceGroups shared(List<MonitoringGroupBetaPB> groups) {
+            List<MonitoringGroupBetaPB> layout = List.copyOf(groups);
+            return new BalanceGroups(layout, layout);
+        }
+    }
 
     public BalanceGroups listPatientBalanceGroups(
         Long pid, String deptId, List<String> displayTubeCodes, List<String> statsTubeCodes,
@@ -171,14 +180,13 @@ public class PatientMonMetaService {
             List.of(LockKeys.patientMonitoringGroups(pid)),
             () -> loadPatientGroups(pid, deptId, MonEnums.GROUP_TYPE_BALANCE, accountId,
                 paramsByCode.keySet()));
-        List<MonitoringGroupBetaPB> displayGroups = List.copyOf(
-            toMonitoringGroupBetaPBs(deptId, displayTubeCodes, paramsByCode, groups));
-        List<MonitoringGroupBetaPB> statsGroups = displayGroups;
-        if (enableDrainage && !Objects.equals(displayTubeCodes, statsTubeCodes)) {
-            statsGroups = List.copyOf(
-                toMonitoringGroupBetaPBs(deptId, statsTubeCodes, paramsByCode, groups));
+        List<MonitoringGroupBetaPB> displayGroups =
+            toMonitoringGroupBetaPBs(deptId, displayTubeCodes, paramsByCode, groups);
+        if (!enableDrainage || Objects.equals(displayTubeCodes, statsTubeCodes)) {
+            return BalanceGroups.shared(displayGroups);
         }
-        return new BalanceGroups(displayGroups, statsGroups);
+        return new BalanceGroups(displayGroups,
+            toMonitoringGroupBetaPBs(deptId, statsTubeCodes, paramsByCode, groups));
     }
 
     // 调用方已在当前事务取得本患者的观察项分组锁。

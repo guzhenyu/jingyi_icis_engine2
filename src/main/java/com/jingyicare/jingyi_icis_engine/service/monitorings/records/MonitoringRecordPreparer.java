@@ -15,6 +15,7 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.PatientMonitoringTimePointPB;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.DeviceDataFetcher;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.*;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 
@@ -24,46 +25,42 @@ import com.jingyicare.jingyi_icis_engine.utils.Pair;
 @Transactional(propagation = Propagation.MANDATORY)
 public class MonitoringRecordPreparer {
     public void prepareObservation(
-        long pid, String deptId, MonitoringRecordsQueryRange range,
-        MonitoringRecordPreparationPB preparation, List<MonitoringGroupBetaPB> groups,
-        List<PatientMonitoringTimePointPB> points, String accountId
+        ObservationQuery query, RecordTimeRange readRange,
+        List<MonitoringGroupBetaPB> groups, List<PatientMonitoringTimePointPB> points
     ) {
-        prepare(pid, deptId, range.readStartUtc(), range.readEndUtc(),
-            preparation, groups, points, accountId);
-        if (preparation.getSyncDeviceData()) {
+        RecordQueryContext context = query.context();
+        prepare(context, readRange, groups, points);
+        if (context.preparation().getSyncDeviceData()) {
             // 精确值入库后再找缺失整点。整点近似仅覆盖原始请求区间。
-            saveCandidates(pid, devices.fetchHourlyApproxRecords(
-                pid, range.requestStartUtc(), range.requestEndUtc(), groups, accountId));
+            RecordTimeRange request = query.requestRange();
+            saveCandidates(context.pid(), devices.fetchHourlyApproxRecords(context.pid(),
+                request.startUtc(), request.endExclusiveUtc(), groups, context.accountId()));
         }
     }
 
-    public void prepareBalance(
-        long pid, String deptId, BalanceRecordsQueryPlan plan,
-        MonitoringRecordPreparationPB preparation, List<MonitoringGroupBetaPB> groups,
-        String accountId
-    ) {
-        prepare(pid, deptId, plan.readStartUtc(), plan.readEndUtc(),
-            preparation, groups, List.of(), accountId);
+    public void prepareBalance(BalanceQuery query, List<MonitoringGroupBetaPB> statsGroups) {
+        prepare(query.context(), query.readRange(), statsGroups, List.of());
     }
 
     public void rebuildMedicationIntake(
-        long pid, String deptId, BalanceRecordsQueryPlan plan,
+        long pid, String deptId, RecordTimeRange range,
         LocalDateTime calcTimeUtc, String accountId
     ) {
-        medication.rebuildPatientMedMonitoringRecords(pid, deptId, plan.readStartUtc(),
-            plan.readEndUtc(), calcTimeUtc, accountId);
+        medication.rebuildPatientMedMonitoringRecords(pid, deptId, range.startUtc(),
+            range.endExclusiveUtc(), calcTimeUtc, accountId);
     }
 
     private void prepare(
-        long pid, String deptId, LocalDateTime start, LocalDateTime end,
-        MonitoringRecordPreparationPB preparation, List<MonitoringGroupBetaPB> groups,
-        List<PatientMonitoringTimePointPB> points, String accountId
+        RecordQueryContext context, RecordTimeRange range,
+        List<MonitoringGroupBetaPB> groups, List<PatientMonitoringTimePointPB> points
     ) {
-        if (preparation.getSyncMedicationIntake()) {
-            medication.getPatientMedMonitoringRecords(pid, deptId, start, end, accountId);
+        if (context.preparation().getSyncMedicationIntake()) {
+            medication.getPatientMedMonitoringRecords(context.pid(), context.deptId(),
+                range.startUtc(), range.endExclusiveUtc(), context.accountId());
         }
-        if (preparation.getSyncDeviceData()) {
-            saveCandidates(pid, devices.fetch(pid, start, end, points, groups, accountId));
+        if (context.preparation().getSyncDeviceData()) {
+            saveCandidates(context.pid(), devices.fetch(context.pid(),
+                range.startUtc(), range.endExclusiveUtc(), points, groups, context.accountId()));
         }
     }
 

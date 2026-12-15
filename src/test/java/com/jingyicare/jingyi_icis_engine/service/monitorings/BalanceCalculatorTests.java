@@ -19,6 +19,8 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
 
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceCalculationInput;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
@@ -275,9 +277,6 @@ public class BalanceCalculatorTests extends TestsBase {
 
     @Test
     public void testGetGroupRecords() {
-        final LocalDateTime startTime = LocalDateTime.of(2024, 11, 20, 0, 0);
-        final LocalDateTime endTime = LocalDateTime.of(2024, 11, 20, 23, 59);
-        String modifiedBy = "testUser";
         MonitoringGroupBetaPB groupMeta = MonitoringGroupBetaPB.newBuilder()
             .setId(101)
             .setName("摄入组")
@@ -462,7 +461,7 @@ public class BalanceCalculatorTests extends TestsBase {
         ));
 
         MonitoringGroupRecordsPB groupRecords = balanceCalculator.getGroupRecords(
-            pid, deptId, startTime, endTime, modifiedBy, groupMeta, recordsMap
+            pid, groupMeta, recordsMap
         );
         assertThat(groupRecords.getDeptMonitoringGroupId()).isEqualTo(101);
         assertThat(groupRecords.getCodeRecordsList()).hasSize(4);
@@ -1007,10 +1006,11 @@ public class BalanceCalculatorTests extends TestsBase {
 
         final LocalDateTime startTime = LocalDateTime.of(2024, 11, 20, 0, 0);
         final LocalDateTime endTime = LocalDateTime.of(2024, 11, 20, 23, 59);
-        BalanceCalculator.GetGroupRecordsListArgs args =
-            new BalanceCalculator.GetGroupRecordsListArgs(
-                pid, deptId, startTime, endTime, paramMap, groupBetaList, recordList, "testUser");
-        List<MonitoringGroupRecordsPB> groupRecordsList = balanceCalculator.getGroupRecordsList(args);
+        BalanceCalculationInput input = BalanceCalculationInput.fromRecords(
+            pid, deptId, "testUser", new RecordTimeRange(startTime, endTime),
+            paramMap, groupBetaList, recordList);
+        List<MonitoringGroupRecordsPB> groupRecordsList =
+            balanceCalculator.getGroupRecordsList(input);
 
         assertThat(groupRecordsList).hasSize(3);
         assertThat(groupRecordsList.get(0).getDeptMonitoringGroupId()).isEqualTo(101);
@@ -1069,7 +1069,7 @@ public class BalanceCalculatorTests extends TestsBase {
         assertThat(codeRecords.getRecordValue(3).getValue().getFloatVal()).isCloseTo(-6.6f, within(0.0001f));
         assertThat(codeRecords.getRecordValue(4).getValue().getFloatVal()).isCloseTo(-17.6f, within(0.0001f));
 
-        assertThat(balanceCalculator.summarizeBalanceGroups(args))
+        assertThat(balanceCalculator.summarizeBalanceGroups(input))
             .filteredOn(summary -> summary.getBalanceRole() == MonEnums.BALANCE_TYPE_OUT)
             .singleElement().satisfies(summary -> {
                 assertThat(summary.hasBalanceRole()).isTrue();

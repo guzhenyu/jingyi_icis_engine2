@@ -44,8 +44,7 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceRecordsQueryPlan;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordPreparer;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceCalculationInput;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderRules;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
@@ -682,20 +681,14 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         List<MonitoringGroupBetaPB> groupBetaList, /* OUT */ List<Ah2PageData.RowBlock> rows
     ) {
         StatsDayWindow day = reportDay.window();
-        List<PatientMonitoringRecord> recordsResult =
-            patientMonitoringService.getBalanceRecordsWithMedicationLock(
-                pid, deptId, BalanceRecordsQueryPlan.forStatsDay(day),
-                MonitoringRecordPreparer.MEDICATION_ONLY, groupBetaList, accountId);
-        BalanceCalculator.GetGroupRecordsListArgs args =
-            BalanceCalculator.GetGroupRecordsListArgs.builder().pid(pid).deptId(deptId)
-                .startTime(day.balanceStartUtc()).endTime(day.balanceEndUtc())
-                .paramMap(ctx.mpMap).groupBetaList(groupBetaList)
-                .recordList(recordsResult).modifiedBy(accountId).build();
-        balanceCalculator.storeGroupRecordsStats(args, day);
+        BalanceCalculationInput input = patientMonitoringService
+            .collectBalanceForStatsDayInTransaction(
+                pid, deptId, accountId, day, ctx.mpMap, groupBetaList);
 
         LocalDateTime shiftEndUtc = day.balanceEndUtc();
         if (shouldAddFullDaySummary(dataEndUtc, shiftEndUtc)) {
-            List<BalanceGroupSummaryPB> fullSummary = balanceCalculator.summarizeBalanceGroups(args);
+            List<BalanceGroupSummaryPB> fullSummary =
+                balanceCalculator.summarizeBalanceGroups(input);
             if (fullSummary != null && !fullSummary.isEmpty()) {
                 rows.add(createSummaryRowBlock(ctx, shiftEndUtc,
                     Consts.REPORT_TEMPLATE_AH2_FULL_DAY_SUMMARY, fullSummary));
@@ -705,11 +698,8 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         LocalDateTime halfDayEndUtc = reportDay.halfDayEndUtc();
         if (!halfDayEndUtc.isBefore(dataEndUtc)) return;
 
-        args.recordList = recordsResult.stream()
-            .filter(record -> record.getEffectiveTime().isBefore(halfDayEndUtc))
-            .toList();
-        args.endTime = halfDayEndUtc;
-        List<BalanceGroupSummaryPB> halfSummary = balanceCalculator.summarizeBalanceGroups(args);
+        List<BalanceGroupSummaryPB> halfSummary =
+            balanceCalculator.summarizeBalanceGroups(input.until(halfDayEndUtc));
         if (halfSummary != null && !halfSummary.isEmpty()) {
             rows.add(createSummaryRowBlock(ctx, halfDayEndUtc,
                 Consts.REPORT_TEMPLATE_AH2_HALF_DAY_SUMMARY, halfSummary));

@@ -24,6 +24,8 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.PatientRecordWriter;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceQuery;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
@@ -122,18 +124,11 @@ public class MedicationIntakeRefreshService {
             .filter(day -> !day.balanceStartUtc().isAfter(calcTimeUtc))
             .toList();
 
-        LocalDateTime queryStartUtc = range.startUtc();
-        LocalDateTime queryEndUtc = afterDatabaseTime(range.endUtc());
-        for (StatsDayWindow day : days) {
-            if (day.balanceStartUtc().isBefore(queryStartUtc)) {
-                queryStartUtc = day.balanceStartUtc();
-            }
-            if (day.balanceEndUtc().isAfter(queryEndUtc)) {
-                queryEndUtc = day.balanceEndUtc();
-            }
-        }
+        // 用药影响范围包含末端，先转换为半开区间，再与已选统计日共同取覆盖范围。
+        RecordTimeRange readRange = BalanceQuery.coveringRange(
+            new RecordTimeRange(range.startUtc(), afterDatabaseTime(range.endUtc())), days);
         List<String> tubeParamCodes = patientDrainageReader.listParamCodes(
-            pid, queryStartUtc, queryEndUtc);
+            pid, readRange.startUtc(), readRange.endExclusiveUtc());
         List<MonitoringGroupBetaPB> groups = patientMonMetaService.listPatientMonitoringGroups(
             pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, plan.accountId());
         IntakeRefreshPB.Builder refresh = IntakeRefreshPB.newBuilder()
@@ -144,7 +139,7 @@ public class MedicationIntakeRefreshService {
         if (!StrUtils.isBlank(plan.monitoringParamCode())) {
             refresh.setMonitoringParamCode(plan.monitoringParamCode());
         }
-        return new PreparedIntakeRefresh(refresh.build(), days, queryStartUtc, queryEndUtc);
+        return new PreparedIntakeRefresh(refresh.build(), days, readRange);
     }
 
     // PostgreSQL 的时间存储精度为微秒，半开上界须包含计算时点已发生的实际动作。
@@ -170,11 +165,12 @@ public class MedicationIntakeRefreshService {
             pid, monitoringParamCode, startUtc, endUtc.truncatedTo(ChronoUnit.MICROS), accountId);
         // 日期计划在事务外准备，锁内使用最新时点重算这些窗口。
         LocalDateTime cutoffExclusive = afterDatabaseTime(calcTimeUtc);
-        LocalDateTime queryEndUtc = prepared.queryEndUtc().isBefore(cutoffExclusive)
-            ? prepared.queryEndUtc() : cutoffExclusive;
-        patMonService.refreshBalanceGroupRecordStats(pid, refresh.getDeptId(),
-            prepared.queryStartUtc(), queryEndUtc, calcTimeUtc,
-            prepared.days(), refresh.getGroupsList(), accountId);
+        RecordTimeRange range = prepared.readRange();
+        if (cutoffExclusive.isBefore(range.endExclusiveUtc())) {
+            range = new RecordTimeRange(range.startUtc(), cutoffExclusive);
+        }
+        patMonService.refreshBalanceGroupRecordStats(pid, refresh.getDeptId(), range,
+            calcTimeUtc, prepared.days(), refresh.getGroupsList(), accountId);
     }
 
     public record IntakeRefreshPlan(
@@ -183,8 +179,7 @@ public class MedicationIntakeRefreshService {
     ) {}
 
     public record PreparedIntakeRefresh(
-        IntakeRefreshPB refresh, List<StatsDayWindow> days,
-        LocalDateTime queryStartUtc, LocalDateTime queryEndUtc
+        IntakeRefreshPB refresh, List<StatsDayWindow> days, RecordTimeRange readRange
     ) {}
 
     private final MedicationIntakeService intakeService;

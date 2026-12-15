@@ -4,8 +4,9 @@ import static com.jingyicare.jingyi_icis_engine.testutils.StatsDayTestUtils.newS
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doAnswer;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -32,7 +33,6 @@ import org.mockito.InOrder;
 import org.springframework.core.io.DefaultResourceLoader;
 import org.springframework.test.util.ReflectionTestUtils;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.entity.settings.BalanceStatsShift;
 import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
@@ -56,6 +56,7 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceCalculationInput;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
@@ -85,18 +86,13 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
                     .effectiveTime(cutoff).build(),
                 BalanceStatsShift.builder().startHour(6).monStartHour(7).halfDayShiftHours(11)
                     .effectiveTime(LocalDateTime.of(2026, 4, 1, 0, 0)).build()));
-        ctx.withParams();
+        Map<String, MonitoringParamPB> params = ctx.withParams();
         List<MonitoringGroupBetaPB> groups = List.of(MonitoringGroupBetaPB.newBuilder()
             .setId(1).setBalanceRole(MonEnums.BALANCE_TYPE_IN).build());
         when(ctx.patientMonMetaService.listPatientMonitoringGroups(
             10001L, "patient-dept", MonEnums.GROUP_TYPE_BALANCE, List.of(), "42"))
             .thenReturn(groups);
-        List<PatientMonitoringRecord> records = List.of(
-            PatientMonitoringRecord.builder().effectiveTime(balanceStart.plusHours(1)).build(),
-            PatientMonitoringRecord.builder().effectiveTime(balanceStart).build());
-        when(ctx.patientMonitoringService.getBalanceRecordsForStatsDayWithMedicationLock(
-            10001L, "patient-dept", day, "42")).thenReturn(records);
-        List<MonitoringCodeRecordsPB> displayRecords = List.of(
+        BalanceCalculationInput balanceInput = ctx.withBalanceRecords(List.of(
             codeRecords("intravenous_intake",
                 recordVal("90", balanceStart),
                 recordVal("100", balanceStart),
@@ -113,24 +109,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
                 recordVal("100", balanceStart),
                 recordVal("150", balanceStart.plusHours(1)),
                 recordVal("150", null))
-        );
-        doAnswer(invocation -> {
-            BalanceCalculator.GetGroupRecordsListArgs args = invocation.getArgument(0);
-            assertThat(args.startTime).isEqualTo(balanceStart);
-            assertThat(args.endTime).isEqualTo(balanceEnd);
-            assertThat(args.groupBetaList).isSameAs(groups);
-            assertThat(args.recordList).isSameAs(records);
-            return null;
-        }).when(ctx.balanceCalculator).storeGroupRecordsStats(any(), eq(day));
-        when(ctx.balanceCalculator.getGroupRecordsList(any())).thenAnswer(invocation -> {
-            BalanceCalculator.GetGroupRecordsListArgs args = invocation.getArgument(0);
-            assertThat(args.startTime).isEqualTo(balanceStart);
-            assertThat(args.endTime).isEqualTo(balanceEnd);
-            assertThat(args.groupBetaList).isSameAs(groups);
-            assertThat(args.recordList).isSameAs(records);
-            return List.of(MonitoringGroupRecordsPB.newBuilder()
-                .setDeptMonitoringGroupId(1).addAllCodeRecords(displayRecords).build());
-        });
+        ));
 
         JfkDataSourcePB request = input(List.of("intravenous_intake", "missing", "hourly_intake",
             "total_intake"));
@@ -153,10 +132,9 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
             eq(List.of(LockKeys.medicationOrderGroup(10001L),
                 LockKeys.patientMonitoringRecord(10001L),
                 LockKeys.patientNursingReport(10001L))), any());
-        order.verify(ctx.patientMonitoringService).getBalanceRecordsForStatsDayWithMedicationLock(
-            10001L, "patient-dept", day, "42");
-        order.verify(ctx.balanceCalculator).storeGroupRecordsStats(any(), eq(day));
-        order.verify(ctx.balanceCalculator).getGroupRecordsList(any());
+        order.verify(ctx.patientMonitoringService).collectBalanceForStatsDayInTransaction(
+            eq(10001L), eq("patient-dept"), eq("42"), eq(day), same(params), same(groups));
+        order.verify(ctx.balanceCalculator).getGroupRecordsList(same(balanceInput));
         Pair<ReturnCode, JfkDataSourcePB> title =
             new BalanceTimeRangeDataSourceHandler(ctx.support).handle(request);
         assertThat(title.getFirst().getCode()).isEqualTo(StatusCode.OK.ordinal());
@@ -190,7 +168,8 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
             10001L, "patient-dept", MonEnums.GROUP_TYPE_BALANCE, List.of(), "42");
         verifyNoMoreInteractions(ctx.patientMonMetaService);
         verifyNoInteractions(ctx.lockExecutor);
-        verify(ctx.balanceCalculator).storeGroupRecordsStats(any(), any(StatsDayWindow.class));
+        verify(ctx.patientMonitoringService).collectBalanceForStatsDayInTransaction(
+            eq(10001L), eq("patient-dept"), eq("42"), any(StatsDayWindow.class), any(), any());
     }
 
     @Test
@@ -281,9 +260,8 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
 
         assertThat(result.getFirst().getCode()).isEqualTo(StatusCode.OK.ordinal());
         assertThat(toOutputMap(result.getSecond()).get("hour1")).containsExactly(List.of("12"));
-        verify(ctx.patientMonitoringService).getBalanceRecordsForStatsDayWithMedicationLock(
-            10001L, "patient-dept", day, "42");
-        verify(ctx.balanceCalculator).storeGroupRecordsStats(any(), eq(day));
+        verify(ctx.patientMonitoringService).collectBalanceForStatsDayInTransaction(
+            eq(10001L), eq("patient-dept"), eq("42"), eq(day), any(), any());
     }
 
     @ParameterizedTest
@@ -444,8 +422,6 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
             when(patientDrainageReader.listParamCodes(any(), any(), any())).thenReturn(List.of());
             when(patientMonMetaService.listPatientMonitoringGroups(
                 any(), any(), anyInt(), any(), any())).thenReturn(List.of());
-            when(patientMonitoringService.getBalanceRecordsForStatsDayWithMedicationLock(
-                any(), any(), any(), any())).thenReturn(List.of());
         }
 
         private PatientBalanceRecordsDataSourceHandler handler() {
@@ -475,8 +451,8 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
                     .build()));
         }
 
-        private void withParams() {
-            when(deptMonMetaReader.getMonitoringParams("patient-dept")).thenReturn(Map.of(
+        private Map<String, MonitoringParamPB> withParams() {
+            Map<String, MonitoringParamPB> params = Map.of(
                 "intravenous_intake", param("intravenous_intake", "静脉入量", 1),
                 "hourly_intake", param("hourly_intake", "每小时入量", 3),
                 "total_intake", param("total_intake", "累计入量", 0),
@@ -485,15 +461,23 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
                 "drain_tube_b", param("drain_tube_b", "胸腔引流", 2),
                 "hourly_output", param("hourly_output", "每小时出量", 3),
                 "total_output", param("total_output", "累计出量", 0)
-            ));
+            );
+            when(deptMonMetaReader.getMonitoringParams("patient-dept")).thenReturn(params);
+            return params;
         }
 
-        private void withBalanceRecords(List<MonitoringCodeRecordsPB> codeRecords) {
-            when(balanceCalculator.getGroupRecordsList(any()))
+        private BalanceCalculationInput withBalanceRecords(
+            List<MonitoringCodeRecordsPB> codeRecords
+        ) {
+            BalanceCalculationInput input = mock(BalanceCalculationInput.class);
+            when(patientMonitoringService.collectBalanceForStatsDayInTransaction(
+                anyLong(), any(), any(), any(), any(), any())).thenReturn(input);
+            when(balanceCalculator.getGroupRecordsList(same(input)))
                 .thenReturn(List.of(MonitoringGroupRecordsPB.newBuilder()
                     .setDeptMonitoringGroupId(1)
                     .addAllCodeRecords(codeRecords)
                     .build()));
+            return input;
         }
 
         private static JfkDataSourceSupport mockSupport(String zoneId) {

@@ -45,10 +45,9 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.lis.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceRecordsQueryPlan;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordPreparer;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.*;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.*;
@@ -59,7 +58,6 @@ import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowRe
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService.Change;
-import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader;
 import com.jingyicare.jingyi_icis_engine.service.users.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
@@ -71,12 +69,9 @@ public class NursingRecordService {
         @Autowired UserQuery userQuery,
         @Autowired PatientReader patientReader,
         @Autowired MedicationIntakeReportReader intakeReports,
-        @Autowired DeptMonMetaReader deptMonMetaReader,
-        @Autowired PatientMonMetaService patientMonMetaService,
         @Autowired PatientMonitoringService patientMonitoringService,
         @Autowired BalanceCalculator balanceCalculator,
         StatsDayWindowResolver statsDayWindowResolver,
-        @Autowired PatientDrainageReader patientDrainageReader,
         @Autowired LisService lisService,
         @Autowired PatientNursingReportInvalidationService pnrUtils,
         @Autowired SettingService settingService,
@@ -95,12 +90,9 @@ public class NursingRecordService {
         this.userQuery = userQuery;
         this.patientReader = patientReader;
         this.intakeReports = intakeReports;
-        this.deptMonMetaReader = deptMonMetaReader;
-        this.patientMonMetaService = patientMonMetaService;
         this.patientMonitoringService = patientMonitoringService;
         this.balanceCalculator = balanceCalculator;
         this.statsDayWindowResolver = statsDayWindowResolver;
-        this.patientDrainageReader = patientDrainageReader;
         this.lisService = lisService;
         this.pnrUtils = pnrUtils;
         this.settingService = settingService;
@@ -489,11 +481,12 @@ public class NursingRecordService {
         }
         if (cur != null) nrsMedExecList.add(cur.build());
 
-        BalanceRecordsQueryPlan balancePlan;
+        BalanceQuery query;
         try {
             List<StatsDayWindow> days = statsDayWindowResolver.resolveBalanceWindowsOverlapping(
                 deptId, startTime, endTime);
-            balancePlan = BalanceRecordsQueryPlan.forDisplay(startTime, endTime, days);
+            query = new BalanceQuery(shortcutContext(pid, deptId, account.autoAcctId()),
+                new RecordTimeRange(startTime, endTime), days);
         } catch (IllegalArgumentException e) {
             log.warn("出入量统计窗口配置无效，科室 {}", deptId, e);
             return GetNursingRecordShortcutsResp.newBuilder()
@@ -501,8 +494,7 @@ public class NursingRecordService {
                 .build();
         }
         Pair<StatusCode, List<BalanceGroupSummaryPB>> balancePair = withShortcutBalanceRecords(
-            pid, deptId, startTime, endTime, balancePlan, account.autoAcctId(),
-            balanceCalculator::summarizeBalanceGroups);
+            query, balanceCalculator::summarizeBalanceGroups);
         if (balancePair.getFirst() != StatusCode.OK) {
             return GetNursingRecordShortcutsResp.newBuilder()
                 .setRt(protoService.getReturnCode(balancePair.getFirst()))
@@ -586,10 +578,10 @@ public class NursingRecordService {
                 .build();
         }
 
+        BalanceQuery query = BalanceQuery.forStatsDay(
+            shortcutContext(pid, deptId, account.autoAcctId()), day);
         Pair<StatusCode, List<NrShortcutBalancesPB>> balancePair = withShortcutBalanceRecords(
-            pid, deptId, day.balanceStartUtc(), day.balanceEndUtc(),
-            BalanceRecordsQueryPlan.forStatsDay(day), account.autoAcctId(),
-            this::buildShortcutBalances);
+            query, this::buildShortcutBalances);
         if (balancePair.getFirst() != StatusCode.OK) {
             return GetNursingRecordShortcuts2Resp.newBuilder()
                 .setRt(protoService.getReturnCode(balancePair.getFirst()))
@@ -603,49 +595,32 @@ public class NursingRecordService {
             .build();
     }
 
+    private static RecordQueryContext shortcutContext(long pid, String deptId, String accountId) {
+        return new RecordQueryContext(
+            pid, deptId, accountId, MonitoringRecordPreparer.DEVICE_AND_MEDICATION);
+    }
+
     private <T> Pair<StatusCode, T> withShortcutBalanceRecords(
-        long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
-        BalanceRecordsQueryPlan plan, String accountId,
-        Function<BalanceCalculator.GetGroupRecordsListArgs, T> summarize
+        BalanceQuery query, Function<BalanceCalculationInput, T> summarize
     ) {
-        List<String> tubeParamCodes = patientDrainageReader.listParamCodes(
-            pid, plan.readStartUtc(), plan.readEndUtc());
-        List<MonitoringGroupBetaPB> groups = patientMonMetaService.listPatientMonitoringGroups(
-            pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, accountId);
+        PatientMonMetaService.BalanceGroups groups =
+            patientMonitoringService.loadStatsBalanceGroups(query);
         try {
-            return lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(pid),
-                LockKeys.patientMonitoringRecord(pid), LockKeys.patientNursingReport(pid)), () -> {
-                    List<PatientMonitoringRecord> records =
-                        patientMonitoringService.getBalanceRecordsWithMedicationLock(
-                            pid, deptId, plan, MonitoringRecordPreparer.DEVICE_AND_MEDICATION,
-                            groups, accountId);
-                    BalanceCalculator.GetGroupRecordsListArgs args =
-                        BalanceCalculator.GetGroupRecordsListArgs.builder().pid(pid).deptId(deptId)
-                            .startTime(plan.readStartUtc()).endTime(plan.readEndUtc())
-                            .paramMap(deptMonMetaReader.getMonitoringParams(deptId))
-                            .groupBetaList(groups).recordList(records)
-                            .modifiedBy(accountId).build();
-                    balanceCalculator.storeGroupRecordsStats(args, plan.statsDays());
-                    args.recordList = records.stream()
-                        .filter(record -> !record.getEffectiveTime().isBefore(startUtc)
-                            && record.getEffectiveTime().isBefore(endUtc))
-                        .sorted(Comparator.comparing(PatientMonitoringRecord::getEffectiveTime))
-                        .toList();
-                    args.startTime = startUtc;
-                    args.endTime = endUtc;
-                    return new Pair<>(StatusCode.OK, summarize.apply(args));
-                });
+            return lockExecutor.execute(PatientMonitoringService.recordLockKeys(query), () -> {
+                BalanceCalculationInput input =
+                    patientMonitoringService.collectBalanceInputInTransaction(query, groups);
+                return new Pair<>(StatusCode.OK, summarize.apply(input));
+            });
         } catch (MonitoringRecordPreparer.PreparationFailure e) {
             return new Pair<>(e.status(), null);
         }
     }
 
-    private List<NrShortcutBalancesPB> buildShortcutBalances(
-        BalanceCalculator.GetGroupRecordsListArgs args
-    ) {
-        Map<String, MonitoringParamPB> paramMap = args.paramMap;
-        List<MonitoringGroupRecordsPB> groupRecordsList = balanceCalculator.getGroupRecordsList(args);
-        Map<Integer, Integer> balanceRolesByGroupId = args.groupBetaList.stream()
+    private List<NrShortcutBalancesPB> buildShortcutBalances(BalanceCalculationInput input) {
+        Map<String, MonitoringParamPB> paramMap = input.params();
+        List<MonitoringGroupRecordsPB> groupRecordsList =
+            balanceCalculator.getGroupRecordsList(input);
+        Map<Integer, Integer> balanceRolesByGroupId = input.groups().stream()
             .filter(MonitoringGroupBetaPB::hasBalanceRole)
             .collect(Collectors.toMap(
                 MonitoringGroupBetaPB::getId, MonitoringGroupBetaPB::getBalanceRole));
@@ -664,8 +639,8 @@ public class NursingRecordService {
 
         List<PatientMonitoringRecord> hourlyRecords = monitoringRecordRepo
             .findByPidAndParamCodesAndEffectiveTimeRange(
-                args.pid, List.of(MonEnums.NET_HOURLY_IN_CODE, MonEnums.NET_HOURLY_OUT_CODE),
-                args.startTime, args.endTime
+                input.pid(), List.of(MonEnums.NET_HOURLY_IN_CODE, MonEnums.NET_HOURLY_OUT_CODE),
+                input.range().startUtc(), input.range().endExclusiveUtc()
             ).stream()
             .sorted(Comparator.comparing(PatientMonitoringRecord::getEffectiveTime))
             .toList();
@@ -936,12 +911,9 @@ public class NursingRecordService {
     private final UserQuery userQuery;
     private final PatientReader patientReader;
     private final MedicationIntakeReportReader intakeReports;
-    private final DeptMonMetaReader deptMonMetaReader;
-    private final PatientMonMetaService patientMonMetaService;
     private final PatientMonitoringService patientMonitoringService;
     private final BalanceCalculator balanceCalculator;
     private final StatsDayWindowResolver statsDayWindowResolver;
-    private final PatientDrainageReader patientDrainageReader;
     private final LisService lisService;
     private final PatientNursingReportInvalidationService pnrUtils;
     private final SettingService settingService;

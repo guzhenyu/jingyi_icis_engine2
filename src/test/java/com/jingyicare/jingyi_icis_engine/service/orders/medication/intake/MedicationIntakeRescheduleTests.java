@@ -717,7 +717,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
             assertThat(resume.await(15, TimeUnit.SECONDS)).isTrue();
             return call.callRealMethod();
         }).when(monitoringTarget).refreshBalanceGroupRecordStats(
-            eq(patientId), eq(DEPT_ID), any(), any(), any(), anyList(), anyList(), any());
+            eq(patientId), eq(DEPT_ID), any(), any(), anyList(), anyList(), any());
 
         ExecutorService threads =
             new DelegatingSecurityContextExecutorService(Executors.newFixedThreadPool(2),

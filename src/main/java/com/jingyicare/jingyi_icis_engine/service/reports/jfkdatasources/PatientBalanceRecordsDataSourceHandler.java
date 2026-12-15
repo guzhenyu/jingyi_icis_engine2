@@ -16,7 +16,6 @@ import org.springframework.stereotype.Component;
 
 import lombok.extern.slf4j.Slf4j;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkDataSourcePB;
@@ -36,6 +35,7 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceCalculationInput;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.JfkPdfUtils;
@@ -172,19 +172,11 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
 
         // 布局准备完成后，由外层在用药锁事务内读取记录并写入汇总。
         return new PreparedBalance(pid, () -> {
-            List<PatientMonitoringRecord> records = patientMonitoringService
-                .getBalanceRecordsForStatsDayWithMedicationLock(
-                    pid, deptId, window, account.autoAcctId());
-            BalanceCalculator.GetGroupRecordsListArgs args =
-                BalanceCalculator.GetGroupRecordsListArgs.builder()
-                    .pid(pid).deptId(deptId)
-                    .startTime(window.balanceStartUtc()).endTime(window.balanceEndUtc())
-                    .paramMap(paramMap).groupBetaList(groupBetaList).recordList(records)
-                    .modifiedBy(account.autoAcctId()).build();
-            balanceCalculator.storeGroupRecordsStats(args, window);
-
+            BalanceCalculationInput balanceInput = patientMonitoringService
+                .collectBalanceForStatsDayInTransaction(
+                    pid, deptId, account.autoAcctId(), window, paramMap, groupBetaList);
             Map<String, MonitoringCodeRecordsPB> codeRecordsByCode =
-                indexCodeRecords(balanceCalculator.getGroupRecordsList(args));
+                indexCodeRecords(balanceCalculator.getGroupRecordsList(balanceInput));
             Map<String, Map<Integer, MonitoringRecordValPB>> hourValsByCode =
                 indexHourVals(codeRecordsByCode, window.balanceStartUtc(), window.balanceEndUtc());
 

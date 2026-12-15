@@ -8,6 +8,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.LocalDate;
@@ -37,8 +38,11 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceRecordsQueryPlan;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordPreparer;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceQuery;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.ObservationQuery;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordQueryContext;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientService;
 import com.jingyicare.jingyi_icis_engine.service.reports.MonitoringReportRequest;
 import com.jingyicare.jingyi_icis_engine.service.reports.MonitoringReportResult;
@@ -58,26 +62,25 @@ class StandardMonitoringReportGeneratorTests {
             .setRt(ok).addMonitoringGroup(MonitoringGroupBetaPB.newBuilder().setId(10)).build();
         List<MonitoringGroupBetaPB> recordGroups =
             List.of(MonitoringGroupBetaPB.newBuilder().setId(20).build());
-        PatientMonitoringService.PreparedMonitoringRecordsQuery recordLayout =
-            new PatientMonitoringService.PreparedMonitoringRecordsQuery(42L, "icu",
-                MonEnums.GROUP_TYPE_MONITORING, start, start.plusHours(4),
-                medicationOnly,
-                recordGroups, recordGroups, "admin", null);
+        ObservationQuery query = new ObservationQuery(
+            context, new RecordTimeRange(start, start.plusHours(4)));
         GetPatientMonitoringRecordsResp recordResponse =
             GetPatientMonitoringRecordsResp.newBuilder().setRt(ok).build();
         when(metadata.getPatientMonitoringGroupsForNursingReport(observationGroups))
             .thenReturn(headerLayout);
-        when(records.prepareMonitoringRecordsQuery(observationRecords))
-            .thenReturn(new Pair<>(StatusCode.OK, recordLayout));
-        when(records.collectMonitoringRecordsWithMedicationLock(recordLayout))
+        when(records.prepareObservationQuery(observationRecords))
+            .thenReturn(new Pair<>(StatusCode.OK, query));
+        when(records.loadObservationGroups(query, MonEnums.GROUP_TYPE_MONITORING))
+            .thenReturn(recordGroups);
+        when(records.collectObservationInTransaction(query, recordGroups))
             .thenReturn(recordResponse);
         when(renderer.generateMonitoringReport(
             "report.pdf", start, false, patient, headerLayout, recordResponse))
             .thenReturn(new Pair<>(StatusCode.OK, 90));
         TransactionStatus transaction = new SimpleTransactionStatus();
         when(transactionManager.getTransaction(any())).thenReturn(transaction);
-        String medicationKey = LockKeys.medicationOrderGroup(recordLayout.pid());
-        String monitoringKey = LockKeys.patientMonitoringRecord(recordLayout.pid());
+        String medicationKey = LockKeys.medicationOrderGroup(context.pid());
+        String monitoringKey = LockKeys.patientMonitoringRecord(context.pid());
         when(jdbcTemplate.queryForObject(anyString(), eq(String.class), eq(medicationKey)))
             .thenReturn(medicationKey);
         when(jdbcTemplate.queryForObject(anyString(), eq(String.class), eq(monitoringKey)))
@@ -89,11 +92,12 @@ class StandardMonitoringReportGeneratorTests {
         assertThat(result.getRotationDegree()).isEqualTo(90);
         InOrder order = inOrder(metadata, records, transactionManager, jdbcTemplate, renderer);
         order.verify(metadata).getPatientMonitoringGroupsForNursingReport(observationGroups);
-        order.verify(records).prepareMonitoringRecordsQuery(observationRecords);
+        order.verify(records).prepareObservationQuery(observationRecords);
+        order.verify(records).loadObservationGroups(query, MonEnums.GROUP_TYPE_MONITORING);
         order.verify(transactionManager).getTransaction(any());
         order.verify(jdbcTemplate).queryForObject(anyString(), eq(String.class), eq(medicationKey));
         order.verify(jdbcTemplate).queryForObject(anyString(), eq(String.class), eq(monitoringKey));
-        order.verify(records).collectMonitoringRecordsWithMedicationLock(recordLayout);
+        order.verify(records).collectObservationInTransaction(query, recordGroups);
         order.verify(renderer).generateMonitoringReport(
             "report.pdf", start, false, patient, headerLayout, recordResponse);
         order.verify(transactionManager).commit(transaction);
@@ -123,11 +127,9 @@ class StandardMonitoringReportGeneratorTests {
             .setPreparation(medicationOnly).build();
         List<MonitoringGroupBetaPB> layout =
             List.of(MonitoringGroupBetaPB.newBuilder().setId(20).build());
-        PatientMonitoringService.PreparedMonitoringRecordsQuery prepared =
-            new PatientMonitoringService.PreparedMonitoringRecordsQuery(42L, "icu",
-                MonEnums.GROUP_TYPE_BALANCE, startUtc, endUtc,
-                medicationOnly, layout, layout, "admin",
-                new BalanceRecordsQueryPlan(startUtc, endUtc, List.of(dayWindow)));
+        BalanceQuery query = BalanceQuery.forStatsDay(context, dayWindow);
+        PatientMonMetaService.BalanceGroups recordGroups =
+            new PatientMonMetaService.BalanceGroups(layout, layout);
         GetPatientMonitoringGroupsResp groups = GetPatientMonitoringGroupsResp.newBuilder()
             .setRt(ok).addAllMonitoringGroup(layout).build();
         GetPatientMonitoringRecordsResp values =
@@ -135,16 +137,17 @@ class StandardMonitoringReportGeneratorTests {
         when(statsDayWindowResolver.resolveByDate(day, "icu")).thenReturn(dayWindow);
         when(patientService.validateTimeRange(patient, startUtc, endUtc.minusNanos(1)))
             .thenReturn(StatusCode.OK);
-        when(records.prepareBalanceRecordsForStatsDay(balanceRecords, dayWindow))
-            .thenReturn(new Pair<>(StatusCode.OK, prepared));
-        when(records.collectMonitoringRecordsWithMedicationLock(prepared)).thenReturn(values);
+        when(records.prepareBalanceQueryForStatsDay(balanceRecords, dayWindow))
+            .thenReturn(new Pair<>(StatusCode.OK, query));
+        when(records.loadStatsBalanceGroups(query)).thenReturn(recordGroups);
+        when(records.collectBalanceRecordsInTransaction(query, recordGroups)).thenReturn(values);
         when(renderer.generateBalanceReport("report.pdf", dayWindow, patient, groups, values))
             .thenReturn(new Pair<>(StatusCode.OK, 90));
         TransactionStatus transaction = new SimpleTransactionStatus();
         when(transactionManager.getTransaction(any())).thenReturn(transaction);
-        String medicationKey = LockKeys.medicationOrderGroup(prepared.pid());
-        String monitoringKey = LockKeys.patientMonitoringRecord(prepared.pid());
-        String reportKey = LockKeys.patientNursingReport(prepared.pid());
+        String medicationKey = LockKeys.medicationOrderGroup(context.pid());
+        String monitoringKey = LockKeys.patientMonitoringRecord(context.pid());
+        String reportKey = LockKeys.patientNursingReport(context.pid());
         for (String key : List.of(medicationKey, monitoringKey, reportKey)) {
             when(jdbcTemplate.queryForObject(anyString(), eq(String.class), eq(key)))
                 .thenReturn(key);
@@ -159,12 +162,13 @@ class StandardMonitoringReportGeneratorTests {
             transactionManager, jdbcTemplate, renderer);
         order.verify(statsDayWindowResolver).resolveByDate(day, "icu");
         order.verify(patientService).validateTimeRange(patient, startUtc, endUtc.minusNanos(1));
-        order.verify(records).prepareBalanceRecordsForStatsDay(balanceRecords, dayWindow);
+        order.verify(records).prepareBalanceQueryForStatsDay(balanceRecords, dayWindow);
+        order.verify(records).loadStatsBalanceGroups(query);
         order.verify(transactionManager).getTransaction(any());
         order.verify(jdbcTemplate).queryForObject(anyString(), eq(String.class), eq(medicationKey));
         order.verify(jdbcTemplate).queryForObject(anyString(), eq(String.class), eq(monitoringKey));
         order.verify(jdbcTemplate).queryForObject(anyString(), eq(String.class), eq(reportKey));
-        order.verify(records).collectMonitoringRecordsWithMedicationLock(prepared);
+        order.verify(records).collectBalanceRecordsInTransaction(query, recordGroups);
         order.verify(renderer).generateBalanceReport("report.pdf", dayWindow, patient,
             groups, values);
         order.verify(transactionManager).commit(transaction);
@@ -197,15 +201,15 @@ class StandardMonitoringReportGeneratorTests {
     @Test
     void rollsBackPreparationFailureBeforeReturningStatusToReportCaller() {
         LocalDateTime start = observationStart;
-        PatientMonitoringService.PreparedMonitoringRecordsQuery query =
-            new PatientMonitoringService.PreparedMonitoringRecordsQuery(42L, "icu",
-                MonEnums.GROUP_TYPE_MONITORING, start, start.plusHours(4),
-                medicationOnly, List.of(), List.of(), "admin", null);
+        ObservationQuery query = new ObservationQuery(
+            context, new RecordTimeRange(start, start.plusHours(4)));
         when(metadata.getPatientMonitoringGroupsForNursingReport(observationGroups)).thenReturn(
             GetPatientMonitoringGroupsResp.newBuilder().setRt(ok).build());
-        when(records.prepareMonitoringRecordsQuery(observationRecords))
+        when(records.prepareObservationQuery(observationRecords))
             .thenReturn(new Pair<>(StatusCode.OK, query));
-        when(records.collectMonitoringRecordsWithMedicationLock(query))
+        when(records.loadObservationGroups(query, MonEnums.GROUP_TYPE_MONITORING))
+            .thenReturn(List.of());
+        when(records.collectObservationInTransaction(query, List.of()))
             .thenThrow(new MonitoringRecordPreparer.PreparationFailure(
                 StatusCode.PATIENT_NOT_FOUND));
         TransactionStatus transaction = new SimpleTransactionStatus();
@@ -234,6 +238,21 @@ class StandardMonitoringReportGeneratorTests {
         verifyNoInteractions(records, renderer, transactionManager, jdbcTemplate);
     }
 
+    @Test
+    void skipsRecordGroupsAndLocksWhenObservationQueryValidationFails() {
+        when(metadata.getPatientMonitoringGroupsForNursingReport(observationGroups)).thenReturn(
+            GetPatientMonitoringGroupsResp.newBuilder().setRt(ok).build());
+        when(records.prepareObservationQuery(observationRecords))
+            .thenReturn(new Pair<>(StatusCode.PATIENT_NOT_FOUND, null));
+
+        MonitoringReportResult result = createGenerator().generate(observationReport(null));
+
+        assertThat(result.getReturnCode().getCode()).isEqualTo(StatusCode.PATIENT_NOT_FOUND_VALUE);
+        verify(records).prepareObservationQuery(observationRecords);
+        verifyNoMoreInteractions(records);
+        verifyNoInteractions(renderer, transactionManager, jdbcTemplate);
+    }
+
     private MonitoringReportRequest observationReport(PatientRecord patient) {
         return MonitoringReportRequest.builder()
             .pid(42L).deptId("icu").groupType(MonEnums.GROUP_TYPE_MONITORING)
@@ -258,6 +277,8 @@ class StandardMonitoringReportGeneratorTests {
     private final MonitoringRecordPreparationPB medicationOnly =
         MonitoringRecordPreparationPB.newBuilder()
             .setSyncDeviceData(false).setSyncMedicationIntake(true).build();
+    private final RecordQueryContext context =
+        new RecordQueryContext(42L, "icu", "admin", medicationOnly);
     private final GetPatientMonitoringGroupsReq observationGroups =
         GetPatientMonitoringGroupsReq.newBuilder()
             .setPid(42L).setDeptId("icu").setGroupType(MonEnums.GROUP_TYPE_MONITORING)

@@ -1,9 +1,10 @@
 package com.jingyicare.jingyi_icis_engine.service.reports.standardreport;
 
 import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -13,14 +14,15 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringGr
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringRecordsReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringRecordsResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
-import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordPreparer;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceQuery;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.ObservationQuery;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientService;
 import com.jingyicare.jingyi_icis_engine.service.reports.MonitoringReportGenerator;
 import com.jingyicare.jingyi_icis_engine.service.reports.MonitoringReportRequest;
@@ -71,18 +73,23 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
             .build();
         GetPatientMonitoringGroupsResp groupsResp =
             patientMonMetaService.getPatientMonitoringGroupsForNursingReport(groupsReq);
-        if (groupsResp.getRt().getCode() != StatusCode.OK.ordinal()) {
+        if (groupsResp.getRt().getCode() != StatusCode.OK_VALUE) {
             return new MonitoringReportResult(groupsResp.getRt(), 0);
         }
 
-        Pair<StatusCode, PatientMonitoringService.PreparedMonitoringRecordsQuery> prepared =
-            patientMonitoringService.prepareMonitoringRecordsQuery(recordsReq);
-        if (prepared.getFirst() != StatusCode.OK) {
-            ReturnCode rt = ReturnCodeUtils.getReturnCode(statusCodeMsgs, prepared.getFirst());
-            return new MonitoringReportResult(rt, 0);
-        }
+        Pair<StatusCode, ObservationQuery> prepared =
+            patientMonitoringService.prepareObservationQuery(recordsReq);
+        if (prepared.getFirst() != StatusCode.OK) return error(prepared.getFirst());
 
-        return buildReportWithLocks(request, groupsResp, prepared.getSecond(), null);
+        // 观察单的表头布局和读数分组分别装配，均在记录事务前完成。
+        ObservationQuery query = prepared.getSecond();
+        List<MonitoringGroupBetaPB> recordGroups =
+            patientMonitoringService.loadObservationGroups(query, recordsReq.getGroupType());
+        return buildReportWithLocks(PatientMonitoringService.recordLockKeys(query),
+            () -> patientMonitoringService.collectObservationInTransaction(query, recordGroups),
+            records -> monitoringReportService.generateMonitoringReport(
+                request.getReportPath(), request.getShiftStartTime(), false,
+                request.getPatientRecord(), groupsResp, records));
     }
 
     private GetPatientMonitoringRecordsReq recordsRequest(MonitoringReportRequest request) {
@@ -122,57 +129,42 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
             day.balanceStartUtc(), day.balanceEndUtc().minusNanos(1));
         if (timeRange != StatusCode.OK) return error(timeRange);
 
-        Pair<StatusCode, PatientMonitoringService.PreparedMonitoringRecordsQuery> prepared =
-            patientMonitoringService.prepareBalanceRecordsForStatsDay(recordsRequest(request), day);
+        Pair<StatusCode, BalanceQuery> prepared =
+            patientMonitoringService.prepareBalanceQueryForStatsDay(recordsRequest(request), day);
         if (prepared.getFirst() != StatusCode.OK) return error(prepared.getFirst());
 
-        PatientMonitoringService.PreparedMonitoringRecordsQuery query = prepared.getSecond();
+        // 平衡单按同一个统计日装配表头、写回汇总和渲染明细。
+        BalanceQuery query = prepared.getSecond();
+        PatientMonMetaService.BalanceGroups groups =
+            patientMonitoringService.loadStatsBalanceGroups(query);
         GetPatientMonitoringGroupsResp groupsResp = GetPatientMonitoringGroupsResp.newBuilder()
             .setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.OK))
-            .addAllMonitoringGroup(query.statsGroups()).build();
-        return buildReportWithLocks(request, groupsResp, query, day);
+            .addAllMonitoringGroup(groups.displayGroups()).build();
+        return buildReportWithLocks(PatientMonitoringService.recordLockKeys(query),
+            () -> patientMonitoringService.collectBalanceRecordsInTransaction(query, groups),
+            records -> monitoringReportService.generateBalanceReport(request.getReportPath(), day,
+                request.getPatientRecord(), groupsResp, records));
     }
 
     private MonitoringReportResult buildReportWithLocks(
-        MonitoringReportRequest request, GetPatientMonitoringGroupsResp groupsResp,
-        PatientMonitoringService.PreparedMonitoringRecordsQuery query, StatsDayWindow balanceDay
+        List<String> keys, Supplier<GetPatientMonitoringRecordsResp> collectRecords,
+        Function<GetPatientMonitoringRecordsResp, Pair<StatusCode, Integer>> render
     ) {
-        long patientId = query.pid();
-        List<String> lockKeys = new ArrayList<>(List.of(
-            LockKeys.medicationOrderGroup(patientId), LockKeys.patientMonitoringRecord(patientId)));
-        if (query.groupType() == MonEnums.GROUP_TYPE_BALANCE) {
-            lockKeys.add(LockKeys.patientNursingReport(patientId));
-        }
         try {
-            return lockExecutor.execute(lockKeys,
-                () -> buildReport(request, groupsResp, query, balanceDay));
+            return lockExecutor.execute(keys, () -> {
+                GetPatientMonitoringRecordsResp records = collectRecords.get();
+                if (records.getRt().getCode() != StatusCode.OK_VALUE) {
+                    return new MonitoringReportResult(records.getRt(), 0);
+                }
+                Pair<StatusCode, Integer> result = render.apply(records);
+                if (result.getFirst() != StatusCode.OK) return error(result.getFirst());
+                return new MonitoringReportResult(
+                    ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.OK),
+                    result.getSecond());
+            });
         } catch (MonitoringRecordPreparer.PreparationFailure e) {
             return error(e.status());
         }
-    }
-
-    private MonitoringReportResult buildReport(
-        MonitoringReportRequest request, GetPatientMonitoringGroupsResp groupsResp,
-        PatientMonitoringService.PreparedMonitoringRecordsQuery query, StatsDayWindow balanceDay
-    ) {
-        GetPatientMonitoringRecordsResp recordsResp =
-            patientMonitoringService.collectMonitoringRecordsWithMedicationLock(query);
-        if (recordsResp.getRt().getCode() != StatusCode.OK.ordinal()) {
-            return new MonitoringReportResult(recordsResp.getRt(), 0);
-        }
-
-        Pair<StatusCode, Integer> reportStatus = balanceDay == null
-            ? monitoringReportService.generateMonitoringReport(request.getReportPath(),
-                request.getShiftStartTime(), request.isBalanceReport(), request.getPatientRecord(),
-                groupsResp, recordsResp)
-            : monitoringReportService.generateBalanceReport(request.getReportPath(), balanceDay,
-                request.getPatientRecord(), groupsResp, recordsResp);
-        if (reportStatus.getFirst() != StatusCode.OK) {
-            return error(reportStatus.getFirst());
-        }
-
-        ReturnCode returnCode = ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.OK);
-        return new MonitoringReportResult(returnCode, reportStatus.getSecond());
     }
 
     private MonitoringReportResult error(StatusCode statusCode) {
