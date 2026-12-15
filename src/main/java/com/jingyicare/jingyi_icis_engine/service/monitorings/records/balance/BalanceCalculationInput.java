@@ -5,6 +5,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 import lombok.AccessLevel;
@@ -12,40 +13,46 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.Accessors;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordFact;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
 
-/** 读数后按编码和时间整理一次。汇总与展示共享只读索引，实体仅在当前事务中使用。 */
+/** 读数后按编码和时间整理一次。整日、半日和展示裁剪共用不可变读数。 */
 @Getter
 @Accessors(fluent = true)
 @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
 public final class BalanceCalculationInput {
     public static BalanceCalculationInput fromRecords(
         long pid, RecordTimeRange range, List<MonitoringGroupBetaPB> groups,
-        List<PatientMonitoringRecord> records
+        List<MonitoringRecordFact> records
     ) {
-        Map<String, List<PatientMonitoringRecord>> byCode = records.stream()
-            .collect(Collectors.groupingBy(PatientMonitoringRecord::getMonitoringParamCode));
+        Map<String, List<MonitoringRecordFact>> byCode = records.stream()
+            .collect(Collectors.groupingBy(MonitoringRecordFact::paramCode));
         byCode.replaceAll((code, rows) -> rows.stream()
-            .sorted(Comparator.comparing(PatientMonitoringRecord::getEffectiveTime)).toList());
+            .sorted(Comparator.comparing(MonitoringRecordFact::effectiveTime)).toList());
         return new BalanceCalculationInput(pid, range, List.copyOf(groups), Map.copyOf(byCode));
+    }
+
+    // 只校验实际使用的记录。仅展示时使用的派生列不应阻塞用药重建。
+    static void validateRecord(MonitoringRecordFact fact) {
+        Objects.requireNonNull(fact.value(), "出入量记录解码失败");
+        Objects.requireNonNull(fact.valueText(), "出入量记录缺少实记文本");
     }
 
     public BalanceCalculationInput forDisplay(
         RecordTimeRange request, List<MonitoringGroupBetaPB> displayGroups
     ) {
-        Map<String, List<PatientMonitoringRecord>> visible = recordsByCode;
+        Map<String, List<MonitoringRecordFact>> visible = recordsByCode;
         // JDBC 可能把纳秒边界舍入到微秒。用实际首尾记录判断能否复用整个有序索引。
         boolean allVisible = recordsByCode.values().stream().allMatch(rows ->
-            request.contains(rows.getFirst().getEffectiveTime())
-                && request.contains(rows.getLast().getEffectiveTime()));
+            request.contains(rows.getFirst().effectiveTime())
+                && request.contains(rows.getLast().effectiveTime()));
         if (allVisible && range.equals(request) && groups.equals(displayGroups)) return this;
         if (!allVisible) {
-            Map<String, List<PatientMonitoringRecord>> filtered = new HashMap<>();
+            Map<String, List<MonitoringRecordFact>> filtered = new HashMap<>();
             recordsByCode.forEach((code, rows) -> {
-                List<PatientMonitoringRecord> selected = rows.stream()
-                    .filter(row -> request.contains(row.getEffectiveTime())).toList();
+                List<MonitoringRecordFact> selected = rows.stream()
+                    .filter(row -> request.contains(row.effectiveTime())).toList();
                 if (!selected.isEmpty()) filtered.put(code, selected);
             });
             visible = Map.copyOf(filtered);
@@ -60,5 +67,5 @@ public final class BalanceCalculationInput {
     private final long pid;
     private final RecordTimeRange range;
     private final List<MonitoringGroupBetaPB> groups;
-    private final Map<String, List<PatientMonitoringRecord>> recordsByCode;
+    private final Map<String, List<MonitoringRecordFact>> recordsByCode;
 }

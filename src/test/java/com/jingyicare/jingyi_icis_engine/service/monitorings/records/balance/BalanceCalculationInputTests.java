@@ -9,15 +9,16 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordFact;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
 
 class BalanceCalculationInputTests {
     @Test
     void halfDayPreservesTieOrderAndLeavesFullDayIntact() {
         LocalDateTime noon = START.plusHours(12);
-        List<PatientMonitoringRecord> rows = new ArrayList<>(List.of(
+        List<MonitoringRecordFact> rows = new ArrayList<>(List.of(
             row(1, "in", noon), row(3, "in", START), row(2, "in", START),
             row(4, "out", noon.plusHours(1))));
         BalanceCalculationInput day = BalanceCalculationInput.fromRecords(
@@ -27,10 +28,10 @@ class BalanceCalculationInputTests {
         BalanceCalculationInput half = day.until(noon);
         assertThat(half.range()).isEqualTo(new RecordTimeRange(START, noon));
         assertThat(half.recordsByCode()).containsOnlyKeys("in");
-        assertThat(half.recordsByCode().get("in")).extracting(PatientMonitoringRecord::getId)
+        assertThat(half.recordsByCode().get("in")).extracting(MonitoringRecordFact::recordId)
             .containsExactly(3L, 2L);
         assertThat(day.range()).isEqualTo(DAY);
-        assertThat(day.recordsByCode().get("in")).extracting(PatientMonitoringRecord::getId)
+        assertThat(day.recordsByCode().get("in")).extracting(MonitoringRecordFact::recordId)
             .containsExactly(3L, 2L, 1L);
         assertThat(day.recordsByCode()).containsKey("out");
         assertThatThrownBy(() -> day.recordsByCode().get("in").clear())
@@ -68,14 +69,14 @@ class BalanceCalculationInputTests {
 
         BalanceCalculationInput visible = stats.forDisplay(exact, List.of());
         assertThat(visible).isNotSameAs(stats);
-        assertThat(visible.recordsByCode().get("in")).extracting(PatientMonitoringRecord::getId)
+        assertThat(visible.recordsByCode().get("in")).extracting(MonitoringRecordFact::recordId)
             .containsExactly(2L);
         assertThat(stats.recordsByCode().get("in")).hasSize(2);
     }
 
-    private static PatientMonitoringRecord row(long id, String code, LocalDateTime time) {
-        return PatientMonitoringRecord.builder().id(id).monitoringParamCode(code)
-            .effectiveTime(time).build();
+    private static MonitoringRecordFact row(long id, String code, LocalDateTime time) {
+        return new MonitoringRecordFact(id, code, time,
+            MonitoringValuePB.getDefaultInstance(), "", "", "");
     }
 
     private static final LocalDateTime START = LocalDateTime.of(2026, 12, 15, 0, 0);

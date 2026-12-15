@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -154,6 +155,15 @@ public class PatientMonMetaService {
         public BalanceGroups {
             displayGroups = List.copyOf(displayGroups);
             statsGroups = List.copyOf(statsGroups);
+        }
+
+        // 页面引流管的展示范围与统计范围可能不同，读数需覆盖两份分组。
+        public List<String> recordCodes() {
+            Stream<MonitoringGroupBetaPB> groups = statsGroups == displayGroups
+                ? statsGroups.stream()
+                : Stream.concat(statsGroups.stream(), displayGroups.stream());
+            return groups.flatMap(group -> group.getParamList().stream())
+                .map(MonitoringParamPB::getCode).distinct().toList();
         }
 
         public static BalanceGroups shared(List<MonitoringGroupBetaPB> groups) {

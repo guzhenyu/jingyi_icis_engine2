@@ -8,7 +8,6 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
@@ -16,10 +15,10 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TypeEnumPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordFact;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStats.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
-import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 
 class BalanceStatsCalculatorTests {
     @Test
@@ -50,8 +49,7 @@ class BalanceStatsCalculatorTests {
 
     @Test
     void aggregateKeepsExactTimesAndCombinesOnlyBalanceSamples() {
-        PatientMonitoringRecord annotation = row(1, 100).toBuilder()
-            .monitoringParamCode("note").build();
+        MonitoringRecordFact annotation = row("note", 1, 100);
         Group group = aggregate(row(2, 3), row(1, 2.5f), row(1, 0.25f), annotation);
         assertThat(group.items()).extracting(item -> item.param().getCode())
             .containsExactly("in", "note");
@@ -67,7 +65,7 @@ class BalanceStatsCalculatorTests {
             .isInstanceOf(UnsupportedOperationException.class);
     }
 
-    private static Group aggregate(PatientMonitoringRecord... rows) {
+    private static Group aggregate(MonitoringRecordFact... rows) {
         BalanceCalculationInput input = BalanceCalculationInput.fromRecords(
             1, new RecordTimeRange(START, START.plusDays(5)), List.of(INTAKE), List.of(rows));
         return BalanceStatsCalculator.aggregate(input).groups().getFirst();
@@ -80,13 +78,15 @@ class BalanceStatsCalculatorTests {
             hour, 0, 12);
     }
 
-    private static PatientMonitoringRecord row(int hour, float amount) {
+    private static MonitoringRecordFact row(int hour, float amount) {
+        return row("in", hour, amount);
+    }
+
+    private static MonitoringRecordFact row(String code, int hour, float amount) {
         MonitoringValuePB value = MonitoringValuePB.newBuilder()
             .setValue(GenericValuePB.newBuilder().setFloatVal(amount)).build();
-        return PatientMonitoringRecord.builder().pid(1L).monitoringParamCode("in")
-            .effectiveTime(START.plusHours(hour))
-            .paramValue(ProtoUtils.encodeMonitoringValue(value))
-            .paramValueStr(Float.toString(amount)).build();
+        return new MonitoringRecordFact(1, code, START.plusHours(hour), value,
+            Float.toString(amount), "ml", "");
     }
 
     private static final LocalDateTime START = LocalDateTime.of(2026, 4, 10, 0, 0);

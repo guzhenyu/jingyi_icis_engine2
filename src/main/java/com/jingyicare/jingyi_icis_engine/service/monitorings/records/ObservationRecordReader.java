@@ -130,7 +130,8 @@ public class ObservationRecordReader {
                 if (recordsForCode == null) continue;
                 MonitoringCodeRecordsPB row = rows.computeIfAbsent(code, key -> {
                     List<MonitoringRecordValPB> values = recordsForCode.values().stream()
-                        .map(record -> MonMapper.toMonitoringRecordValPB(record, zoneId))
+                        .map(MonMapper::toMonitoringRecordFact)
+                        .map(fact -> MonMapper.toMonitoringRecordValPB(fact, zoneId))
                         .filter(Objects::nonNull).toList();
                     return MonitoringCodeRecordsPB.newBuilder().setParamCode(key)
                         .addAllRecordValue(values).build();

@@ -9,12 +9,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordFact;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStats.*;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
@@ -26,11 +26,10 @@ public final class BalanceStatsCalculator {
     public static BalanceStats aggregate(BalanceCalculationInput input) {
         List<Group> groups = new ArrayList<>();
         MonitoringGroupBetaPB netGroup = null;
-        Map<String, List<Reading>> decoded = new HashMap<>();
         for (MonitoringGroupBetaPB meta : input.groups()) {
             switch (meta.getBalanceRole()) {
                 case MonEnums.BALANCE_TYPE_IN, MonEnums.BALANCE_TYPE_OUT ->
-                    groups.add(aggregateGroup(input, meta, decoded));
+                    groups.add(aggregateGroup(input, meta));
                 case MonEnums.BALANCE_TYPE_NET -> netGroup = meta;
             }
         }
@@ -38,8 +37,7 @@ public final class BalanceStatsCalculator {
     }
 
     private static Group aggregateGroup(
-        BalanceCalculationInput input, MonitoringGroupBetaPB meta,
-        /* OUT */ Map<String, List<Reading>> decoded
+        BalanceCalculationInput input, MonitoringGroupBetaPB meta
     ) {
         ValueMetaPB sumMeta = meta.getSumValueMeta();
         GenericValuePB zero = ValueMetaUtils.getDefaultValue(sumMeta);
@@ -47,27 +45,24 @@ public final class BalanceStatsCalculator {
         List<Item> items = new ArrayList<>();
         int decimals = 0;
         for (MonitoringParamPB param : meta.getParamList()) {
-            List<PatientMonitoringRecord> rows = input.recordsByCode().get(param.getCode());
-            if (rows == null) continue;
-            List<Reading> readings = decoded.computeIfAbsent(param.getCode(),
-                code -> rows.stream().map(Reading::from).toList());
+            List<MonitoringRecordFact> records = input.recordsByCode().get(param.getCode());
+            if (records == null) continue;
             ValueMetaPB type = param.getValueMeta();
             decimals = Math.max(decimals, type.getDecimalPlaces());
-            GenericValuePB total = null;
-            if (param.getBalanceType() == MonEnums.BALANCE_TYPE_IN
-                || param.getBalanceType() == MonEnums.BALANCE_TYPE_OUT) {
-                total = ValueMetaUtils.getDefaultValue(type);
-                for (Reading reading : readings) {
-                    GenericValuePB value = reading.value().getValue();
-                    total = ValueMetaUtils.addGenericValue(total, value, type);
-                    LocalDateTime time = reading.record().getEffectiveTime();
-                    GenericValuePB converted =
-                        ValueMetaUtils.convertGenericValue(value, type, sumMeta);
-                    totals.put(time, ValueMetaUtils.addGenericValue(
-                        totals.getOrDefault(time, zero), converted, sumMeta));
-                }
+            boolean contributes = param.getBalanceType() == MonEnums.BALANCE_TYPE_IN
+                || param.getBalanceType() == MonEnums.BALANCE_TYPE_OUT;
+            GenericValuePB total = contributes ? ValueMetaUtils.getDefaultValue(type) : null;
+            for (MonitoringRecordFact record : records) {
+                BalanceCalculationInput.validateRecord(record);
+                if (!contributes) continue;
+                GenericValuePB value = record.value().getValue();
+                total = ValueMetaUtils.addGenericValue(total, value, type);
+                LocalDateTime time = record.effectiveTime();
+                GenericValuePB converted = ValueMetaUtils.convertGenericValue(value, type, sumMeta);
+                totals.put(time, ValueMetaUtils.addGenericValue(
+                    totals.getOrDefault(time, zero), converted, sumMeta));
             }
-            items.add(new Item(param, readings, total));
+            items.add(new Item(param, records, total));
         }
 
         List<TimeValue> values = totals.entrySet().stream().sorted(Map.Entry.comparingByKey())

@@ -18,6 +18,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringP
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordFact;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStats.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
@@ -98,8 +99,8 @@ public class BalanceStatsWriter {
         Map<LocalDateTime, GenericValuePB> totals = new HashMap<>();
         for (Item item : group.items()) {
             if (item.total() == null) continue;
-            for (Reading reading : item.readings()) {
-                totals.put(reading.record().getEffectiveTime(), null);
+            for (MonitoringRecordFact record : item.records()) {
+                totals.put(record.effectiveTime(), null);
             }
         }
         for (TimeValue entry : group.series().values()) {

@@ -55,6 +55,7 @@ import com.jingyicare.jingyi_icis_engine.service.WebApiService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.MonMapper;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
@@ -251,12 +252,11 @@ class MonitoringRecordPreparationTests extends TestsBase {
             assertThat(input.range()).isEqualTo(new RecordTimeRange(start, end));
             assertThat(input.groups()).isEqualTo(balanceGroups);
             assertThat(input.recordsByCode().get(DEVICE_CODE))
-                .extracting(PatientMonitoringRecord::getEffectiveTime)
+                .extracting(MonitoringRecordFact::effectiveTime)
                 .containsExactly(start, end.minusHours(1));
             assertThat(input.recordsByCode().get(MEDICATION_CODE))
                 .singleElement().satisfies(row ->
-                    assertThat(ProtoUtils.decodeMonitoringValue(row.getParamValue())
-                        .getValue().getFloatVal()).isEqualTo(20f));
+                    assertThat(row.value().getValue().getFloatVal()).isEqualTo(20f));
             return null;
         });
 
@@ -390,8 +390,9 @@ class MonitoringRecordPreparationTests extends TestsBase {
                     .extracting(MonitoringRecordValPB::getId)
                     .containsExactly(stored.get(0).getId(), stored.get(2).getId());
             }
-            assertThat(balances.read(pid, new RecordTimeRange(start, end)))
-                .containsExactly(stored.get(1));
+            assertThat(balances.read(pid, new RecordTimeRange(start, end),
+                List.of(MEDICATION_CODE)))
+                .containsExactly(MonMapper.toMonitoringRecordFact(stored.get(1)));
         });
 
         assertThat(records.findByPidAndIsDeletedFalse(pid))

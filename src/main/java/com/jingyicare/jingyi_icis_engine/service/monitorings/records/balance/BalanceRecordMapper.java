@@ -15,6 +15,7 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonMapper;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordFact;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStats.*;
 import com.jingyicare.jingyi_icis_engine.utils.Consts;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
@@ -60,9 +61,8 @@ public class BalanceRecordMapper {
         for (Item item : group.items()) {
             MonitoringCodeRecordsPB.Builder row = MonitoringCodeRecordsPB.newBuilder()
                 .setParamCode(item.param().getCode());
-            for (Reading reading : item.readings()) {
-                row.addRecordValue(MonMapper.toMonitoringRecordValPB(
-                    reading.record(), reading.value(), zoneId));
+            for (MonitoringRecordFact record : item.records()) {
+                row.addRecordValue(MonMapper.toMonitoringRecordValPB(record, zoneId));
             }
             if (item.total() != null) {
                 row.addRecordValue(virtual(null, item.total(), item.param().getValueMeta()));
@@ -162,7 +162,7 @@ public class BalanceRecordMapper {
             if (DISPLAY_ROLES.contains(group.getBalanceRole())) continue;
             for (MonitoringParamPB param : group.getParamList()) {
                 input.recordsByCode().getOrDefault(param.getCode(), List.of())
-                    .forEach(Reading::from);
+                    .forEach(BalanceCalculationInput::validateRecord);
             }
         }
     }

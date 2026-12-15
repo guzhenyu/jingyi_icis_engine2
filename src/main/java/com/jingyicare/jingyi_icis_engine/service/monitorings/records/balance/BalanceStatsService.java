@@ -17,7 +17,7 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.Recor
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 
-/** 调用方持锁并在同一事务内使用统计结果，避免把明细实体带到事务外。 */
+/** 调用方持锁，在同一事务内准备药液、读取事实、计算并写回统计。 */
 @Service
 @RequiredArgsConstructor
 @Transactional(propagation = Propagation.MANDATORY)
@@ -25,13 +25,19 @@ public class BalanceStatsService {
     public BalanceStats calculateAndStore(
         BalanceQuery query, List<MonitoringGroupBetaPB> statsGroups
     ) {
+        return calculateAndStore(query, PatientMonMetaService.BalanceGroups.shared(statsGroups));
+    }
+
+    private BalanceStats calculateAndStore(
+        BalanceQuery query, PatientMonMetaService.BalanceGroups groups
+    ) {
         RecordQueryContext context = query.context();
         RecordTimeRange range = query.readRange();
         if (context.preparation().getSyncMedicationIntake()) {
             medication.refreshMedicationIntake(
                 context.pid(), context.deptId(), range, context.accountId());
         }
-        BalanceStats stats = calculate(context.pid(), range, statsGroups);
+        BalanceStats stats = calculate(context.pid(), range, groups);
         writer.storeForQuery(stats, query.statsDays(), context.deptId(), context.accountId());
         return stats;
     }
@@ -40,7 +46,7 @@ public class BalanceStatsService {
     public BalanceStats calculateForDisplay(
         BalanceQuery query, PatientMonMetaService.BalanceGroups groups
     ) {
-        BalanceStats full = calculateAndStore(query, groups.statsGroups());
+        BalanceStats full = calculateAndStore(query, groups);
         BalanceCalculationInput visible =
             full.input().forDisplay(query.requestRange(), groups.displayGroups());
         return visible == full.input() ? full : BalanceStatsCalculator.aggregate(visible);
@@ -51,14 +57,16 @@ public class BalanceStatsService {
         long pid, String deptId, RecordTimeRange range, List<StatsDayWindow> days,
         List<MonitoringGroupBetaPB> groups, String accountId
     ) {
-        writer.rebuildForMedication(calculate(pid, range, groups), days, deptId, accountId);
+        BalanceStats stats = calculate(pid, range,
+            PatientMonMetaService.BalanceGroups.shared(groups));
+        writer.rebuildForMedication(stats, days, deptId, accountId);
     }
 
     private BalanceStats calculate(
-        long pid, RecordTimeRange range, List<MonitoringGroupBetaPB> groups
+        long pid, RecordTimeRange range, PatientMonMetaService.BalanceGroups groups
     ) {
         BalanceCalculationInput input = BalanceCalculationInput.fromRecords(
-            pid, range, groups, reader.read(pid, range));
+            pid, range, groups.statsGroups(), reader.read(pid, range, groups.recordCodes()));
         return BalanceStatsCalculator.aggregate(input);
     }
 

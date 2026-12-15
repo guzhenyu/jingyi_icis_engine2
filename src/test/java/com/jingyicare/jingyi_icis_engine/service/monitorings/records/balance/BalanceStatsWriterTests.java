@@ -35,6 +35,7 @@ import com.jingyicare.jingyi_icis_engine.repository.reports.PatientNursingReport
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordFact;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
@@ -98,10 +99,8 @@ class BalanceStatsWriterTests extends TestsBase {
             .setSumValueMeta(META.toBuilder().setDecimalPlaces(4))
             .addParam(param.toBuilder().setCode("second"))
             .addParam(param.toBuilder().setCode("third")).build();
-        List<PatientMonitoringRecord> rows = List.of(
-            row(earlier, 1.234f).toBuilder().monitoringParamCode("third").build(),
-            row(middle, 2).toBuilder().monitoringParamCode("second").build(),
-            row(later, 3));
+        List<MonitoringRecordFact> rows = List.of(
+            row("third", earlier, 1.234f), row("second", middle, 2), row(later, 3));
         BalanceStats stats = BalanceStatsCalculator.aggregate(BalanceCalculationInput.fromRecords(
             PID, new RecordTimeRange(start, start.plusDays(1)), List.of(intake), rows));
         locked(() -> writer.rebuildForMedication(stats, List.of(), DEPT, ACCOUNT));
@@ -209,23 +208,25 @@ class BalanceStatsWriterTests extends TestsBase {
         return daily;
     }
 
-    private BalanceStats stats(PatientMonitoringRecord... rows) {
+    private BalanceStats stats(MonitoringRecordFact... rows) {
         RecordTimeRange range = new RecordTimeRange(
             days.getFirst().balanceStartUtc(), days.getLast().balanceEndUtc());
         return BalanceStatsCalculator.aggregate(BalanceCalculationInput.fromRecords(
             PID, range, List.of(INTAKE), List.of(rows)));
     }
 
-    private PatientMonitoringRecord row(int day, float ml) {
+    private MonitoringRecordFact row(int day, float ml) {
         return row(days.get(day).balanceStartUtc(), ml);
     }
 
-    private PatientMonitoringRecord row(LocalDateTime time, float ml) {
+    private MonitoringRecordFact row(LocalDateTime time, float ml) {
+        return row(PARAM, time, ml);
+    }
+
+    private MonitoringRecordFact row(String code, LocalDateTime time, float ml) {
         MonitoringValuePB value = MonitoringValuePB.newBuilder()
             .setValue(GenericValuePB.newBuilder().setFloatVal(ml)).build();
-        return PatientMonitoringRecord.builder().pid(PID).deptId(DEPT).effectiveTime(time)
-            .monitoringParamCode(PARAM).paramValue(ProtoUtils.encodeMonitoringValue(value))
-            .paramValueStr(Float.toString(ml)).unit("ml").build();
+        return new MonitoringRecordFact(1, code, time, value, Float.toString(ml), "ml", "");
     }
 
     private static final long PID = 9_620_561L;

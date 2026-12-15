@@ -11,7 +11,6 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.BalanceGroupSummaryPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringCodeRecordsPB;
@@ -24,17 +23,17 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TypeEnumPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordFact;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStats.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
 import com.jingyicare.jingyi_icis_engine.utils.Consts;
-import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 class BalanceRecordMapperTests {
     @Test
     void intakeKeepsSourceValuesAndConvertsOnlyTheGroupTotals() {
         LocalDateTime later = START.plusHours(9);
-        List<PatientMonitoringRecord> rows = List.of(
+        List<MonitoringRecordFact> rows = List.of(
             row(1, "code1", START, decimal(1.23456f), "1.23"),
             row(2, "code1", later, decimal(2f), "2.0"));
         MonitoringGroupBetaPB intake = group(101, "摄入组", MonEnums.BALANCE_TYPE_IN,
@@ -208,7 +207,7 @@ class BalanceRecordMapperTests {
     @Test
     void sameMinuteValuesStaySeparateAndNetSummaryFollowsConfiguredColumns() {
         LocalDateTime minute = START.plusHours(8).plusMinutes(30);
-        List<PatientMonitoringRecord> rows = List.of(
+        List<MonitoringRecordFact> rows = List.of(
             row(1, "code1", minute.plusSeconds(10), decimal(30), "30"),
             row(2, "code1", minute.plusSeconds(20), decimal(20), "20"),
             row(3, "code3", minute.plusSeconds(50), decimal(12), "12"));
@@ -314,8 +313,8 @@ class BalanceRecordMapperTests {
 
     @Test
     void onlyRenderingValidatesStoredRowsForDerivedColumns() {
-        PatientMonitoringRecord broken = row(1, MonEnums.NET_HOURLY_NET_CODE, START,
-            decimal(7), "7").toBuilder().paramValue("!!!").build();
+        MonitoringRecordFact broken = new MonitoringRecordFact(
+            1, MonEnums.NET_HOURLY_NET_CODE, START, null, "7", "mL", "");
         BalanceStats stats = aggregate(GROUPS, List.of(broken));
         assertThat(stats.groups()).allSatisfy(group ->
             assertThat(group.series().values()).isEmpty());
@@ -325,7 +324,7 @@ class BalanceRecordMapperTests {
             .isInstanceOf(NullPointerException.class).hasMessageContaining("解码失败");
 
         BalanceStats unrelated = aggregate(GROUPS, List.of(
-            broken.toBuilder().monitoringParamCode("other").build()));
+            new MonitoringRecordFact(1, "other", START, null, "7", "mL", "")));
         assertThat(mapper.toGroupRecords(unrelated, Map.of())).isEmpty();
         assertThat(mapper.toSummaries(unrelated, Map.of())).isEmpty();
     }
@@ -351,7 +350,7 @@ class BalanceRecordMapperTests {
     }
 
     private static BalanceStats aggregate(
-        List<MonitoringGroupBetaPB> groups, List<PatientMonitoringRecord> rows
+        List<MonitoringGroupBetaPB> groups, List<MonitoringRecordFact> rows
     ) {
         RecordTimeRange range = new RecordTimeRange(START, START.plusDays(1));
         return BalanceStatsCalculator.aggregate(
@@ -384,13 +383,11 @@ class BalanceRecordMapperTests {
             .setDecimalPlaces(scale).build();
     }
 
-    private static PatientMonitoringRecord row(
+    private static MonitoringRecordFact row(
         long id, String code, LocalDateTime time, GenericValuePB value, String text
     ) {
         MonitoringValuePB recorded = MonitoringValuePB.newBuilder().setValue(value).build();
-        return PatientMonitoringRecord.builder().id(id).pid(1L).deptId("icu")
-            .monitoringParamCode(code).effectiveTime(time).unit("mL").source("")
-            .paramValue(ProtoUtils.encodeMonitoringValue(recorded)).paramValueStr(text).build();
+        return new MonitoringRecordFact(id, code, time, recorded, text, "mL", "");
     }
 
     private static MonitoringRecordValPB cell(

@@ -2,38 +2,27 @@ package com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Objects;
 
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.Accessors;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
-import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordFact;
 
 /** 同一窗口与分组下的数值结果。引用本次输入，供报表裁剪半日或护理重查写回值。 */
 @Getter(AccessLevel.PACKAGE)
 @Accessors(fluent = true)
 @RequiredArgsConstructor(access = AccessLevel.PACKAGE)
 public final class BalanceStats {
-    // 读到的值只解码一次，原记录保留实记文本、原始时刻和 ID。
-    record Reading(PatientMonitoringRecord record, MonitoringValuePB value) {
-        static Reading from(PatientMonitoringRecord row) {
-            MonitoringValuePB value = ProtoUtils.decodeMonitoringValue(row.getParamValue());
-            Objects.requireNonNull(value, "出入量记录解码失败");
-            Objects.requireNonNull(row.getParamValueStr(), "出入量记录缺少实记文本");
-            return new Reading(row, value);
-        }
-    }
-
     // 非出入量项目仍有明细，但没有项目合计。
-    record Item(MonitoringParamPB param, List<Reading> readings, GenericValuePB total) {}
+    record Item(
+        MonitoringParamPB param, List<MonitoringRecordFact> records, GenericValuePB total
+    ) {}
 
     // 入、出组的合计行和写回共用同一份时点值与实记精度。
     record Group(MonitoringGroupBetaPB meta, List<Item> items, TimeSeries series) {
@@ -77,10 +66,10 @@ BalanceStats
 │   │   ├── items
 │   │   │   ├── Item （静脉入量）
 │   │   │   │   ├── param
-│   │   │   │   ├── readings
-│   │   │   │   │   ├── Reading(08:00, 100)
-│   │   │   │   │   ├── Reading(09:00, 200)
-│   │   │   │   │   └── Reading(10:00, 150)
+│   │   │   │   ├── records
+│   │   │   │   │   ├── MonitoringRecordFact(08:00, 100)
+│   │   │   │   │   ├── MonitoringRecordFact(09:00, 200)
+│   │   │   │   │   └── MonitoringRecordFact(10:00, 150)
 │   │   │   │   └── total = 450
 │   │   │   └── Item （饮水量）
 │   │   └── series （TimeSeries，入量合计）

@@ -26,7 +26,9 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringP
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringRecordValPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.PatientMonitoringTimePointPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MonitoringRecordFactPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordFact;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
@@ -35,21 +37,43 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 public final class MonMapper {
     private MonMapper() {}
 
-    public static MonitoringRecordValPB toMonitoringRecordValPB(
-        PatientMonitoringRecord record, String zoneId
-    ) {
-        MonitoringValuePB value = ProtoUtils.decodeMonitoringValue(record.getParamValue());
-        if (value == null) return null;
-        return toMonitoringRecordValPB(record, value, zoneId);
+    public static MonitoringRecordFact toMonitoringRecordFact(PatientMonitoringRecord row) {
+        return new MonitoringRecordFact(row.getId(), row.getMonitoringParamCode(),
+            row.getEffectiveTime(), ProtoUtils.decodeMonitoringValue(row.getParamValue()),
+            row.getParamValueStr(), row.getUnit(), row.getSource());
+    }
+
+    public static MonitoringRecordFact toMonitoringRecordFact(MonitoringRecordFactPB row) {
+        LocalDateTime time = TimeUtils.fromIso8601String(row.getEffectiveTimeIso8601(), "UTC");
+        if (row.getRecordId() <= 0 || StrUtils.isBlank(row.getParamCode())
+            || time == null || !row.hasRecordedValue()) {
+            throw new IllegalArgumentException("快照监护记录缺少标识、有效时刻或原值 " + row.getRecordId());
+        }
+        return new MonitoringRecordFact(row.getRecordId(), row.getParamCode(), time,
+            row.getRecordedValue(), row.hasRecordedValueText() ? row.getRecordedValueText() : null,
+            row.hasUnit() ? row.getUnit() : null, row.getSource());
+    }
+
+    public static MonitoringRecordFactPB toMonitoringRecordFactPB(MonitoringRecordFact fact) {
+        MonitoringRecordFactPB.Builder row = MonitoringRecordFactPB.newBuilder()
+            .setRecordId(fact.recordId()).setParamCode(fact.paramCode())
+            .setEffectiveTimeIso8601(
+                TimeUtils.toIso8601StringWithNanos(fact.effectiveTime(), "UTC"))
+            .setRecordedValue(fact.value()).setSource(fact.source());
+        if (fact.valueText() != null) row.setRecordedValueText(fact.valueText());
+        if (fact.unit() != null) row.setUnit(fact.unit());
+        return row.build();
     }
 
     public static MonitoringRecordValPB toMonitoringRecordValPB(
-        PatientMonitoringRecord record, MonitoringValuePB value, String zoneId
+        MonitoringRecordFact fact, String zoneId
     ) {
-        return MonitoringRecordValPB.newBuilder().setId(record.getId())
+        MonitoringValuePB value = fact.value();
+        if (value == null) return null;
+        return MonitoringRecordValPB.newBuilder().setId(fact.recordId())
             .setValue(value.getValue()).addAllValues(value.getValuesList())
-            .setValueStr(record.getParamValueStr())
-            .setRecordedAtIso8601(TimeUtils.toIso8601String(record.getEffectiveTime(), zoneId))
+            .setValueStr(Objects.toString(fact.valueText(), ""))
+            .setRecordedAtIso8601(TimeUtils.toIso8601String(fact.effectiveTime(), zoneId))
             .build();
     }
 
