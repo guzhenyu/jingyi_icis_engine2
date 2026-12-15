@@ -3,11 +3,11 @@ package com.jingyicare.jingyi_icis_engine.service.nursingrecords;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.LocalDate;
@@ -22,6 +22,7 @@ import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.util.AopTestUtils;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import com.jingyicare.jingyi_icis_engine.entity.lis.PatientLisItem;
@@ -49,9 +50,10 @@ import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentReposito
 import com.jingyicare.jingyi_icis_engine.service.WebApiService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.DeviceDataFetcher;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.device.DeviceRecordCollector;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
@@ -93,11 +95,12 @@ class NursingRecordShortcutsTests extends TestsBase {
         when(medicationReports.generateMedExeRecordSummaryList(
             eq(pid), eq(DEPT_ID), eq(start), eq(end), any(LocalDateTime.class), eq(false)))
             .thenReturn(List.of(third, second, first));
+        RecordTimeRange readRange = new RecordTimeRange(previousStart, nextStart);
+        MedicationIntakeService intake = AopTestUtils.getUltimateTargetObject(medication);
         doAnswer(invocation -> {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
             return invocation.callRealMethod();
-        }).when(deviceDataFetcher).fetch(
-            eq(pid), eq(previousStart), eq(nextStart), anyList(), anyList(), anyString());
+        }).when(intake).refreshMedicationIntake(eq(pid), eq(DEPT_ID), eq(readRange), anyString());
 
         GetNursingRecordShortcutsReq request = GetNursingRecordShortcutsReq.newBuilder()
             .setPid(pid).setQueryStartIso8601(iso(start)).setQueryEndIso8601(iso(end)).build();
@@ -131,8 +134,9 @@ class NursingRecordShortcutsTests extends TestsBase {
 
         verify(medicationReports).generateMedExeRecordSummaryList(
             eq(pid), eq(DEPT_ID), eq(start), eq(end), any(LocalDateTime.class), eq(false));
-        verify(deviceDataFetcher).fetch(
-            eq(pid), eq(previousStart), eq(nextStart), anyList(), anyList(), anyString());
+        verify(intake).refreshMedicationIntake(eq(pid), eq(DEPT_ID), eq(readRange), anyString());
+        DeviceRecordCollector collector = AopTestUtils.getUltimateTargetObject(deviceCollector);
+        verifyNoInteractions(collector);
 
         // 两个相交的统计日各自包含当日的完整数据，小时统计只写一份。
         assertDailyOutput(pid, previousDay, 100);
@@ -231,5 +235,6 @@ class NursingRecordShortcutsTests extends TestsBase {
     @Autowired private PatientLisItemRepository lisItems;
     @Autowired private PatientLisResultRepository lisResults;
     @MockBean private MedicationIntakeReportReader medicationReports;
-    @SpyBean private DeviceDataFetcher deviceDataFetcher;
+    @SpyBean private MedicationIntakeService medication;
+    @SpyBean private DeviceRecordCollector deviceCollector;
 }

@@ -92,7 +92,8 @@ public class PatientRecordWriter {
         } catch (IllegalArgumentException e) {
             return addError(StatusCode.INVALID_PARAM_VALUE);
         }
-        LocalDateTime time = TimeUtils.fromIso8601String(req.getRecordedAtIso8601(), "UTC");
+        LocalDateTime time = TimeUtils.truncateToMinute(
+            TimeUtils.fromIso8601String(req.getRecordedAtIso8601(), "UTC"));
         if (time == null) return addError(StatusCode.INVALID_TIME_FORMAT);
         if (pid <= 0) return addError(StatusCode.PATIENT_NOT_FOUND);
         record.setEffectiveTime(time);
@@ -101,7 +102,8 @@ public class PatientRecordWriter {
             if (patient == null) return addError(StatusCode.PATIENT_NOT_FOUND);
             StatusCode status = patients.validateTime(patient, time);
             if (status != StatusCode.OK) return addError(status);
-            if (findActive(pid, code, time) != null) {
+            if (!records.findByPidAndParamCodeAndEffectiveTimeRange(
+                pid, code, time, time.plusMinutes(1)).isEmpty()) {
                 return addError(StatusCode.PATIENT_MONITORING_RECORD_ALREADY_EXISTS);
             }
 
@@ -195,7 +197,7 @@ public class PatientRecordWriter {
         long pid = req.getPid();
         if (pid <= 0) return pointError(StatusCode.PATIENT_NOT_FOUND);
         List<LocalDateTime> times = req.getTimePointIso8601List().stream()
-            .map(text -> TimeUtils.roundToMicros(TimeUtils.fromIso8601String(text, "UTC")))
+            .map(text -> TimeUtils.truncateToMinute(TimeUtils.fromIso8601String(text, "UTC")))
             .toList();
         Set<LocalDateTime> distinct = new LinkedHashSet<>(times);
         return locks.execute(List.of(LockKeys.patientMonitoringRecord(pid)), () -> {
@@ -208,8 +210,8 @@ public class PatientRecordWriter {
                 if (status != StatusCode.OK) return pointError(status);
             }
             Map<LocalDateTime, Long> ids = new HashMap<>();
-            points.findByPidAndTimePointInAndIsDeletedFalse(pid, distinct)
-                .forEach(point -> ids.put(point.getTimePoint(), point.getId()));
+            points.findActiveAtMinutes(pid, distinct).forEach(point -> ids.putIfAbsent(
+                TimeUtils.truncateToMinute(point.getTimePoint()), point.getId()));
             boolean duplicate = !ids.isEmpty() || distinct.size() != times.size();
             LocalDateTime now = TimeUtils.getNowUtc();
             List<PatientMonitoringTimePoint> additions = distinct.stream()
@@ -233,12 +235,19 @@ public class PatientRecordWriter {
         return locks.executePlannedIfPresent(owner,
             pid -> List.of(LockKeys.patientMonitoringRecord(pid)),
             pid -> pid.equals(owner.get()), pid -> {
-                // 时点只影响布局，保留同一时刻的全部源记录及护理单缓存。
-                points.findByIdAndIsDeletedFalse(id).ifPresent(point -> {
+                // 历史上同一分钟可能有多行布局。仅在请求的 ID 仍有效时删除该分钟的布局，
+                // 避免用旧 ID 重试时误删重新添加的时点。实际记录和护理单缓存均保留。
+                PatientMonitoringTimePoint current =
+                    points.findByIdAndIsDeletedFalse(id).orElse(null);
+                if (current == null) return response(StatusCode.OK);
+                LocalDateTime minute = TimeUtils.truncateToMinute(current.getTimePoint());
+                LocalDateTime now = TimeUtils.getNowUtc();
+                for (PatientMonitoringTimePoint point : points.findActiveInTimeOrder(
+                    pid, minute, minute.plusMinutes(1))) {
                     point.setIsDeleted(true);
                     point.setDeletedBy(accountId);
-                    point.setDeletedAt(TimeUtils.getNowUtc());
-                });
+                    point.setDeletedAt(now);
+                }
                 return response(StatusCode.OK);
             }, response(StatusCode.OK));
     }

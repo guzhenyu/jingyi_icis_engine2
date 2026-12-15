@@ -4,8 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import java.time.LocalDateTime;
@@ -22,6 +24,7 @@ import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.util.AopTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationExecutionRecord;
@@ -41,7 +44,6 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringG
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringRecordValPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.PatientMonitoringTimePointPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
@@ -51,13 +53,13 @@ import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentReposito
 import com.jingyicare.jingyi_icis_engine.service.WebApiService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.DeviceDataFetcher;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.*;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.device.DeviceRecordCollector;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceQuery;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.ObservationQuery;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
@@ -77,6 +79,7 @@ class MonitoringRecordPreparationTests extends TestsBase {
         SecurityContextHolder.getContext().setAuthentication(
             new UsernamePasswordAuthenticationToken(
                 "admin", null, AuthorityUtils.createAuthorityList("ROLE_1")));
+        collector = AopTestUtils.getUltimateTargetObject(deviceCollector);
         start = TimeUtils.getUtcFromLocalDateTime(
             LocalDateTime.of(2025, 1, 19, 12, 0), config.getZoneId());
     }
@@ -86,16 +89,23 @@ class MonitoringRecordPreparationTests extends TestsBase {
         SecurityContextHolder.clearContext();
     }
 
-    @Test
-    void missingPreparationIsRejectedBeforeAnyWrites() {
-        long pid = seedCompletedMedication(641);
-        GetPatientMonitoringRecordsReq query = request(pid, MonEnums.GROUP_TYPE_BALANCE,
-            false, false).toBuilder().clearPreparation().build();
-
-        assertThat(webApi.getPatientMonitoringRecords(ProtoUtils.protoToJson(query))
-            .getRt().getCode()).isEqualTo(StatusCode.INVALID_PARAM_VALUE.getNumber());
-        verifyNoInteractions(deviceDataFetcher);
+    @ParameterizedTest
+    @ValueSource(ints = {MonEnums.GROUP_TYPE_BALANCE, MonEnums.GROUP_TYPE_MONITORING})
+    void missingOrIncompatiblePreparationIsRejectedBeforeAnyWrites(int groupType) {
+        long pid = seedCompletedMedication(640 + groupType);
+        boolean balance = groupType == MonEnums.GROUP_TYPE_BALANCE;
+        GetPatientMonitoringRecordsReq missing = request(pid, groupType, false, false)
+            .toBuilder().clearPreparation().build();
+        GetPatientMonitoringRecordsReq wrongSource = request(pid, groupType, balance, !balance);
+        GetPatientMonitoringRecordsReq both = request(pid, groupType, true, true);
+        for (GetPatientMonitoringRecordsReq query : List.of(missing, wrongSource, both)) {
+            assertThat(webApi.getPatientMonitoringRecords(ProtoUtils.protoToJson(query))
+                .getRt().getCode()).isEqualTo(StatusCode.INVALID_PARAM_VALUE.getNumber());
+        }
+        verifyNoInteractions(collector);
+        assertThat(patientGroups.findByPid(pid)).isEmpty();
         assertThat(records.findByPidAndIsDeletedFalse(pid)).isEmpty();
+        assertThat(records.findByPidAndIsDeletedTrue(pid)).isEmpty();
         assertThat(dailyStats.findByPidAndIsDeletedFalse(pid)).isEmpty();
     }
 
@@ -115,43 +125,67 @@ class MonitoringRecordPreparationTests extends TestsBase {
             .isEqualTo(StatusCode.PARSE_JSON_FAILED_VALUE);
     }
 
+    @Test
+    void openingAndRefreshingObservationsLeaveStoredMedicationUntouched() {
+        long pid = seedCompletedMedication(645);
+        // 用药执行已完成 20 ml。普通观察无论是否同步设备，都应保留已登记的 11 ml。
+        PatientMonitoringRecord stored = records.save(
+            record(pid, MEDICATION_CODE, "medication", start, 11));
+        String open = ProtoUtils.protoToJson(
+            request(pid, MonEnums.GROUP_TYPE_MONITORING, false, false));
+        assertThat(webApi.getPatientMonitoringRecords(open).getRt().getCode())
+            .isEqualTo(StatusCode.OK_VALUE);
+        verifyNoInteractions(collector);
+        assertThat(records.findByPidAndIsDeletedFalse(pid)).containsExactly(stored);
+
+        doAnswer(call -> {
+            saveDeviceSample(pid);
+            return null;
+        }).when(collector).collect(any(), any(), any(), any());
+        String refresh = ProtoUtils.protoToJson(
+            request(pid, MonEnums.GROUP_TYPE_MONITORING, true, false));
+        assertThat(webApi.getPatientMonitoringRecords(refresh).getRt().getCode())
+            .isEqualTo(StatusCode.OK_VALUE);
+        verify(collector).collect(any(), any(), any(), any());
+        assertThat(records.findByPidAndIsDeletedFalse(pid)).hasSize(2)
+            .contains(stored)
+            .extracting(PatientMonitoringRecord::getMonitoringParamCode)
+            .containsExactlyInAnyOrder(MEDICATION_CODE, OBSERVATION_CODE);
+        assertThat(records.findByPidAndIsDeletedTrue(pid)).isEmpty();
+        assertThat(dailyStats.findByPidAndIsDeletedFalse(pid)).isEmpty();
+    }
+
     @ParameterizedTest
-    @CsvSource({
-        "643, false, false, 10, 11",
-        "644, false, true,  10, 20",
-        "645, true,  false, 15, 11",
-        "646, true,  true,  15, 20"
-    })
-    void preparationControlsWritesAndKeepsStoredRowsVisible(
-        long patientKey, boolean device, boolean medication, float deviceTotal, float medicationTotal
+    @CsvSource({"643, false, 11", "644, true, 20"})
+    void balanceOnlyRefreshesMedicationAndIncludesStoredDeviceValues(
+        long patientKey, boolean medication, float medicationTotal
     ) {
         long pid = seedCompletedMedication(patientKey);
         records.saveAll(List.of(
             record(pid, DEVICE_CODE, "dev-1", start, 10),
             record(pid, MEDICATION_CODE, "medication", start, 11),
             record(pid, DEVICE_CODE, "manual", start.plusHours(2), 30)));
-        stubDeviceSample(pid);
 
         String json = ProtoUtils.protoToJson(
-            request(pid, MonEnums.GROUP_TYPE_BALANCE, device, medication));
+            request(pid, MonEnums.GROUP_TYPE_BALANCE, false, medication));
         // 两个普通 bool 均为 false 时，序列化后仍有显式的空准备对象。
-        if (!device && !medication) {
+        if (!medication) {
             assertThat(json.replaceAll("\\s", "")).contains("\"preparation\":{}");
         }
         GetPatientMonitoringRecordsResp response = webApi.getPatientMonitoringRecords(json);
         assertThat(response.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        verifyNoInteractions(collector);
         List<MonitoringCodeRecordsPB> intake = response.getGroupRecords(0).getCodeRecordsList();
         assertThat(intake).extracting(MonitoringCodeRecordsPB::getParamCode)
             .containsExactly(DEVICE_CODE, MEDICATION_CODE, MonEnums.PARAM_CODE_SUMMARY);
-        List<Float> expected = deviceTotal == 15 ? List.of(10f, 5f, 15f) : List.of(10f, 10f);
         assertThat(intake.getFirst().getRecordValueList())
             .extracting(value -> value.getValue().getFloatVal())
-            .containsExactlyElementsOf(expected);
+            .containsExactly(10f, 10f);
         assertThat(intake.get(1).getRecordValueList())
             .extracting(value -> value.getValue().getFloatVal())
             .containsExactly(medicationTotal, medicationTotal);
         assertThat(intake.getLast().getRecordValueList().getLast().getValue().getFloatVal())
-            .isEqualTo(deviceTotal + medicationTotal);
+            .isEqualTo(10f + medicationTotal);
 
         // 页面右端点处另有手工入量，仅计入完整统计日。
         assertThat(dailyStats.findByPidAndIsDeletedFalse(pid))
@@ -159,7 +193,7 @@ class MonitoringRecordPreparationTests extends TestsBase {
                 row.getMonitoringParamCode()))
             .singleElement().satisfies(row ->
                 assertThat(ProtoUtils.decodeGenericValue(row.getParamValue()).getFloatVal())
-                    .isEqualTo(deviceTotal + medicationTotal + 30));
+                    .isEqualTo(10f + medicationTotal + 30f));
         assertThat(records.findByPidAndEffectiveTimeRange(pid, start, start.plusHours(2)))
             .filteredOn(row -> row.getMonitoringParamCode().equals(MEDICATION_CODE))
             .singleElement().satisfies(row ->
@@ -171,7 +205,7 @@ class MonitoringRecordPreparationTests extends TestsBase {
     void typedQueriesSelectTheirWindowsBeforeInitializingPatientGroups() {
         long pid = seedCompletedMedication(664);
         GetPatientMonitoringRecordsReq observation =
-            request(pid, MonEnums.GROUP_TYPE_MONITORING, false, true);
+            request(pid, MonEnums.GROUP_TYPE_MONITORING, true, false);
         GetPatientMonitoringRecordsReq balance =
             request(pid, MonEnums.GROUP_TYPE_BALANCE, false, true);
         LocalDateTime dayStart = start.minusHours(4);
@@ -190,7 +224,9 @@ class MonitoringRecordPreparationTests extends TestsBase {
         assertThat(balanceResult.getFirst()).isEqualTo(StatusCode.OK);
         ObservationQuery observationQuery = observationResult.getSecond();
         BalanceQuery balanceQuery = balanceResult.getSecond();
-        assertThat(observationQuery.context()).isEqualTo(balanceQuery.context());
+        assertThat(observationQuery.context().preparation())
+            .isEqualTo(observation.getPreparation());
+        assertThat(balanceQuery.context().preparation()).isEqualTo(balance.getPreparation());
         assertThat(observationQuery.requestRange())
             .isEqualTo(new RecordTimeRange(start, start.plusHours(2)));
         assertThat(balanceQuery.requestRange()).isEqualTo(new RecordTimeRange(dayStart, dayEnd));
@@ -207,7 +243,7 @@ class MonitoringRecordPreparationTests extends TestsBase {
         assertThat(groups.displayGroups()).isNotEmpty().isEqualTo(groups.statsGroups());
         assertThatThrownBy(() -> groups.statsGroups().clear())
             .isInstanceOf(UnsupportedOperationException.class);
-        verifyNoInteractions(deviceDataFetcher);
+        verifyNoInteractions(collector);
         assertThat(records.findByPidAndIsDeletedFalse(pid)).isEmpty();
         assertThat(dailyStats.findByPidAndIsDeletedFalse(pid)).isEmpty();
     }
@@ -246,7 +282,7 @@ class MonitoringRecordPreparationTests extends TestsBase {
             return null;
         });
 
-        verifyNoInteractions(deviceDataFetcher);
+        verifyNoInteractions(collector);
         assertThat(records.findByPidAndIsDeletedFalse(pid))
             .filteredOn(row -> MonEnums.NET_HOURLY_IN_CODE.equals(row.getMonitoringParamCode()))
             .extracting(PatientMonitoringRecord::getEffectiveTime,
@@ -264,20 +300,34 @@ class MonitoringRecordPreparationTests extends TestsBase {
     }
 
     @Test
-    void failedHourlyApproximationRollsBackFirstBatchAndMedicationBeforeRetry() {
+    void failedDeviceCollectionReturnsItsBusinessCodeWithoutWriting() {
+        long pid = seedCompletedMedication(646);
+        doThrow(new DeviceRecordCollector.CollectionFailure(StatusCode.INVALID_TIME_RANGE))
+            .when(collector).collect(any(), any(), any(), any());
+        String json = ProtoUtils.protoToJson(
+            request(pid, MonEnums.GROUP_TYPE_MONITORING, true, false));
+
+        assertThat(webApi.getPatientMonitoringRecords(json).getRt().getCode())
+            .isEqualTo(StatusCode.INVALID_TIME_RANGE_VALUE);
+        verify(collector).collect(any(), any(), any(), any());
+        assertThat(records.findByPidAndIsDeletedFalse(pid)).isEmpty();
+    }
+
+    @Test
+    void failedDeviceCollectionRollsBackSavedRecordsBeforeRetry() {
         long pid = seedCompletedMedication(649);
-        stubDeviceSample(pid);
         doAnswer(call -> {
+            saveDeviceSample(pid);
             assertThat(records.findByPidAndIsDeletedFalse(pid))
                 .extracting(PatientMonitoringRecord::getMonitoringParamCode)
-                .containsExactlyInAnyOrder(DEVICE_CODE, MEDICATION_CODE);
-            return new Pair<>(StatusCode.PATIENT_NOT_FOUND, null);
-        })
-            .doReturn(new Pair<>(StatusCode.OK, List.of()))
-            .when(deviceDataFetcher)
-            .fetchHourlyApproxRecords(eq(pid), any(), any(), any(), any());
+                .containsExactly(OBSERVATION_CODE);
+            throw new DeviceRecordCollector.CollectionFailure(StatusCode.PATIENT_NOT_FOUND);
+        }).doAnswer(call -> {
+            saveDeviceSample(pid);
+            return null;
+        }).when(collector).collect(any(), any(), any(), any());
         String json = ProtoUtils.protoToJson(
-            request(pid, MonEnums.GROUP_TYPE_MONITORING, true, true));
+            request(pid, MonEnums.GROUP_TYPE_MONITORING, true, false));
 
         assertThat(webApi.getPatientMonitoringRecords(json).getRt().getCode())
             .isEqualTo(StatusCode.PATIENT_NOT_FOUND_VALUE);
@@ -286,11 +336,12 @@ class MonitoringRecordPreparationTests extends TestsBase {
 
         assertThat(webApi.getPatientMonitoringRecords(json).getRt().getCode())
             .isEqualTo(StatusCode.OK_VALUE);
+        verify(collector, times(2)).collect(any(), any(), any(), any());
         assertThat(records.findByPidAndIsDeletedFalse(pid))
             .extracting(PatientMonitoringRecord::getMonitoringParamCode,
                 row -> ProtoUtils.decodeMonitoringValue(row.getParamValue())
                     .getValue().getFloatVal())
-            .containsExactlyInAnyOrder(tuple(DEVICE_CODE, 5f), tuple(MEDICATION_CODE, 20f));
+            .containsExactly(tuple(OBSERVATION_CODE, 5f));
     }
 
     @Test
@@ -315,7 +366,7 @@ class MonitoringRecordPreparationTests extends TestsBase {
             RecordTimeRange range = new RecordTimeRange(left, right);
             // 布局的时点查询包含右端点，记录查询为半开区间。
             assertThat(observations.listTimePoints(pid, range))
-                .extracting(PatientMonitoringTimePointPB::getId)
+                .extracting(PatientMonitoringTimePoint::getId)
                 .containsExactly(points.getLast().getId(), points.getFirst().getId());
             assertThat(observations.read(pid, range))
                 .containsExactlyInAnyOrderElementsOf(stored.subList(0, 3));
@@ -343,6 +394,48 @@ class MonitoringRecordPreparationTests extends TestsBase {
         assertThat(records.findByPidAndIsDeletedTrue(pid)).isEmpty();
         assertThat(dailyStats.findByPidAndIsDeletedFalse(pid)).isEmpty();
         assertThat(reports.findByPid(pid)).containsExactly(report);
+    }
+
+    @Test
+    void deletingTheLastVisibleMinuteRemovesAllItsLegacyLayoutRowsButKeepsValues() {
+        long pid = seedCompletedMedication(666);
+        LocalDateTime end = start.plusMinutes(15);
+        List<PatientMonitoringTimePoint> saved = timePoints.saveAll(List.of(
+            end.plusSeconds(10), end.plusSeconds(30), end.plusMinutes(1)).stream()
+            .map(time -> PatientMonitoringTimePoint.builder().pid(pid).deptId(DEPT)
+                .timePoint(time).isDeleted(false).modifiedAt(start).build()).toList());
+        PatientMonitoringRecord value = records.save(record(pid, DEVICE_CODE, "", end, 70));
+        RecordTimeRange range = new RecordTimeRange(start, end);
+        transactions.executeWithoutResult(status ->
+            assertThat(observations.listTimePoints(pid, range)).containsExactly(saved.getFirst()));
+
+        assertThat(writer.deleteTimePoint(saved.getFirst().getId(), "admin").getRt().getCode())
+            .isEqualTo(StatusCode.OK_VALUE);
+        assertThat(timePoints.findByPidAndIsDeletedFalse(pid)).containsExactly(saved.getLast());
+        assertThat(records.findByPidAndIsDeletedFalse(pid)).containsExactly(value);
+    }
+
+    @Test
+    void observationShowsManualValueForLegacyMinuteCollisionsWithoutChangingStoredRows() {
+        long pid = seedCompletedMedication(665);
+        LocalDateTime next = start.plusMinutes(1);
+        List<PatientMonitoringRecord> stored = records.saveAll(List.of(
+            record(pid, DEVICE_CODE, "dev-1", start, 70),
+            record(pid, DEVICE_CODE, "", start.plusSeconds(30), 71),
+            record(pid, DEVICE_CODE, "manual", next, 72),
+            record(pid, DEVICE_CODE, "dev-1", next.plusSeconds(30), 73)));
+        MonitoringGroupBetaPB group = MonitoringGroupBetaPB.newBuilder().setId(8)
+            .addParam(MonitoringParamPB.newBuilder().setCode(DEVICE_CODE)).build();
+
+        transactions.executeWithoutResult(status -> {
+            RecordTimeRange range = new RecordTimeRange(start, next.plusMinutes(1));
+            List<MonitoringGroupRecordsPB> result = observations.readGroups(
+                pid, range, List.of(group));
+            assertThat(result.getFirst().getCodeRecords(0).getRecordValueList())
+                .extracting(MonitoringRecordValPB::getId)
+                .containsExactly(stored.get(1).getId(), stored.get(2).getId());
+            assertThat(observations.read(pid, range)).containsExactlyElementsOf(stored);
+        });
     }
 
     @Test
@@ -405,10 +498,9 @@ class MonitoringRecordPreparationTests extends TestsBase {
             .build();
     }
 
-    private void stubDeviceSample(long pid) {
-        doAnswer(call -> new Pair<>(StatusCode.OK,
-            List.of(record(pid, DEVICE_CODE, "dev-1", start.plusHours(1), 5))))
-            .when(deviceDataFetcher).fetch(eq(pid), any(), any(), any(), any(), any());
+    private void saveDeviceSample(long pid) {
+        writer.saveDeviceRecords(pid, List.of(
+            record(pid, OBSERVATION_CODE, "dev-1", start.plusHours(1), 5)));
     }
 
     private PatientMonitoringRecord record(
@@ -423,6 +515,7 @@ class MonitoringRecordPreparationTests extends TestsBase {
     }
 
     private static final String DEPT = "monitoring-preparation";
+    private static final String OBSERVATION_CODE = "test_param5_in";
     private static final String DEVICE_CODE = "test_param1_in";
     private static final String MEDICATION_CODE = "intravenous_intake";
 
@@ -448,6 +541,7 @@ class MonitoringRecordPreparationTests extends TestsBase {
     @Autowired private MedicationOrderGroupRepository groups;
     @Autowired private MedicationExecutionRecordRepository executions;
     @Autowired private MedicationExecutionRecordStatRepository executionStats;
-    @SpyBean private DeviceDataFetcher deviceDataFetcher;
+    @SpyBean private DeviceRecordCollector deviceCollector;
+    private DeviceRecordCollector collector;
     private LocalDateTime start;
 }

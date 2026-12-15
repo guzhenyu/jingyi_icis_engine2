@@ -4,11 +4,11 @@ import static com.jingyicare.jingyi_icis_engine.service.orders.medication.Medica
 import static com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -17,6 +17,8 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Test;
@@ -24,10 +26,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.concurrent.DelegatingSecurityContextCallable;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.util.AopTestUtils;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.jingyicare.jingyi_icis_engine.entity.medications.*;
@@ -42,6 +47,9 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
+import com.jingyicare.jingyi_icis_engine.repository.patients.BedConfigRepository;
+import com.jingyicare.jingyi_icis_engine.repository.patients.DeviceDataRepository;
+import com.jingyicare.jingyi_icis_engine.repository.patients.DeviceInfoRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.reports.PatientNursingReportRepository;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
@@ -51,6 +59,9 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.device.DeviceRecordCollector;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordQueryContext;
+import com.jingyicare.jingyi_icis_engine.service.patients.device.DeviceEnums;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.testutils.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
@@ -169,7 +180,7 @@ public class PatientMonitoringServiceTests extends TestsBase {
             .setPid(pid).setDeptId(deptId).setGroupType(MonEnums.GROUP_TYPE_MONITORING)
             .setQueryStartIso8601(TimeUtils.toIso8601String(LocalDateTime.of(2024, 11, 22, 0, 0), ZONE_ID))
             .setQueryEndIso8601(TimeUtils.toIso8601String(LocalDateTime.of(2024, 11, 22, 1, 0), ZONE_ID))
-            .setPreparation(preparation(true))
+            .setPreparation(MonitoringRecordPreparationPB.newBuilder().setSyncDeviceData(true))
             .build();
         reqStr = ProtoUtils.protoToJson(req);
         GetPatientMonitoringRecordsResp getResp = patientMonitoringService.getPatientMonitoringRecords(reqStr);
@@ -197,7 +208,9 @@ public class PatientMonitoringServiceTests extends TestsBase {
             .extracting(MonitoringRecordValPB::getId).containsExactly(observation.getId());
         GetPatientMonitoringRecordsResp balance = patientMonitoringService
             .getPatientMonitoringRecords(ProtoUtils.protoToJson(req.toBuilder()
-                .setGroupType(MonEnums.GROUP_TYPE_BALANCE).build()));
+                .setGroupType(MonEnums.GROUP_TYPE_BALANCE)
+                .setPreparation(RecordQueryContext.MEDICATION_ONLY).build()));
+        assertThat(balance.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertThat(balance.getGroupRecordsList()).flatExtracting(
             MonitoringGroupRecordsPB::getCodeRecordsList)
             .filteredOn(row -> row.getParamCode().equals("test_param3_out"))
@@ -213,7 +226,7 @@ public class PatientMonitoringServiceTests extends TestsBase {
     }
 
     @Test
-    void timePointsValidateBeforeWritingAndDeduplicateAtDatabasePrecision() {
+    void timePointsValidateBeforeWritingAndDeduplicateWithinTheMinute() {
         SecurityContextHolder.getContext().setAuthentication(
             new UsernamePasswordAuthenticationToken(
                 accountId, null, AuthorityUtils.createAuthorityList("ROLE_1")));
@@ -226,7 +239,7 @@ public class PatientMonitoringServiceTests extends TestsBase {
         AddPatientMonitoringTimePointsReq.Builder request = AddPatientMonitoringTimePointsReq
             .newBuilder().setPid(pid).setDeptId(deptId)
             .addTimePointIso8601(TimeUtils.toIso8601StringWithNanos(start.plusNanos(500), "UTC"))
-            .addTimePointIso8601(TimeUtils.toIso8601StringWithNanos(start.plusNanos(900), "UTC"))
+            .addTimePointIso8601(TimeUtils.toIso8601StringWithNanos(start.plusSeconds(59), "UTC"))
             .addTimePointIso8601(TimeUtils.toIso8601String(start.plusMinutes(2), "UTC"));
         String valid = ProtoUtils.protoToJson(request.build());
         String invalid = ProtoUtils.protoToJson(request.addTimePointIso8601("invalid").build());
@@ -298,7 +311,11 @@ public class PatientMonitoringServiceTests extends TestsBase {
             LocalDateTime end = start.plusHours(1);
             LocalDateTime readStart = start.minusMinutes(5);
             LocalDateTime readEnd = end.plusMinutes(10);
-            LocalDateTime preciseRecordTime = readStart.plusMinutes(2);
+            LocalDateTime minute = readStart.plusMinutes(2);
+            LocalDateTime pointWithSeconds = minute.plusSeconds(17).plusNanos(123_456_000);
+            LocalDateTime custom = start.plusMinutes(15);
+            LocalDateTime firstInMinute = custom.plusSeconds(4).plusNanos(321_000);
+            LocalDateTime noSample = start.plusMinutes(25);
             PatientRecord patient = PatientTestUtils.newPatientRecord(
                 619L, ADMISSION_STATUS_ADMITTED, graceDept);
             patient.setAdmissionTime(start.minusDays(1));
@@ -307,78 +324,165 @@ public class PatientMonitoringServiceTests extends TestsBase {
 
             String code = "test_param5_in";
             List<LocalDateTime> times = List.of(readStart.minusMinutes(1), readStart,
-                start.plusMinutes(15), readEnd.minusMinutes(1), readEnd, readEnd.plusMinutes(1));
+                start.plusMinutes(20), readEnd.minusMinutes(1), readEnd, readEnd.plusMinutes(1));
             List<String> isoTimes = times.stream()
                 .map(time -> TimeUtils.toIso8601String(time, ZONE_ID)).toList();
             for (LocalDateTime time : times) {
                 addFloatValue(pid, graceDept, code, 30.0f, time);
             }
-            String preciseRecordTimeIso = TimeUtils.toIso8601String(preciseRecordTime, ZONE_ID);
-            List<String> pointTimes = new ArrayList<>(isoTimes);
-            pointTimes.add(2, preciseRecordTimeIso);
+            // 设备采集以自定义时点所在分钟的起点为目标，与页面显示和写入精度一致。
+            List<LocalDateTime> pointTimes = new ArrayList<>(times);
+            pointTimes.add(2, pointWithSeconds);
+            pointTimes.add(3, custom.plusSeconds(30));
+            pointTimes.add(5, noSample.plusSeconds(30));
             AddPatientMonitoringTimePointsReq addPoints = AddPatientMonitoringTimePointsReq
-                .newBuilder().setPid(pid).setDeptId(graceDept).addAllTimePointIso8601(pointTimes)
+                .newBuilder().setPid(pid).setDeptId(graceDept)
+                .addAllTimePointIso8601(pointTimes.stream()
+                    .map(time -> TimeUtils.toIso8601StringWithNanos(time, ZONE_ID)).toList())
                 .build();
             assertThat(webApi.addPatientMonitoringTimePoints(ProtoUtils.protoToJson(addPoints))
                 .getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
 
-            PatientMonitoringRecord precise = deviceRecord(
-                pid, graceDept, code, preciseRecordTime, 42f);
-            PatientMonitoringRecord hourly = deviceRecord(pid, graceDept, code, start, 51f);
-            doReturn(new Pair<>(StatusCode.OK, List.of(precise))).when(deviceDataFetcher)
-                .fetch(eq(pid), any(), any(), any(), any(), any());
-            doReturn(new Pair<>(StatusCode.OK, List.of(hourly))).when(deviceDataFetcher)
-                .fetchHourlyApproxRecords(eq(pid), any(), any(), any(), any());
+            String bed = "grace-device-bed";
+            beds.save(BedConfig.builder().departmentId(graceDept)
+                .modifiedAt(readStart.minusHours(1))
+                .hisBedNumber(patient.getHisBedNumber()).deviceBedNumber(bed)
+                .displayBedNumber(bed).bedType(BED_TYPE_FIXED).isDeleted(false).build());
+            DeviceData sample = DeviceData.builder().departmentId(graceDept)
+                .deviceBedNumber(bed).deviceType(DeviceEnums.DEVICE_TYPE_MONITOR)
+                .paramCode(code).build();
+            // 07:57 优先取整分钟，08:15 取分钟内最早合法样本，08:25 只有相邻分钟数据。
+            deviceData.saveAll(List.of(
+                sample.toBuilder().recordedAt(minute).recordedStr("42").build(),
+                sample.toBuilder().recordedAt(pointWithSeconds).recordedStr("43").build(),
+                sample.toBuilder().recordedAt(start.plusMinutes(1)).recordedStr("51").build(),
+                sample.toBuilder().recordedAt(custom.minusSeconds(1)).recordedStr("41").build(),
+                sample.toBuilder().recordedAt(firstInMinute).recordedStr("44").build(),
+                sample.toBuilder().recordedAt(custom.plusSeconds(30)).recordedStr("45").build(),
+                sample.toBuilder().recordedAt(custom.plusMinutes(1)).recordedStr("46").build(),
+                sample.toBuilder().recordedAt(noSample.minusSeconds(1)).recordedStr("47").build(),
+                sample.toBuilder().recordedAt(noSample.plusMinutes(1)).recordedStr("52").build(),
+                sample.toBuilder().recordedAt(end.plusMinutes(1)).recordedStr("53").build()));
 
             GetPatientMonitoringRecordsReq request = GetPatientMonitoringRecordsReq.newBuilder()
                 .setPid(pid).setDeptId(graceDept).setGroupType(MonEnums.GROUP_TYPE_MONITORING)
                 .setQueryStartIso8601(TimeUtils.toIso8601String(start, ZONE_ID))
                 .setQueryEndIso8601(TimeUtils.toIso8601String(end, ZONE_ID))
-                .setPreparation(preparation(false)).build();
+                .setPreparation(MonitoringRecordPreparationPB.getDefaultInstance()).build();
             GetPatientMonitoringRecordsResp opened =
                 webApi.getPatientMonitoringRecords(ProtoUtils.protoToJson(request));
 
+            List<LocalDateTime> visibleTimes = pointTimes.subList(1, pointTimes.size() - 1)
+                .stream().map(time -> time.withSecond(0).withNano(0)).toList();
             assertThat(opened.getCustomTimePointList())
                 .extracting(PatientMonitoringTimePointPB::getTimePointIso8601)
-                .containsExactlyElementsOf(pointTimes.subList(1, 6));
+                .containsExactlyElementsOf(visibleTimes.stream()
+                    .map(time -> TimeUtils.toIso8601String(time, ZONE_ID)).toList());
             assertThat(observationValues(opened, code))
                 .extracting(MonitoringRecordValPB::getRecordedAtIso8601)
                 .containsExactlyElementsOf(isoTimes.subList(1, 4));
-            verifyNoInteractions(deviceDataFetcher);
+            DeviceRecordCollector collector =
+                AopTestUtils.getUltimateTargetObject(deviceCollector);
+            verifyNoInteractions(collector);
 
             GetPatientMonitoringRecordsResp refreshed = webApi.getPatientMonitoringRecords(
                 ProtoUtils.protoToJson(request.toBuilder()
-                    .setPreparation(preparation(true)).build()));
+                    .setPreparation(MonitoringRecordPreparationPB.newBuilder()
+                        .setSyncDeviceData(true)).build()));
 
             assertThat(refreshed.getCustomTimePointList())
                 .containsExactlyElementsOf(opened.getCustomTimePointList());
             assertThat(observationValues(refreshed, code))
                 .extracting(MonitoringRecordValPB::getRecordedAtIso8601,
                     value -> value.getValue().getFloatVal())
-                .containsExactly(tuple(isoTimes.get(1), 30f), tuple(preciseRecordTimeIso, 42f),
+                .containsExactly(tuple(isoTimes.get(1), 30f),
+                    tuple(TimeUtils.toIso8601String(minute, ZONE_ID), 42f),
                     tuple(TimeUtils.toIso8601String(start, ZONE_ID), 51f),
+                    tuple(TimeUtils.toIso8601String(custom, ZONE_ID), 44f),
                     tuple(isoTimes.get(2), 30f), tuple(isoTimes.get(3), 30f));
-            verify(deviceDataFetcher).fetch(eq(pid), eq(readStart), eq(readEnd),
-                eq(opened.getCustomTimePointList()), anyList(), anyString());
-            verify(deviceDataFetcher).fetchHourlyApproxRecords(
-                eq(pid), eq(start), eq(end), anyList(), anyString());
-            for (PatientMonitoringRecord expected : List.of(precise, hourly)) {
-                assertThat(patientMonitoringRecordRepo
-                    .findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
-                        pid, code, expected.getEffectiveTime()))
-                    .hasValueSatisfying(record -> {
-                        assertThat(record.getParamValue()).isEqualTo(expected.getParamValue());
-                        assertThat(record.getSource()).isEqualTo(expected.getSource());
-                    });
-            }
+            verify(collector).collect(any(), any(), anyList(), eq(visibleTimes));
+            assertThat(patientMonitoringRecordRepo.findByPidAndIsDeletedFalse(pid))
+                .filteredOn(row -> ("dev-" + DeviceEnums.DEVICE_TYPE_MONITOR)
+                    .equals(row.getSource()))
+                .extracting(PatientMonitoringRecord::getEffectiveTime,
+                    row -> ProtoUtils.decodeMonitoringValue(row.getParamValue())
+                        .getValue().getFloatVal(), PatientMonitoringRecord::getNote)
+                .containsExactlyInAnyOrder(
+                    tuple(minute, 42f, null),
+                    tuple(start, 51f, "device_data.recorded_at=" + start.plusMinutes(1)),
+                    tuple(custom, 44f, "device_data.recorded_at=" + firstInMinute));
         } finally {
             SecurityContextHolder.clearContext();
         }
     }
 
-    private static MonitoringRecordPreparationPB preparation(boolean syncDevice) {
-        return MonitoringRecordPreparationPB.newBuilder()
-            .setSyncDeviceData(syncDevice).setSyncMedicationIntake(true).build();
+    @Test
+    void deviceRefreshSerializesUnbindingAndSkipsLateSamplesFromTheNextBed() throws Exception {
+        SecurityContextHolder.getContext().setAuthentication(
+            new UsernamePasswordAuthenticationToken(
+                accountId, null, AuthorityUtils.createAuthorityList("ROLE_1")));
+        try {
+            initDepartments();
+            LocalDateTime start = LocalDateTime.of(2025, 1, 19, 8, 0);
+            PatientRecord patient = PatientTestUtils.newPatientRecord(
+                665L, ADMISSION_STATUS_ADMITTED, deptId);
+            patient.setAdmissionTime(start.minusHours(1));
+            patient.setDischargeTime(null);
+            long pid = patientRepo.save(patient).getId();
+            int deviceId = devices.save(DeviceInfo.builder().departmentId(deptId)
+                .deviceType(DeviceEnums.DEVICE_TYPE_MONITOR).deviceName("sync-unbind-665")
+                .deviceSn("sync-unbind-665").isDeleted(false).build()).getId();
+            BindPatientDeviceReq bind = BindPatientDeviceReq.newBuilder()
+                .setPid(pid).setDeviceId(deviceId)
+                .setBindingTimeIso8601(TimeUtils.toIso8601String(start, "UTC")).build();
+            assertThat(webApi.bindPatientDevice(ProtoUtils.protoToJson(bind)).getRt().getCode())
+                .isEqualTo(StatusCode.OK_VALUE);
+
+            String code = "test_param5_in";
+            DeviceData sample = DeviceData.builder().departmentId(deptId).deviceId(deviceId)
+                .deviceType(DeviceEnums.DEVICE_TYPE_MONITOR).paramCode(code)
+                .recordedAt(start).recordedStr("70").build();
+            deviceData.save(sample);
+            String refresh = ProtoUtils.protoToJson(GetPatientMonitoringRecordsReq.newBuilder()
+                .setPid(pid).setDeptId(deptId).setGroupType(MonEnums.GROUP_TYPE_MONITORING)
+                .setQueryStartIso8601(TimeUtils.toIso8601String(start, "UTC"))
+                .setQueryEndIso8601(TimeUtils.toIso8601String(start.plusHours(2), "UTC"))
+                .setPreparation(MonitoringRecordPreparationPB.newBuilder()
+                    .setSyncDeviceData(true)).build());
+
+            BindPatientDeviceReq unbind = bind.toBuilder().clearBindingTimeIso8601()
+                .setUnbindingTimeIso8601(TimeUtils.toIso8601String(start.plusMinutes(30), "UTC"))
+                .build();
+            FutureTask<BindPatientDeviceResp> pending = new FutureTask<>(
+                new DelegatingSecurityContextCallable<>(() ->
+                    webApi.bindPatientDevice(ProtoUtils.protoToJson(unbind))));
+            DeviceRecordCollector collector = AopTestUtils.getUltimateTargetObject(deviceCollector);
+            doAnswer(call -> {
+                // 在真实采集事务中确认解绑确实等待当前连接持有的锁。
+                Integer holder = jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class);
+                Thread.startVirtualThread(pending);
+                await().atMost(10, TimeUnit.SECONDS).untilAsserted(() ->
+                    assertThat(jdbc.queryForObject("""
+                        SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                            WHERE datname = current_database() AND ? = ANY(pg_blocking_pids(pid)))
+                        """, Boolean.class, holder)).isTrue());
+                return call.callRealMethod();
+            }).doCallRealMethod().when(collector).collect(any(), any(), anyList(), anyList());
+
+            List<MonitoringRecordValPB> first =
+                observationValues(webApi.getPatientMonitoringRecords(refresh), code);
+            assertThat(first).extracting(value -> value.getValue().getFloatVal())
+                .containsExactly(70f);
+            assertThat(pending.get(10, TimeUnit.SECONDS).getRt().getCode())
+                .isEqualTo(StatusCode.OK_VALUE);
+
+            deviceData.save(sample.toBuilder().id(null).deviceBedNumber("next-bed")
+                .recordedAt(start.plusHours(1)).recordedStr("88").build());
+            assertThat(observationValues(webApi.getPatientMonitoringRecords(refresh), code))
+                .containsExactlyElementsOf(first);
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
     }
 
     private List<MonitoringRecordValPB> observationValues(
@@ -483,7 +587,7 @@ public class PatientMonitoringServiceTests extends TestsBase {
             .setPid(pid).setDeptId(deptId).setGroupType(MonEnums.GROUP_TYPE_MONITORING)
             .setQueryStartIso8601(TimeUtils.toIso8601String(LocalDateTime.of(2024, 11, 23, 0, 0), ZONE_ID))
             .setQueryEndIso8601(TimeUtils.toIso8601String(LocalDateTime.of(2024, 11, 24, 0, 0), ZONE_ID))
-            .setPreparation(preparation(true))
+            .setPreparation(MonitoringRecordPreparationPB.newBuilder().setSyncDeviceData(true))
             .build();
         reqStr = ProtoUtils.protoToJson(getReq);
         GetPatientMonitoringRecordsResp getResp = patientMonitoringService.getPatientMonitoringRecords(reqStr);
@@ -504,7 +608,7 @@ public class PatientMonitoringServiceTests extends TestsBase {
             .setPid(pid).setDeptId(deptId).setGroupType(MonEnums.GROUP_TYPE_BALANCE)
             .setQueryStartIso8601(TimeUtils.toIso8601String(LocalDateTime.of(2024, 11, 23, 0, 0), ZONE_ID))
             .setQueryEndIso8601(TimeUtils.toIso8601String(LocalDateTime.of(2024, 11, 24, 0, 0), ZONE_ID))
-            .setPreparation(preparation(true))
+            .setPreparation(RecordQueryContext.MEDICATION_ONLY)
             .build();
         reqStr = ProtoUtils.protoToJson(getReq);
         getResp = patientMonitoringService.getPatientMonitoringRecords(reqStr);
@@ -638,7 +742,7 @@ public class PatientMonitoringServiceTests extends TestsBase {
             .setPid(pid).setDeptId(deptId).setGroupType(MonEnums.GROUP_TYPE_BALANCE)
             .setQueryStartIso8601(TimeUtils.toIso8601String(queryStart, ZONE_ID))
             .setQueryEndIso8601(TimeUtils.toIso8601String(queryEnd, ZONE_ID))
-            .setPreparation(preparation(true))
+            .setPreparation(RecordQueryContext.MEDICATION_ONLY)
             .build();
         String reqStr = ProtoUtils.protoToJson(getReq);
         GetPatientMonitoringRecordsResp getResp = patientMonitoringService.getPatientMonitoringRecords(reqStr);
@@ -746,7 +850,7 @@ public class PatientMonitoringServiceTests extends TestsBase {
             .setPid(pid).setDeptId(deptId).setGroupType(MonEnums.GROUP_TYPE_MONITORING)
             .setQueryStartIso8601(TimeUtils.toIso8601String(LocalDateTime.of(2024, 11, 23, 0, 0), ZONE_ID))
             .setQueryEndIso8601(TimeUtils.toIso8601String(LocalDateTime.of(2024, 11, 24, 0, 0), ZONE_ID))
-            .setPreparation(preparation(true))
+            .setPreparation(MonitoringRecordPreparationPB.newBuilder().setSyncDeviceData(true))
             .build();
         reqStr = ProtoUtils.protoToJson(getReq);
         GetPatientMonitoringRecordsResp getResp = patientMonitoringService.getPatientMonitoringRecords(reqStr);
@@ -969,7 +1073,11 @@ public class PatientMonitoringServiceTests extends TestsBase {
 
     @Autowired private LockExecutor lockExecutor;
     @Autowired private PatientNursingReportRepository nursingReportRepo;
-    @SpyBean private DeviceDataFetcher deviceDataFetcher;
+    @Autowired private BedConfigRepository beds;
+    @Autowired private DeviceDataRepository deviceData;
+    @Autowired private DeviceInfoRepository devices;
+    @Autowired private JdbcTemplate jdbc;
+    @SpyBean private DeviceRecordCollector deviceCollector;
 
     private PatientTestUtils patientTestUtils;
     private MedicationTestUtils medTestUtils;

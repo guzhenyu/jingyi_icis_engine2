@@ -23,6 +23,37 @@ public interface PatientDeviceRepository extends JpaRepository<PatientDevice, Lo
     List<PatientDevice> findByDeviceIdInAndUnbindingTimeIsNullAndIsDeletedFalse(
         Collection<Integer> deviceIds);
 
+    // 采样只认有效绑定。绑定历史展示仍包含已软删的记录。
+    @Query("""
+        SELECT b FROM PatientDevice b
+        WHERE b.patientId = :pid AND b.isDeleted = FALSE
+            AND b.bindingTime < :end AND (b.unbindingTime IS NULL OR b.unbindingTime > :start)
+        ORDER BY b.bindingTime, b.id
+        """)
+    List<PatientDevice> findEffectiveForPatient(
+        @Param("pid") long pid,
+        @Param("start") LocalDateTime start, @Param("end") LocalDateTime end
+    );
+
+    interface OccupiedPeriod {
+        Integer getDeviceId();
+        LocalDateTime getStartUtc();
+        LocalDateTime getEndUtc();
+    }
+
+    // 只返回设备被其他患者占用的时段，不读取其患者信息。
+    @Query("""
+        SELECT b.deviceId AS deviceId, b.bindingTime AS startUtc, b.unbindingTime AS endUtc
+        FROM PatientDevice b
+        WHERE b.deviceId IN :ids AND b.patientId <> :pid AND b.isDeleted = FALSE
+            AND b.bindingTime < :end AND (b.unbindingTime IS NULL OR b.unbindingTime > :start)
+        ORDER BY b.bindingTime, b.id
+        """)
+    List<OccupiedPeriod> findOccupiedByOtherPatients(
+        @Param("pid") long pid, @Param("ids") Collection<Integer> ids,
+        @Param("start") LocalDateTime start, @Param("end") LocalDateTime end
+    );
+
     // 当前设备沿用旧数据中 is_deleted 为 NULL 时视为未删除的约定。
     @Query("""
         SELECT COUNT(binding) > 0

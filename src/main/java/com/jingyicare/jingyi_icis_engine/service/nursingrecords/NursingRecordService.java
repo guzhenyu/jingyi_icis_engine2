@@ -47,7 +47,6 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.lis.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordPreparer;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceRecordMapper;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStats;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.*;
@@ -496,13 +495,8 @@ public class NursingRecordService {
                 .setRt(protoService.getReturnCode(StatusCode.INVALID_PARAM_VALUE))
                 .build();
         }
-        Pair<StatusCode, List<BalanceGroupSummaryPB>> balancePair = withShortcutBalanceRecords(
-            query, balanceMapper::toSummaries);
-        if (balancePair.getFirst() != StatusCode.OK) {
-            return GetNursingRecordShortcutsResp.newBuilder()
-                .setRt(protoService.getReturnCode(balancePair.getFirst()))
-                .build();
-        }
+        List<BalanceGroupSummaryPB> balances =
+            withShortcutBalanceRecords(query, balanceMapper::toSummaries);
 
         // 获取检验结果
         Pair<StatusCode, List<OverviewLisItemPB>> lisPair = lisService.getPatientLisItems(
@@ -518,7 +512,7 @@ public class NursingRecordService {
         return GetNursingRecordShortcutsResp.newBuilder()
             .setRt(protoService.getReturnCode(StatusCode.OK))
             .addAllMedExec(nrsMedExecList)
-            .addAllBalance(balancePair.getSecond())
+            .addAllBalance(balances)
             .addAllLisItem(lisItemList)
             .build();
     }
@@ -583,40 +577,26 @@ public class NursingRecordService {
 
         BalanceQuery query = BalanceQuery.forStatsDay(
             shortcutContext(pid, deptId, account.autoAcctId()), day);
-        Pair<StatusCode, List<NrShortcutBalancesPB>> balancePair = withShortcutBalanceRecords(
-            query, this::buildShortcutBalances);
-        if (balancePair.getFirst() != StatusCode.OK) {
-            return GetNursingRecordShortcuts2Resp.newBuilder()
-                .setRt(protoService.getReturnCode(balancePair.getFirst()))
-                .build();
-        }
-        List<NrShortcutBalancesPB> balanceList = balancePair.getSecond();
+        List<NrShortcutBalancesPB> balances =
+            withShortcutBalanceRecords(query, this::buildShortcutBalances);
 
         return GetNursingRecordShortcuts2Resp.newBuilder()
             .setRt(protoService.getReturnCode(StatusCode.OK))
-            .addAllBalance(balanceList)
+            .addAllBalance(balances)
             .build();
     }
 
     private static RecordQueryContext shortcutContext(long pid, String deptId, String accountId) {
-        return new RecordQueryContext(
-            pid, deptId, accountId, MonitoringRecordPreparer.DEVICE_AND_MEDICATION);
+        return new RecordQueryContext(pid, deptId, accountId, RecordQueryContext.MEDICATION_ONLY);
     }
 
-    private <T> Pair<StatusCode, T> withShortcutBalanceRecords(
+    private <T> T withShortcutBalanceRecords(
         BalanceQuery query, BiFunction<BalanceStats, Map<String, MonitoringParamPB>, T> render
     ) {
         PatientMonMetaService.BalanceGroups groups =
             patientMonitoringService.loadStatsBalanceGroups(query);
-        try {
-            return lockExecutor.execute(PatientMonitoringService.recordLockKeys(query), () -> {
-                T result = patientMonitoringService.withBalanceStatsInTransaction(
-                    query, groups, render);
-                return new Pair<>(StatusCode.OK, result);
-            });
-        } catch (MonitoringRecordPreparer.PreparationFailure e) {
-            return new Pair<>(e.status(), null);
-        }
+        return lockExecutor.execute(PatientMonitoringService.recordLockKeys(query), () ->
+            patientMonitoringService.withBalanceStatsInTransaction(query, groups, render));
     }
 
     private List<NrShortcutBalancesPB> buildShortcutBalances(

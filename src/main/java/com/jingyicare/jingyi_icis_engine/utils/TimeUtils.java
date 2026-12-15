@@ -56,6 +56,10 @@ public class TimeUtils {
         return LocalDateTime.of(9999, 1, 1, 0, 0);
     }
 
+    public static LocalDateTime truncateToMinute(LocalDateTime time) {
+        return time == null ? null : time.withSecond(0).withNano(0);
+    }
+
     public static LocalDateTime truncateToHour(LocalDateTime localDateTime) {
         if (localDateTime == null) return null;
         // 将时间截断到小时，去掉分秒

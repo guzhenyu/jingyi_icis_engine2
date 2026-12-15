@@ -2196,10 +2196,10 @@ message GetPatientMonitoringRecordsReq {
     MonitoringRecordPreparationPB preparation = 6;  // 必传，空对象表示不补写
 }
 
-// 仅控制查询前的补写，关闭补写仍返回已保存的记录。
+// 只控制查询前的补写。关闭后仍返回已有记录，开启与分组不符的开关返回 INVALID_PARAM_VALUE。
 message MonitoringRecordPreparationPB {
-    bool sync_device_data = 1;
-    bool sync_medication_intake = 2;  // 仅计算已有给药执行的入量
+    bool sync_device_data = 1;        // 仅普通观察，含整点近似补齐
+    bool sync_medication_intake = 2;  // 仅出入量，按已有给药执行刷新药液入量
 }
 
 message GetPatientMonitoringRecordsResp {

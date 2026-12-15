@@ -1611,6 +1611,8 @@ COMMENT ON COLUMN patient_monitoring_records.modified_at IS '记录的时间';
 CREATE UNIQUE INDEX idx_pmr_pid_param_code_effective_time
 ON patient_monitoring_records (pid, monitoring_param_code, effective_time)
 WHERE is_deleted = FALSE;
+CREATE INDEX idx_pmr_history_by_code_time
+    ON patient_monitoring_records (pid, monitoring_param_code, effective_time);
 
 -- 病人观察时点表
 CREATE TABLE patient_monitoring_time_points (
@@ -2319,6 +2321,8 @@ COMMENT ON COLUMN patient_devices.modified_at IS '最后修改时间';
 CREATE UNIQUE INDEX idx_patient_devices_pid_did_btime
     ON patient_devices (patient_id, device_id, binding_time)
     WHERE is_deleted = false;
+CREATE INDEX idx_patient_devices_active_device_time
+    ON patient_devices (device_id, binding_time) WHERE is_deleted = FALSE;
 
 -- 设备数据表
 CREATE TABLE device_data (
@@ -2345,6 +2349,8 @@ COMMENT ON COLUMN device_data.recorded_str IS '设备数据原始值';
 CREATE INDEX idx_device_data_device_id ON device_data(device_id);
 CREATE INDEX idx_device_data_recorded_at ON device_data(recorded_at);
 CREATE INDEX idx_device_data_device_id_recorded_at ON device_data(device_id, recorded_at);
+CREATE INDEX idx_device_data_dept_bed_time
+    ON device_data (department_id, device_bed_number, recorded_at);
 
 CREATE TABLE device_data_hourly (
     id BIGSERIAL PRIMARY KEY,
@@ -3610,7 +3616,7 @@ CREATE TABLE patient_lis_results (
     external_param_code VARCHAR(255) NOT NULL, -- 外部检验参数编码
     external_param_name VARCHAR(255), -- 外部检验参数名称
     unit VARCHAR(255), -- 单位
-    result_str VARCHAR(255), -- 结果值对应的字符串
+    result_str VARCHAR(1024), -- 结果值对应的字符串
     auth_time TIMESTAMP, -- 结果批准时间
     auth_doctor VARCHAR(255), -- 结果批准者
     notes VARCHAR(255), -- 备注

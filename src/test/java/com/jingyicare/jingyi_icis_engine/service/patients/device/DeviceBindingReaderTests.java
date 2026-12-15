@@ -186,7 +186,7 @@ class DeviceBindingReaderTests extends TestsBase {
         long patientId = insertPatient(DEPT, "01", START);
         int mobileDevice = insertDevice(DEPT, "移动监护仪", null, MONITOR, false);
         int fixedDevice = insertDevice(DEPT, "固定呼吸机", "dev-01", VENTILATOR, false);
-        int otherFixedDevice = insertDevice(DEPT, "固定监护仪", "dev-02", MONITOR, false);
+        int otherFixed = insertDevice(DEPT, "固定监护仪", "dev-02", MONITOR, false);
         insertDevice(OTHER_DEPT, "其他科室监护仪", "dev-02", MONITOR, false);
         LocalDateTime boundAt = START.plusSeconds(17).plusNanos(123_456_000);
         LocalDateTime unboundAt = START.plusMinutes(20).plusSeconds(5);
@@ -198,7 +198,7 @@ class DeviceBindingReaderTests extends TestsBase {
             .containsExactlyInAnyOrder(
                 new DeviceBindingReader.DeviceBindingWindow(mobileDevice, null, boundAt, unboundAt),
                 new DeviceBindingReader.DeviceBindingWindow(fixedDevice, "dev-01", START, null),
-                new DeviceBindingReader.DeviceBindingWindow(otherFixedDevice, "dev-02", START, null));
+                new DeviceBindingReader.DeviceBindingWindow(otherFixed, "dev-02", START, null));
     }
 
     @Test
@@ -248,9 +248,10 @@ class DeviceBindingReaderTests extends TestsBase {
     ) {
         return jdbc.queryForObject("""
             INSERT INTO device_infos (department_id, device_name, device_bed_number, device_type,
-                is_deleted, device_sn, source_mode, source_topology, upstream_device_id, pds_ip_seq)
-            VALUES (?, ?, ?, ?, ?, '', 1, 1, 0, 0) RETURNING id
-            """, Integer.class, department, name, bed, type, deleted);
+                is_deleted, device_sn, source_mode, source_topology, upstream_device_id, pds_ip_seq,
+                modified_at)
+            VALUES (?, ?, ?, ?, ?, '', 1, 1, 0, 0, ?) RETURNING id
+            """, Integer.class, department, name, bed, type, deleted, START.minusHours(1));
     }
 
     private long insertBinding(

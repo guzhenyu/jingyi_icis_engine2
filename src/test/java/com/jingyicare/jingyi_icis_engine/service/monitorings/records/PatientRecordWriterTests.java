@@ -62,6 +62,24 @@ class PatientRecordWriterTests extends TestsBase {
         SecurityContextHolder.clearContext();
     }
 
+    @Test
+    void manualValuesUseTheMinuteForWritingAndCheckingDuplicates() {
+        long pid = seedPatient(664);
+        AddPatientMonitoringRecordReq req = AddPatientMonitoringRecordReq.newBuilder()
+            .setPid(pid).setDeptId(DEPT).setParamCode("test_param1_in")
+            .setValue(GenericValuePB.newBuilder().setFloatVal(70))
+            .setRecordedAtIso8601(TimeUtils.toIso8601StringWithNanos(
+                time.plusSeconds(59).plusNanos(999_999_000), "UTC")).build();
+
+        assertThat(service.addPatientMonitoringRecord(ProtoUtils.protoToJson(req))
+            .getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(write(Operation.ADD, pid, 0, 90))
+            .isEqualTo(StatusCode.PATIENT_MONITORING_RECORD_ALREADY_EXISTS_VALUE);
+        assertThat(records.findByPidAndIsDeletedFalse(pid)).singleElement()
+            .satisfies(row -> assertThat(row.getEffectiveTime()).isEqualTo(time));
+        assertSingleValue(pid, 70);
+    }
+
     @ParameterizedTest
     @EnumSource(Operation.class)
     void failedInvalidationRollsBackManualRecordAndHistoryThenAllowsRetry(Operation operation) {

@@ -1,5 +1,7 @@
 # getPatientMonitoringRecords 整点设备数据近似补齐需求
 
+> 本文保留整点近似的原始需求。现行实现见[监护记录读写 · 设备同步](../monitoring/监护记录读写.md#设备同步)。设备值统一来自 `device_data`，普通参数的非整点自定义时点只取同一分钟内归属有效的最早样本。下文涉及衍生表和旧采集入口的方案已停用。
+
 ## 背景
 
 当前 `PatientMonitoringService.getPatientMonitoringRecords` 在 `sync_device_data = true` 时，会通过 `DeviceDataFetcher.fetch()` 同步设备数据。

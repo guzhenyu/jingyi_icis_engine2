@@ -34,6 +34,7 @@ import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.PatientRecordWriter;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
@@ -66,26 +67,23 @@ public class MedicationIntakeService {
         this.settingsStore = settingsStore;
     }
 
-    /**
-     * 将指定患者的用药入量写入观察项记录。已完成的执行优先使用持久化统计，
-     * 进行中的执行按有效动作计算，再按观察项和小时汇总。调用方须持患者用药锁及监护记录锁。
-     */
+    // 出入量查询按当前时刻补写药液，调用方持有患者用药锁及监护记录锁。
     @Transactional(propagation = Propagation.MANDATORY)
-    public List<PatientMonitoringRecord> getPatientMedMonitoringRecords(
-        Long patientId, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
-        String accountId
+    public void refreshMedicationIntake(
+        long patientId, String deptId, RecordTimeRange range, String accountId
     ) {
-        return rebuildPatientMedMonitoringRecords(
-            patientId, deptId, startUtc, endUtc, TimeUtils.getNowUtc(), accountId);
+        rebuildMedicationIntake(patientId, deptId, range, TimeUtils.getNowUtc(), accountId);
     }
 
-    // 查询补写和执行变更后的重算均加入调用方事务，后续汇总失败时一同回滚。
+    // 执行变更后使用派生事务确定的截止时刻，与清除旧药液和重建出入量统计共同回滚。
     @Transactional(propagation = Propagation.MANDATORY)
-    public List<PatientMonitoringRecord> rebuildPatientMedMonitoringRecords(
-        Long patientId, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
+    public void rebuildMedicationIntake(
+        long patientId, String deptId, RecordTimeRange range,
         LocalDateTime calcTimeUtc, String accountId
     ) {
         Objects.requireNonNull(calcTimeUtc, "calcTimeUtc");
+        LocalDateTime startUtc = range.startUtc();
+        LocalDateTime endUtc = range.endExclusiveUtc();
         Map<Long, MedicationExecutionRecord> recordMap = new HashMap<>();
         for (MedicationExecutionRecord record :
             exeRecordRepo.findInProgressRecordsByPatientId(patientId, endUtc)) {
@@ -96,7 +94,7 @@ public class MedicationIntakeService {
             recordMap.put(record.getId(), record);
         }
         recordMap.values().removeIf(record -> record.getStartTime().isAfter(calcTimeUtc));
-        if (recordMap.isEmpty()) return new ArrayList<>();
+        if (recordMap.isEmpty()) return;
 
         Set<Long> orderGroupIds = recordMap.values().stream()
             .map(MedicationExecutionRecord::getMedicationOrderGroupId).collect(Collectors.toSet());
@@ -201,9 +199,8 @@ public class MedicationIntakeService {
             }
         }
 
-        // 构建返回结果
+        // 按编码和整点写入，随后由出入量读取流程统一取得落库后的实际记录。
         LocalDateTime nowUtc = TimeUtils.getNowUtc();
-        List<PatientMonitoringRecord> monitoringRecords = new ArrayList<>();
         for (Map.Entry<String, Map<LocalDateTime, Double>> entry : paramVolMap.entrySet()) {
             final String paramCode = entry.getKey();
             if (paramCode == null) continue;
@@ -214,33 +211,28 @@ public class MedicationIntakeService {
 
             for (Map.Entry<LocalDateTime, Double> timeVolEntry : timeVolMap.entrySet()) {
                 final LocalDateTime statsTime = timeVolEntry.getKey();
-                if ((statsTime.isEqual(startUtc) || statsTime.isAfter(startUtc))
-                    && statsTime.isBefore(endUtc)
-                ) {
-                    final Double consumedMl = timeVolEntry.getValue();
-                    GenericValuePB valuePb = ValueMetaUtils.getValue(paramMeta, consumedMl);
-                    String valueStr = ValueMetaUtils.extractAndFormatParamValue(valuePb, paramMeta);
+                if (!range.contains(statsTime)) continue;
+                final Double consumedMl = timeVolEntry.getValue();
+                GenericValuePB valuePb = ValueMetaUtils.getValue(paramMeta, consumedMl);
+                String valueStr = ValueMetaUtils.extractAndFormatParamValue(valuePb, paramMeta);
 
-                    PatientMonitoringRecord record = PatientMonitoringRecord.builder()
-                        .pid(patientId)
-                        .deptId(deptId)
-                        .monitoringParamCode(paramCode)
-                        .effectiveTime(statsTime)
-                        .paramValue(ProtoUtils.encodeMonitoringValue(
-                            MonitoringValuePB.newBuilder().setValue(valuePb).build()
-                        ))
-                        .paramValueStr(valueStr)
-                        .unit(paramMeta.getUnit())
-                        .source("medication")
-                        .modifiedBy(accountId)
-                        .modifiedAt(nowUtc)
-                        .build();
-                    record = recordWriter.saveMedicationRecord(record);
-                    if (record != null) monitoringRecords.add(record);
-                }
+                PatientMonitoringRecord record = PatientMonitoringRecord.builder()
+                    .pid(patientId)
+                    .deptId(deptId)
+                    .monitoringParamCode(paramCode)
+                    .effectiveTime(statsTime)
+                    .paramValue(ProtoUtils.encodeMonitoringValue(
+                        MonitoringValuePB.newBuilder().setValue(valuePb).build()
+                    ))
+                    .paramValueStr(valueStr)
+                    .unit(paramMeta.getUnit())
+                    .source("medication")
+                    .modifiedBy(accountId)
+                    .modifiedAt(nowUtc)
+                    .build();
+                recordWriter.saveMedicationRecord(record);
             }
         }
-        return monitoringRecords;
     }
 
     public Boolean isRouteContinuous(String deptId, String routeCode) {

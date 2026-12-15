@@ -169,8 +169,10 @@ public class MedicationIntakeRefreshService {
         if (cutoffExclusive.isBefore(range.endExclusiveUtc())) {
             range = new RecordTimeRange(range.startUtc(), cutoffExclusive);
         }
-        patMonService.refreshBalanceGroupRecordStats(pid, refresh.getDeptId(), range,
-            calcTimeUtc, prepared.days(), refresh.getGroupsList(), accountId);
+        intakeService.rebuildMedicationIntake(
+            pid, refresh.getDeptId(), range, calcTimeUtc, accountId);
+        patMonService.rebuildBalanceStatsForMedication(pid, refresh.getDeptId(), range,
+            prepared.days(), refresh.getGroupsList(), accountId);
     }
 
     public record IntakeRefreshPlan(

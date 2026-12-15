@@ -4,7 +4,7 @@ import java.util.Objects;
 
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.DeptMonitoringSettingsPB;
 
-/** 普通观察的设备整点近似仅覆盖请求时段。 */
+/** 普通参数的设备整点近似仅覆盖请求时段。 */
 public record ObservationQuery(RecordQueryContext context, RecordTimeRange requestRange) {
     public ObservationQuery {
         Objects.requireNonNull(context);

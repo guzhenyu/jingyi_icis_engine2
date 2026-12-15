@@ -114,7 +114,8 @@ class PatientReaderTests extends TestsBase {
         assertThat(history.entries()).containsExactly(
             new BedHistoryEntry("HIS-OLD", "设备-HIS-OLD", "显示-HIS-OLD", START,
                 SWITCH_TYPE_NORMAL),
-            new BedHistoryEntry("HIS-MISSING", "", "", START.plusDays(1), SWITCH_TYPE_NORMAL));
+            new BedHistoryEntry("HIS-MISSING", "", "", START.plusDays(1),
+                SWITCH_TYPE_NORMAL, null));
         assertThat(history.endUtc()).isNull();
     }
 
@@ -169,6 +170,7 @@ class PatientReaderTests extends TestsBase {
         return bedRepo.save(BedConfig.builder()
             .departmentId(deptId).hisBedNumber(hisBedNumber)
             .deviceBedNumber("设备-" + hisBedNumber).displayBedNumber(displayBedNumber)
+            .modifiedAt(START)
             .bedType(BED_TYPE_FIXED).isDeleted(false).build());
     }
 

@@ -55,8 +55,13 @@ class MedicationCatalogTests extends TestsBase {
     void prepare() {
         jdbc.execute("""
             CREATE UNIQUE INDEX IF NOT EXISTS uq_medication_catalog_active_identity
-            ON medication_catalog (code, name, spec, company) NULLS NOT DISTINCT
-            WHERE is_deleted = false
+            ON medication_catalog (code, name, spec, company)
+            WHERE is_deleted = false AND company IS NOT NULL
+            """);
+        jdbc.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_medication_catalog_active_identity_no_company
+            ON medication_catalog (code, name, spec)
+            WHERE is_deleted = false AND company IS NULL
             """);
         jdbc.update("INSERT INTO rbac_accounts(account_id, account_name) VALUES (?, ?)",
             NURSE, NURSE);

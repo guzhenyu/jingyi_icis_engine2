@@ -13,6 +13,7 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringGr
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringGroupsResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringRecordsReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientMonitoringRecordsResp;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.MonitoringRecordPreparationPB;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
@@ -20,9 +21,9 @@ import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordPreparer;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceQuery;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.ObservationQuery;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordQueryContext;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientService;
 import com.jingyicare.jingyi_icis_engine.service.reports.MonitoringReportGenerator;
 import com.jingyicare.jingyi_icis_engine.service.reports.MonitoringReportRequest;
@@ -93,6 +94,9 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
     }
 
     private GetPatientMonitoringRecordsReq recordsRequest(MonitoringReportRequest request) {
+        MonitoringRecordPreparationPB preparation = request.isBalanceReport()
+            ? RecordQueryContext.MEDICATION_ONLY
+            : MonitoringRecordPreparationPB.getDefaultInstance();
         return GetPatientMonitoringRecordsReq.newBuilder()
             .setPid(request.getPid())
             .setDeptId(request.getDeptId())
@@ -101,7 +105,7 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
                 request.getQueryStartUtc(), "UTC"))
             .setQueryEndIso8601(TimeUtils.toIso8601StringWithNanos(
                 request.getQueryEndUtc(), "UTC"))
-            .setPreparation(MonitoringRecordPreparer.MEDICATION_ONLY)
+            .setPreparation(preparation)
             .build();
     }
 
@@ -150,21 +154,17 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
         List<String> keys, Supplier<GetPatientMonitoringRecordsResp> collectRecords,
         Function<GetPatientMonitoringRecordsResp, Pair<StatusCode, Integer>> render
     ) {
-        try {
-            return lockExecutor.execute(keys, () -> {
-                GetPatientMonitoringRecordsResp records = collectRecords.get();
-                if (records.getRt().getCode() != StatusCode.OK_VALUE) {
-                    return new MonitoringReportResult(records.getRt(), 0);
-                }
-                Pair<StatusCode, Integer> result = render.apply(records);
-                if (result.getFirst() != StatusCode.OK) return error(result.getFirst());
-                return new MonitoringReportResult(
-                    ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.OK),
-                    result.getSecond());
-            });
-        } catch (MonitoringRecordPreparer.PreparationFailure e) {
-            return error(e.status());
-        }
+        return lockExecutor.execute(keys, () -> {
+            GetPatientMonitoringRecordsResp records = collectRecords.get();
+            if (records.getRt().getCode() != StatusCode.OK_VALUE) {
+                return new MonitoringReportResult(records.getRt(), 0);
+            }
+            Pair<StatusCode, Integer> result = render.apply(records);
+            if (result.getFirst() != StatusCode.OK) return error(result.getFirst());
+            return new MonitoringReportResult(
+                ReturnCodeUtils.getReturnCode(statusCodeMsgs, StatusCode.OK),
+                result.getSecond());
+        });
     }
 
     private MonitoringReportResult error(StatusCode statusCode) {

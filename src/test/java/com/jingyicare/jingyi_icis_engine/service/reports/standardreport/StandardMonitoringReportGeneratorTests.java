@@ -1,11 +1,13 @@
 package com.jingyicare.jingyi_icis_engine.service.reports.standardreport;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -38,7 +40,6 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordPreparer;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceQuery;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.ObservationQuery;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordQueryContext;
@@ -52,7 +53,7 @@ import com.jingyicare.jingyi_icis_engine.utils.Pair;
 
 class StandardMonitoringReportGeneratorTests {
     @Test
-    void preparesBothMonitoringLayoutsBeforeLockingAndBuildingTheReport() {
+    void preparesObservationLayoutsBeforeTakingOnlyTheMonitoringLock() {
         LocalDateTime start = observationStart;
         PatientRecord patient = new PatientRecord();
         patient.setId(42L);
@@ -63,7 +64,7 @@ class StandardMonitoringReportGeneratorTests {
         List<MonitoringGroupBetaPB> recordGroups =
             List.of(MonitoringGroupBetaPB.newBuilder().setId(20).build());
         ObservationQuery query = new ObservationQuery(
-            context, new RecordTimeRange(start, start.plusHours(4)));
+            observationContext, new RecordTimeRange(start, start.plusHours(4)));
         GetPatientMonitoringRecordsResp recordResponse =
             GetPatientMonitoringRecordsResp.newBuilder().setRt(ok).build();
         when(metadata.getPatientMonitoringGroupsForNursingReport(observationGroups))
@@ -79,10 +80,7 @@ class StandardMonitoringReportGeneratorTests {
             .thenReturn(new Pair<>(StatusCode.OK, 90));
         TransactionStatus transaction = new SimpleTransactionStatus();
         when(transactionManager.getTransaction(any())).thenReturn(transaction);
-        String medicationKey = LockKeys.medicationOrderGroup(context.pid());
-        String monitoringKey = LockKeys.patientMonitoringRecord(context.pid());
-        when(jdbcTemplate.queryForObject(anyString(), eq(String.class), eq(medicationKey)))
-            .thenReturn(medicationKey);
+        String monitoringKey = LockKeys.patientMonitoringRecord(observationContext.pid());
         when(jdbcTemplate.queryForObject(anyString(), eq(String.class), eq(monitoringKey)))
             .thenReturn(monitoringKey);
 
@@ -95,12 +93,13 @@ class StandardMonitoringReportGeneratorTests {
         order.verify(records).prepareObservationQuery(observationRecords);
         order.verify(records).loadObservationGroups(query, MonEnums.GROUP_TYPE_MONITORING);
         order.verify(transactionManager).getTransaction(any());
-        order.verify(jdbcTemplate).queryForObject(anyString(), eq(String.class), eq(medicationKey));
         order.verify(jdbcTemplate).queryForObject(anyString(), eq(String.class), eq(monitoringKey));
         order.verify(records).collectObservationInTransaction(query, recordGroups);
         order.verify(renderer).generateMonitoringReport(
             "report.pdf", start, false, patient, headerLayout, recordResponse);
         order.verify(transactionManager).commit(transaction);
+        verify(jdbcTemplate, never()).queryForObject(anyString(), eq(String.class),
+            eq(LockKeys.medicationOrderGroup(observationContext.pid())));
         verifyNoInteractions(statsDayWindowResolver, patientService);
     }
 
@@ -127,6 +126,7 @@ class StandardMonitoringReportGeneratorTests {
             .setPreparation(medicationOnly).build();
         List<MonitoringGroupBetaPB> layout =
             List.of(MonitoringGroupBetaPB.newBuilder().setId(20).build());
+        RecordQueryContext context = new RecordQueryContext(42L, "icu", "admin", medicationOnly);
         BalanceQuery query = BalanceQuery.forStatsDay(context, dayWindow);
         PatientMonMetaService.BalanceGroups recordGroups =
             new PatientMonMetaService.BalanceGroups(layout, layout);
@@ -199,28 +199,26 @@ class StandardMonitoringReportGeneratorTests {
     }
 
     @Test
-    void rollsBackPreparationFailureBeforeReturningStatusToReportCaller() {
+    void rollsBackAndSkipsRenderingWhenObservationReadFails() {
         LocalDateTime start = observationStart;
         ObservationQuery query = new ObservationQuery(
-            context, new RecordTimeRange(start, start.plusHours(4)));
+            observationContext, new RecordTimeRange(start, start.plusHours(4)));
         when(metadata.getPatientMonitoringGroupsForNursingReport(observationGroups)).thenReturn(
             GetPatientMonitoringGroupsResp.newBuilder().setRt(ok).build());
         when(records.prepareObservationQuery(observationRecords))
             .thenReturn(new Pair<>(StatusCode.OK, query));
         when(records.loadObservationGroups(query, MonEnums.GROUP_TYPE_MONITORING))
             .thenReturn(List.of());
-        when(records.collectObservationInTransaction(query, List.of()))
-            .thenThrow(new MonitoringRecordPreparer.PreparationFailure(
-                StatusCode.PATIENT_NOT_FOUND));
+        IllegalStateException failure = new IllegalStateException("读取观察项失败");
+        when(records.collectObservationInTransaction(query, List.of())).thenThrow(failure);
         TransactionStatus transaction = new SimpleTransactionStatus();
         when(transactionManager.getTransaction(any())).thenReturn(transaction);
-        for (String key : List.of(LockKeys.medicationOrderGroup(42L),
-                LockKeys.patientMonitoringRecord(42L))) {
-            when(jdbcTemplate.queryForObject(anyString(), eq(String.class), eq(key)))
-                .thenReturn(key);
-        }
-        MonitoringReportResult result = createGenerator().generate(observationReport(null));
-        assertThat(result.getReturnCode().getCode()).isEqualTo(StatusCode.PATIENT_NOT_FOUND_VALUE);
+        String monitoringKey = LockKeys.patientMonitoringRecord(observationContext.pid());
+        when(jdbcTemplate.queryForObject(anyString(), eq(String.class), eq(monitoringKey)))
+            .thenReturn(monitoringKey);
+
+        assertThatThrownBy(() -> createGenerator().generate(observationReport(null)))
+            .isSameAs(failure);
         verify(transactionManager).rollback(transaction);
         verifyNoInteractions(renderer);
     }
@@ -277,8 +275,8 @@ class StandardMonitoringReportGeneratorTests {
     private final MonitoringRecordPreparationPB medicationOnly =
         MonitoringRecordPreparationPB.newBuilder()
             .setSyncDeviceData(false).setSyncMedicationIntake(true).build();
-    private final RecordQueryContext context =
-        new RecordQueryContext(42L, "icu", "admin", medicationOnly);
+    private final RecordQueryContext observationContext = new RecordQueryContext(
+        42L, "icu", "admin", MonitoringRecordPreparationPB.getDefaultInstance());
     private final GetPatientMonitoringGroupsReq observationGroups =
         GetPatientMonitoringGroupsReq.newBuilder()
             .setPid(42L).setDeptId("icu").setGroupType(MonEnums.GROUP_TYPE_MONITORING)
@@ -289,7 +287,7 @@ class StandardMonitoringReportGeneratorTests {
             .setPid(42L).setDeptId("icu").setGroupType(MonEnums.GROUP_TYPE_MONITORING)
             .setQueryStartIso8601("2025-09-18T08:00:12.345678901Z")
             .setQueryEndIso8601("2025-09-18T12:00:12.345678901Z")
-            .setPreparation(medicationOnly).build();
+            .setPreparation(observationContext.preparation()).build();
     private final PatientMonMetaService metadata = mock(PatientMonMetaService.class);
     private final PatientMonitoringService records = mock(PatientMonitoringService.class);
     private final MonitoringReportService renderer = mock(MonitoringReportService.class);

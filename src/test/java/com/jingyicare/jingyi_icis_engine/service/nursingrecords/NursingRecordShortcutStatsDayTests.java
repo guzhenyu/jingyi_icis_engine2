@@ -2,6 +2,10 @@ package com.jingyicare.jingyi_icis_engine.service.nursingrecords;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -11,9 +15,11 @@ import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.util.AopTestUtils;
 
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecordStatsDaily;
@@ -45,6 +51,9 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonMapper;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.device.DeviceRecordCollector;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientTubeService;
 import com.jingyicare.jingyi_icis_engine.service.tubes.TubeService;
@@ -83,6 +92,11 @@ class NursingRecordShortcutStatsDayTests extends TestsBase {
 
         // 请求时间的 UTC 日期仍是前一天，且所选日期的统计起点为 08:00。
         List<NrShortcutBalancesPB> rows = shortcuts(pid, at(DAY, 6));
+        MedicationIntakeService intake = AopTestUtils.getUltimateTargetObject(medication);
+        verify(intake).refreshMedicationIntake(
+            eq(pid), eq(DEPT_ID), eq(new RecordTimeRange(start, end)), anyString());
+        DeviceRecordCollector collector = AopTestUtils.getUltimateTargetObject(deviceCollector);
+        verifyNoInteractions(collector);
         assertThat(rows).extracting(row ->
             TimeUtils.fromIso8601String(row.getEffectiveTimeIso8601(), "UTC"))
             .containsExactly(start, lastHour);
@@ -221,4 +235,6 @@ class NursingRecordShortcutStatsDayTests extends TestsBase {
     @Autowired private MonitoringParamRepository monitoringParams;
     @Autowired private PatientMonitoringRecordRepository records;
     @Autowired private PatientMonitoringRecordStatsDailyRepository dailyStats;
+    @SpyBean private MedicationIntakeService medication;
+    @SpyBean private DeviceRecordCollector deviceCollector;
 }

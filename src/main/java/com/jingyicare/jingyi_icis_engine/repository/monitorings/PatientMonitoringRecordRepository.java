@@ -55,14 +55,32 @@ public interface PatientMonitoringRecordRepository extends JpaRepository<Patient
         @Param("end") LocalDateTime end
     );
 
-    @Query("SELECT p FROM PatientMonitoringRecord p WHERE p.pid = :pid " +
-        "AND p.monitoringParamCode IN :paramCodes " +
-        "AND p.effectiveTime >= :start AND p.effectiveTime < :end")
-    List<PatientMonitoringRecord> findAllByPidAndParamCodesAndEffectiveTimeRange(
-        @Param("pid") Long pid,
-        @Param("paramCodes") List<String> paramCodes,
-        @Param("start") LocalDateTime start,
+    @Query("""
+        SELECT p FROM PatientMonitoringRecord p
+        WHERE p.pid = :pid AND p.isDeleted = FALSE
+            AND p.effectiveTime >= :start AND p.effectiveTime < :end
+        ORDER BY p.effectiveTime, p.id
+        """)
+    List<PatientMonitoringRecord> findObservationsInTimeOrder(
+        @Param("pid") long pid, @Param("start") LocalDateTime start,
         @Param("end") LocalDateTime end
+    );
+
+    interface RecordedTime {
+        String getParamCode();
+        LocalDateTime getEffectiveTime();
+    }
+
+    // 即使仅有历史版本，设备同步也不能恢复人工已删除的值。
+    @Query("""
+        SELECT DISTINCT p.monitoringParamCode AS paramCode, p.effectiveTime AS effectiveTime
+        FROM PatientMonitoringRecord p
+        WHERE p.pid = :pid AND p.monitoringParamCode IN :codes
+          AND p.effectiveTime >= :start AND p.effectiveTime < :end
+        """)
+    List<RecordedTime> findRecordedTimesIncludingDeleted(
+        @Param("pid") long pid, @Param("codes") Collection<String> codes,
+        @Param("start") LocalDateTime start, @Param("end") LocalDateTime end
     );
 
     @Query("SELECT p FROM PatientMonitoringRecord p WHERE p.pid = :pid " +

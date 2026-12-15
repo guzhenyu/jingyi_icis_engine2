@@ -369,8 +369,7 @@ class PatientMonitoringGroupInitializationTests extends TestsBase {
             .setPid(query.getPid()).setDeptId(query.getDeptId()).setGroupType(query.getGroupType())
             .setQueryStartIso8601(query.getQueryStartIso8601())
             .setQueryEndIso8601(query.getQueryEndIso8601())
-            .setPreparation(MonitoringRecordPreparationPB.newBuilder()
-                .setSyncDeviceData(false).setSyncMedicationIntake(true))
+            .setPreparation(MonitoringRecordPreparationPB.getDefaultInstance())
             .build());
     }
 

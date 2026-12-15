@@ -1,6 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.entity.patients;
 
 import java.time.LocalDateTime;
+
 import jakarta.persistence.*;
 
 import lombok.*;
@@ -44,7 +45,4 @@ public class DeviceData {
 
     @Column(name = "recorded_str")
     private String recordedStr;  // 设备数据原始值
-
-    @Transient
-    private String notes;
 }

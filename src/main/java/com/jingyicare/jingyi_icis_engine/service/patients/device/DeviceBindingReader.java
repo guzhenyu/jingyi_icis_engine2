@@ -117,10 +117,8 @@ public class DeviceBindingReader {
         PatientRecord patient, LocalDateTime startUtc, LocalDateTime endUtc,
         Collection<String> deviceBedNumbers
     ) {
-        long patientId = patient.getId();
-        List<PatientDevice> bindings = new ArrayList<>(
-            listEndedBindings(patientId, startUtc, endUtc));
-        bindings.addAll(listOpenBindings(patientId, endUtc));
+        List<PatientDevice> bindings =
+            bindingRepo.findEffectiveForPatient(patient.getId(), startUtc, endUtc);
         List<DeviceBindingWindow> windows = new ArrayList<>();
         for (PatientDevice binding : bindings) {
             if (binding.getDeviceId() == null || binding.getBindingTime() == null) continue;
@@ -130,11 +128,28 @@ public class DeviceBindingReader {
         if (patient.getAdmissionTime() != null) {
             for (DeviceInfo device : deviceService.findDevicesAtBeds(
                 patient.getDeptId(), deviceBedNumbers)) {
-                windows.add(new DeviceBindingWindow(device.getId(), device.getDeviceBedNumber(),
-                    patient.getAdmissionTime(), null));
+                // 仅固定设备兜底依赖当前配置的修改时间。显式绑定沿用患者绑定区间。
+                LocalDateTime modifiedAt = device.getModifiedAt();
+                if (modifiedAt == null) continue;
+                LocalDateTime from = patient.getAdmissionTime();
+                if (modifiedAt.isAfter(from)) from = modifiedAt;
+                if (from.isBefore(endUtc)) {
+                    windows.add(new DeviceBindingWindow(
+                        device.getId(), device.getDeviceBedNumber(), from, null));
+                }
             }
         }
         return List.copyOf(windows);
+    }
+
+    public List<DeviceBindingWindow> listOtherPatientBindingWindows(
+        long pid, Collection<Integer> deviceIds, LocalDateTime startUtc, LocalDateTime endUtc
+    ) {
+        if (deviceIds.isEmpty()) return List.of();
+        return bindingRepo.findOccupiedByOtherPatients(pid, deviceIds, startUtc, endUtc).stream()
+            .map(row -> new DeviceBindingWindow(
+                row.getDeviceId(), null, row.getStartUtc(), row.getEndUtc()))
+            .toList();
     }
 
     public record DeviceBindingWindow(

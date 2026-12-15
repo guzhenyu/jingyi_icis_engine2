@@ -711,13 +711,13 @@ class MedicationIntakeRescheduleTests extends TestsBase {
         PatientMonitoringService monitoringTarget =
             AopTestUtils.getUltimateTargetObject(monitoringService);
         doAnswer(call -> {
-            // 暂停在持有患者观察记录锁、尚未重算入量的位置。
+            // 暂停在入量已重建、汇总尚未写回的位置，患者监护记录锁应仍然有效。
             attempts.incrementAndGet();
             rebuilding.countDown();
             assertThat(resume.await(15, TimeUnit.SECONDS)).isTrue();
             return call.callRealMethod();
-        }).when(monitoringTarget).refreshBalanceGroupRecordStats(
-            eq(patientId), eq(DEPT_ID), any(), any(), anyList(), anyList(), any());
+        }).when(monitoringTarget).rebuildBalanceStatsForMedication(
+            eq(patientId), eq(DEPT_ID), any(), anyList(), anyList(), any());
 
         ExecutorService threads =
             new DelegatingSecurityContextExecutorService(Executors.newFixedThreadPool(2),

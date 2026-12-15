@@ -13,4 +13,7 @@ public record RecordQueryContext(
         Objects.requireNonNull(accountId);
         Objects.requireNonNull(preparation);
     }
+
+    public static final MonitoringRecordPreparationPB MEDICATION_ONLY =
+        MonitoringRecordPreparationPB.newBuilder().setSyncMedicationIntake(true).build();
 }

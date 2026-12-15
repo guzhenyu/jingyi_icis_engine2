@@ -177,11 +177,14 @@ public class PatientReader {
         }
 
         BedConfig currentBed = findBed(patient).orElse(null);
+        // 最后一段依赖当前床位配置。缺少修改时间时保留住床事实，禁止按该配置补采。
+        LocalDateTime samplingStart = currentBed == null ? null : currentBed.getModifiedAt();
+        if (samplingStart != null && samplingStart.isBefore(startUtc)) samplingStart = startUtc;
         entries.add(new BedHistoryEntry(
             patient.getHisBedNumber(),
             currentBed == null ? "" : currentBed.getDeviceBedNumber(),
             currentBed == null ? "" : currentBed.getDisplayBedNumber(),
-            startUtc, SWITCH_TYPE_NORMAL));
+            startUtc, SWITCH_TYPE_NORMAL, samplingStart));
         return new BedHistory(List.copyOf(entries), patient.getDischargeTime());
     }
 
@@ -199,8 +202,17 @@ public class PatientReader {
         String deviceBedNumber,
         String displayBedNumber,
         LocalDateTime startUtc,
-        Integer switchType
-    ) {}
+        Integer switchType,
+        LocalDateTime samplingStartUtc
+    ) {
+        // 历史快照已保存当时的设备床号。换床记录的修改时间不代表住床起点。
+        public BedHistoryEntry(
+            String hisBedNumber, String deviceBedNumber, String displayBedNumber,
+            LocalDateTime startUtc, Integer switchType
+        ) {
+            this(hisBedNumber, deviceBedNumber, displayBedNumber, startUtc, switchType, startUtc);
+        }
+    }
 
     private final PatientRecordRepository patientRepo;
     private final PatientBedHistoryRepository bedHistoryRepo;

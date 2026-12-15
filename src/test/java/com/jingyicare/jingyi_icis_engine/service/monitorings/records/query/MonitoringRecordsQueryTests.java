@@ -12,7 +12,6 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.MonitoringRecordPreparationPB;
@@ -90,26 +89,25 @@ class MonitoringRecordsQueryTests {
     }
 
     @ParameterizedTest
-    @CsvSource({"false, false", "false, true", "true, false", "true, true"})
-    void onlyBalanceLocksTheReportAndOnlyMedicationSyncLocksOrders(
-        boolean syncDevice, boolean syncMedication
-    ) {
+    @ValueSource(booleans = {false, true})
+    void locksBindingsOrMedicationOnlyForTheRequestedSync(boolean sync) {
         long pid = 42L;
-        MonitoringRecordPreparationPB preparation = MonitoringRecordPreparationPB.newBuilder()
-            .setSyncDeviceData(syncDevice).setSyncMedicationIntake(syncMedication).build();
-        RecordQueryContext context = new RecordQueryContext(pid, "icu", "admin", preparation);
         RecordTimeRange range = new RecordTimeRange(START, END);
-        ObservationQuery observation = new ObservationQuery(context, range);
-        BalanceQuery balance = new BalanceQuery(context, range, List.of());
+        RecordQueryContext observation = new RecordQueryContext(pid, "icu", "admin",
+            MonitoringRecordPreparationPB.newBuilder().setSyncDeviceData(sync).build());
+        RecordQueryContext balance = new RecordQueryContext(pid, "icu", "admin",
+            MonitoringRecordPreparationPB.newBuilder().setSyncMedicationIntake(sync).build());
 
         String records = LockKeys.patientMonitoringRecord(pid);
         String orders = LockKeys.medicationOrderGroup(pid);
         String report = LockKeys.patientNursingReport(pid);
-        assertThat(PatientMonitoringService.recordLockKeys(observation))
-            .containsExactlyInAnyOrderElementsOf(syncMedication
-                ? List.of(records, orders) : List.of(records));
-        assertThat(PatientMonitoringService.recordLockKeys(balance))
-            .containsExactlyInAnyOrderElementsOf(syncMedication
+        ObservationQuery observationQuery = new ObservationQuery(observation, range);
+        assertThat(PatientMonitoringService.recordLockKeys(observationQuery))
+            .containsExactlyInAnyOrderElementsOf(sync
+                ? List.of(records, LockKeys.patientDeviceBindings(pid)) : List.of(records));
+        BalanceQuery query = new BalanceQuery(balance, range, List.of());
+        assertThat(PatientMonitoringService.recordLockKeys(query))
+            .containsExactlyInAnyOrderElementsOf(sync
                 ? List.of(records, orders, report) : List.of(records, report));
     }
 
