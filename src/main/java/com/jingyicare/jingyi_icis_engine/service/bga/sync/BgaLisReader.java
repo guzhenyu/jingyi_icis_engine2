@@ -3,6 +3,7 @@ package com.jingyicare.jingyi_icis_engine.service.bga.sync;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -20,6 +21,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringP
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.service.bga.meta.BgaMetaMapper;
 import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaMinute;
+import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaValue;
 import com.jingyicare.jingyi_icis_engine.service.bga.sync.BgaCandidate.Detail;
 import com.jingyicare.jingyi_icis_engine.service.lis.LisMapper;
 import com.jingyicare.jingyi_icis_engine.service.lis.PatientLisReader;
@@ -33,6 +35,12 @@ import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 @Slf4j
 @RequiredArgsConstructor
 class BgaLisReader {
+    static final class InvalidMapping extends IllegalArgumentException {
+        InvalidMapping(String code) {
+            super("请修复 LIS 血气参数 " + code + " 的字典配置，本次同步已取消");
+        }
+    }
+
     Map<BgaMinute, BgaCandidate> read(
         PatientRecord patient, Map<Integer, String> items,
         Map<String, List<String>> resultMappings, LocalDateTime start, LocalDateTime end
@@ -40,18 +48,19 @@ class BgaLisReader {
         Map<String, List<Integer>> categories = new LinkedHashMap<>();
         items.forEach((id, code) ->
             categories.computeIfAbsent(code, ignored -> new ArrayList<>()).add(id));
-        List<PatientLisItemPB> reports = lis.readMappedReports(
-            patient.getHisPatientId(), start, end, categories.keySet(), resultMappings.keySet());
-        if (reports.isEmpty()) return Map.of();
-
-        Set<String> codes = reports.stream()
-            .flatMap(report -> report.getResultsList().stream())
-            .map(PatientLisResultPB::getExternalParamCode)
-            .distinct()
-            .flatMap(code -> resultMappings.getOrDefault(code, List.of()).stream())
-            .collect(Collectors.toSet());
+        // 查空也可能触发撤回，先核实所有有效映射的目标字典，包括本次没有结果的参数。
+        Set<String> codes = resultMappings.values().stream().flatMap(List::stream)
+            .collect(Collectors.toCollection(LinkedHashSet::new));
         Map<String, MonitoringParamPB> params =
             monitoring.getMonitoringParams(patient.getDeptId(), codes);
+        for (String code : codes) {
+            MonitoringParamPB param = params.get(code);
+            if (param == null || !BgaValue.supported(param.getValueMeta())) {
+                throw new InvalidMapping(code);
+            }
+        }
+        List<PatientLisItemPB> reports = lis.readMappedReports(
+            patient.getHisPatientId(), start, end, categories.keySet(), resultMappings.keySet());
 
         // 保留 LIS 按报告时间、报告 ID 的查询顺序，时间相同选后一份。
         Map<BgaMinute, BgaCandidate> selected = new LinkedHashMap<>();
@@ -90,13 +99,8 @@ class BgaLisReader {
             if (codes == null) continue;
             for (String code : codes) {
                 MonitoringParamPB param = params.get(code);
-                if (param == null) {
-                    log.warn("缺少 LIS 血气参数字典，编码 {}", code);
-                    continue;
-                }
                 GenericValuePB value = ValueMetaUtils.toGenericValue(text, param.getValueMeta());
-                if (value == null || !Float.isFinite(value.getFloatVal())
-                    || !Double.isFinite(value.getDoubleVal())) {
+                if (!BgaValue.matches(value, param.getValueMeta())) {
                     log.warn("LIS 血气数值无法转换，参数编码 {}", code);
                     continue;
                 }

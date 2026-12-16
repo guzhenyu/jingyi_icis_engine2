@@ -337,6 +337,7 @@
     status_code_msg: "观察记录无法导入血气，本次同步已取消"
     status_code_msg: "报告作废状态已变更，请重新加载后再保存"
     status_code_msg: "报告作废状态配置异常，请联系管理员检查"
+    status_code_msg: "血气记录已变更或缺少版本，本次操作未生效，请刷新后重新核对"
     units {
         unit: {
             id: 1

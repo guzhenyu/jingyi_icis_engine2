@@ -241,6 +241,8 @@ class ConfigPbtxtTests {
             .contains("重新加载");
         assertThat(builder.getStatusCodeMsg(StatusCode.LIS_VOIDED_STATUS_INVALID_VALUE))
             .contains("报告作废状态配置异常");
+        assertThat(builder.getStatusCodeMsg(StatusCode.BGA_WRITE_VERSION_MISMATCH_VALUE))
+            .contains("血气记录", "操作未生效", "刷新");
         assertThat(builder.getStatusCodeMsg(StatusCode.ACCOUNT_DEPARTMENT_DUPLICATE_VALUE))
             .isEqualTo("账号科室不能重复");
         assertThat(StatusCode.ACCOUNT_NOT_FOUND_VALUE).isEqualTo(3);

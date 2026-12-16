@@ -10,6 +10,7 @@ import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -18,6 +19,8 @@ import org.springframework.transaction.annotation.Transactional;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TypeEnumPB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaMinute;
 import com.jingyicare.jingyi_icis_engine.service.bga.sync.BgaCandidate.Detail;
 import com.jingyicare.jingyi_icis_engine.service.bga.sync.BgaObservationReader.InvalidObservation;
@@ -121,12 +124,71 @@ class BgaObservationReaderTests extends TestsBase {
         GenericValuePB one = GenericValuePB.newBuilder().setFloatVal(1).build();
         MonitoringValuePB multi = MonitoringValuePB.newBuilder().addValues(one).build();
         // 损坏、缺单值、多选、同时存在单值及多选，均不能生成血气。
-        return List.of("!", "", ProtoUtils.encodeMonitoringValue(multi),
+        return List.of("!", "", single(Float.NaN), single(Float.POSITIVE_INFINITY),
+            single(Float.NEGATIVE_INFINITY), ProtoUtils.encodeMonitoringValue(multi),
+            ProtoUtils.encodeMonitoringValue(MonitoringValuePB.newBuilder()
+                .setValue(GenericValuePB.newBuilder().setStrVal("7.43%")).build()),
+            ProtoUtils.encodeMonitoringValue(MonitoringValuePB.newBuilder()
+                .setValue(one.toBuilder().setStrVal("1")).build()),
             ProtoUtils.encodeMonitoringValue(multi.toBuilder().setValue(one).build()));
     }
 
     @Test
+    void numericTextPreservesTheSeparateRawTextAndSupportsZeroAndNegativeValues() {
+        String f = ProtoUtils.encodeMonitoringValue(MonitoringValuePB.newBuilder()
+            .setValue(GenericValuePB.newBuilder().setStrVal("-1.25")).build());
+        String zero = ProtoUtils.encodeMonitoringValue(MonitoringValuePB.newBuilder()
+            .setValue(GenericValuePB.newBuilder().setStrVal("0.00")).build());
+        observation(patient.getId(), HIDDEN, START, NOW, f, "原文 -1.250", "manual", false);
+        observation(patient.getId(), SHOWN, START, NOW, zero, "0.00", "manual", false);
+        assertThat(reader.read(patient, 1, START, END, NOW).values()).singleElement()
+            .satisfies(row -> assertThat(row.details()).containsExactly(
+                new Detail(HIDDEN, encodedValue(-1.25f), "原文 -1.250"),
+                new Detail(SHOWN, "", "0.00")));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "INT32, +2147483647, 2147483648",
+        "INT64, -9223372036854775808, -9223372036854775809",
+        "FLOAT, 1.25e-2, 1e39",
+        "DOUBLE, -1.125e25, 1e309"
+    })
+    void parsesNumericTextInTheTargetRangeOnly(TypeEnumPB type, String valid, String invalid) {
+        ValueMetaPB meta = ValueMetaPB.newBuilder().setValueType(type).build();
+        jdbc.update("INSERT INTO dept_monitoring_params (dept_id, code, type_pb) VALUES (?, ?, ?)",
+            DEPT, SHOWN, ProtoUtils.encodeValueMeta(meta));
+        String value = ProtoUtils.encodeMonitoringValue(MonitoringValuePB.newBuilder()
+            .setValue(GenericValuePB.newBuilder().setStrVal(valid)).build());
+        observation(patient.getId(), SHOWN, START, NOW, value, valid, "manual", false);
+        GenericValuePB converted = switch (type) {
+            case INT32 -> GenericValuePB.newBuilder().setInt32Val(Integer.MAX_VALUE).build();
+            case INT64 -> GenericValuePB.newBuilder().setInt64Val(Long.MIN_VALUE).build();
+            case FLOAT -> GenericValuePB.newBuilder().setFloatVal(0.0125f).build();
+            case DOUBLE -> GenericValuePB.newBuilder().setDoubleVal(-1.125e25).build();
+            default -> throw new AssertionError(type);
+        };
+        assertThat(reader.read(patient, 1, START, END, NOW).values()).singleElement()
+            .satisfies(row -> assertThat(row.details()).containsExactly(
+                new Detail(SHOWN, ProtoUtils.encodeGenericValue(converted), valid)));
+        int second = 0;
+        for (String text : List.of(invalid, "1e-500", "NaN", "Infinity", "0x10", "-1 mmol/L")) {
+            String encoded = ProtoUtils.encodeMonitoringValue(MonitoringValuePB.newBuilder()
+                .setValue(GenericValuePB.newBuilder().setStrVal(text)).build());
+            // 不从格式化原文 7 取值。异常项即使在最后一分钟也会取消整个读取。
+            observation(patient.getId(), SHOWN, END.plusSeconds(second++), NOW, encoded,
+                "7", "manual", false);
+            assertThatThrownBy(() -> reader.read(patient, 1, START, END, NOW))
+                .isInstanceOf(InvalidObservation.class).hasMessageContaining(SHOWN);
+        }
+    }
+
+    @Test
     void acceptsSingleValueLargerThanTheOldEncodedLimit() {
+        // 科室的有效字典覆盖全局 FLOAT，原文按 STRING 保存。
+        jdbc.update("INSERT INTO dept_monitoring_params (dept_id, code, type_pb) VALUES (?, ?, ?)",
+            DEPT, SHOWN, ProtoUtils.encodeValueMeta(
+                ValueMetaPB.newBuilder().setValueType(TypeEnumPB.STRING).build()));
         GenericValuePB value = GenericValuePB.newBuilder().setStrVal("字".repeat(200)).build();
         String encoded = ProtoUtils.encodeMonitoringValue(MonitoringValuePB.newBuilder()
             .setValue(value).build());

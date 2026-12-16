@@ -67,7 +67,8 @@ class BgaReviewConcurrencyTests extends TestsBase {
     @Test
     void deletionWhileReviewWaitsNeverResurrectsTheRecord() throws Exception {
         int code = reviewAfterChange(() -> assertThat(writer.delete(second.id(), second.pid(),
-            new CurrentAccount("editor", "editor", "修改人"))).isEqualTo(StatusCode.OK));
+            second.version(), new CurrentAccount("editor", "editor", "修改人")))
+            .isEqualTo(StatusCode.OK));
         assertThat(code).isEqualTo(StatusCode.PATIENT_BGA_RECORD_NOT_FOUND_VALUE);
         assertThat(jdbc.queryForObject("""
             SELECT r.is_deleted AND d.is_deleted FROM patient_bga_records r

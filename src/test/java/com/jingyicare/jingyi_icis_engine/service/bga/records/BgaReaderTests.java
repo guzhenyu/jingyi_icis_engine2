@@ -29,6 +29,8 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaResultPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.PatientBgaRecordPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TimedGenericValuePB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TypeEnumPB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.testutils.ValueMetaTestUtils;
@@ -77,6 +79,47 @@ class BgaReaderTests extends TestsBase {
             assertThat(zero.getValueStr()).isEqualTo("0");
         });
         assertNoBackfill(last);
+    }
+
+    @Test
+    void wrongTypeAndNonFiniteHistoryAreNotShownOrScoredAsZero() {
+        long wrong = record(START, 1);
+        GenericValuePB text = GenericValuePB.newBuilder().setStrVal("7.43").build();
+        detail(wrong, CODE, ProtoUtils.encodeGenericValue(text), "07.430");
+        detail(wrong, OTHER, "", "0.0");
+        detail(record(START.plusSeconds(5), 1), CODE, ProtoUtils.encodeGenericValue(
+            GenericValuePB.newBuilder().setFloatVal(Float.NaN).build()), "NaN");
+        detail(record(START.plusSeconds(10), 1), CODE, VALUE, "7.40");
+
+        List<PatientBgaRecord> records = reader.pageRecords(pid, START, LAST);
+        GetPatientBgaRecordsResp page = pageResponse(records);
+        assertThat(page.getRecord(2).getBgaResultList()).singleElement().satisfies(zero -> {
+            assertThat(zero.getParamCode()).isEqualTo(OTHER);
+            assertThat(zero.getValueStr()).isEqualTo("0");
+        });
+        assertThat(page.getRecord(1).getBgaResultList()).isEmpty();
+        assertThat(reader.fetchArterialBgaRecords(pid, DEPT, CODE, START, LAST).getSecond())
+            .extracting(TimedGenericValuePB::getValueStr).containsExactly("7.40");
+
+        // 原始事实仍可追溯，不把错类型的文本拆成浮点零写入快照。
+        StatsDayWindow day = window(0, 1);
+        BgaResultPB saved = reader.readSnapshots(pid, List.of(day))
+            .get(day).getFirst().getBgaResult(0);
+        assertThat(saved.getValueStr()).isEqualTo("07.430");
+        assertThat(saved.getValue()).isEqualTo(text);
+    }
+
+    @Test
+    void textDictionaryCanDisplayTextButCannotProduceANumericScore() {
+        jdbc.update("INSERT INTO dept_monitoring_params (dept_id, code, type_pb) VALUES (?, ?, ?)",
+            DEPT, CODE, ProtoUtils.encodeValueMeta(
+                ValueMetaPB.newBuilder().setValueType(TypeEnumPB.STRING).build()));
+        detail(record(START, 1), CODE, ProtoUtils.encodeGenericValue(
+            GenericValuePB.newBuilder().setStrVal("待复查").build()), "待复查");
+        assertThat(pageResponse(reader.pageRecords(pid, START, LAST)).getRecord(0)
+            .getBgaResult(0).getValueStr()).isEqualTo("待复查");
+        assertThat(reader.fetchArterialBgaRecords(pid, DEPT, CODE, START, LAST).getSecond())
+            .isEmpty();
     }
 
     @Test

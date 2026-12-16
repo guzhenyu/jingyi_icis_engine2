@@ -17,6 +17,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.PatientBgaRecordPB
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TimedGenericValuePB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
@@ -62,7 +63,7 @@ public final class BgaMapper {
             MonitoringParamPB param = params.get(detail.getMonitoringParamCode());
             if (param == null) continue;
             GenericValuePB value = ProtoUtils.decodeGenericValue(detail.getParamValue());
-            if (value == null) continue;
+            if (!BgaValue.matches(value, param.getValueMeta())) continue;
             page.addBgaResult(BgaResultPB.newBuilder()
                 .setId(detail.getId())
                 .setParamCode(detail.getMonitoringParamCode())
@@ -74,12 +75,15 @@ public final class BgaMapper {
     }
 
     /** 评分保留本地分钟顺序及保存时原文。 */
-    static List<TimedGenericValuePB> toTimedGenericValues(ResultSet rs, String zoneId)
-        throws SQLException {
+    static List<TimedGenericValuePB> toTimedGenericValues(
+        ResultSet rs, String zoneId, ValueMetaPB meta
+    ) throws SQLException {
         List<TimedGenericValuePB> values = new ArrayList<>();
         while (rs.next()) {
             GenericValuePB value = ProtoUtils.decodeGenericValue(rs.getString("param_value"));
-            if (value == null) continue;
+            // 评分因子使用单精度数值，避免字符串、布尔值和溢出值参与比较。
+            if (!BgaValue.matches(value, meta)
+                || !Float.isFinite(ValueMetaUtils.convertToFloat(value, meta))) continue;
             values.add(TimedGenericValuePB.newBuilder()
                 .setRecordedAtIso8601(minute(rs.getObject("effective_time",
                     LocalDateTime.class), zoneId))

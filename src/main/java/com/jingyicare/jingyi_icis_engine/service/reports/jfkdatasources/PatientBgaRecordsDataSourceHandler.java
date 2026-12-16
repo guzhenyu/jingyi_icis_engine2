@@ -33,6 +33,7 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.repository.bga.BgaParamRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaReader;
+import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaValue;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
@@ -230,9 +231,7 @@ public class PatientBgaRecordsDataSourceHandler extends AbstractJfkDataSourceHan
         }
         // 默认数值 0 的 PB 编码是空串，缺失或损坏的值由解码器识别。
         GenericValuePB value = ProtoUtils.decodeGenericValue(detail.getParamValue());
-        if (value == null) {
-            return "";
-        }
+        if (!BgaValue.matches(value, param.getValueMeta())) return "";
         return ValueMetaUtils.extractAndFormatParamValue(value, param.getValueMeta());
     }
 

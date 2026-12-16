@@ -21,6 +21,7 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.ReviewPatientBgaRecord
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.PatientBgaRecordPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.GenericResp;
+import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.bga.meta.BgaMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaMinute;
@@ -109,7 +110,11 @@ public class BgaService {
         long pid = input.getPid();
         if (pid <= 0) return addError(StatusCode.PATIENT_NOT_FOUND);
         LocalDateTime time = BgaMinute.parse(input.getEffectiveTimeIso8601());
-        BgaRecordWriter.Added added = locks.add(pid, () -> writer.add(input, time, account));
+        BgaRecordWriter.Added added = locks.add(pid, () -> writer.add(input, time, account),
+            new BgaRecordWriter.Added(StatusCode.PATIENT_NOT_FOUND, 0));
+        if (added.status() == StatusCode.UNEXPECTED_BGA_PARAM_CODE) {
+            return AddPatientBgaRecordResp.newBuilder().setRt(invalidManualParameter()).build();
+        }
         return AddPatientBgaRecordResp.newBuilder()
             .setRt(config.getReturnCode(added.status())).setId(added.id()).build();
     }
@@ -125,13 +130,14 @@ public class BgaService {
         if (account == null) return response(StatusCode.ACCOUNT_NOT_FOUND);
         PatientBgaRecordPB input = req.getRecord();
         if (input.getPid() <= 0) return response(StatusCode.PATIENT_NOT_FOUND);
+        if (req.getExpectedVersion().isBlank()) {
+            return response(StatusCode.BGA_WRITE_VERSION_MISMATCH);
+        }
         LocalDateTime time = BgaMinute.parse(input.getEffectiveTimeIso8601());
         StatusCode result = locks.edit(input.getId(), input.getPid(), input.getBgaResultCount() > 0,
-            () -> writer.update(input, time, account), null);
+            () -> writer.update(input, time, req.getExpectedVersion(), account), null);
         if (result == StatusCode.UNEXPECTED_BGA_PARAM_CODE) {
-            return ReturnCodeUtils.genericResponse(ReturnCodeUtils.getReturnCode(
-                config.getConfig().getText().getStatusCodeMsgList(), result,
-                "包含当前科室不可编辑的血气参数，本次未保存。请重新加载页面后核对"));
+            return ReturnCodeUtils.genericResponse(invalidManualParameter());
         }
         if (result != null) return response(result);
         if (patients.findById(input.getPid()).isEmpty()) {
@@ -150,8 +156,13 @@ public class BgaService {
         }
         CurrentAccount account = users.getCurrentAccount();
         if (account == null) return response(StatusCode.ACCOUNT_NOT_FOUND);
+        if (req.getExpectedVersion().isBlank()) {
+            return response(StatusCode.BGA_WRITE_VERSION_MISMATCH);
+        }
         long id = req.getId();
-        return response(locks.byId(id, pid -> writer.delete(id, pid, account), StatusCode.OK));
+        return response(locks.byId(id,
+            pid -> writer.delete(id, pid, req.getExpectedVersion(), account),
+            StatusCode.PATIENT_BGA_RECORD_NOT_FOUND));
     }
 
     public GenericResp reviewPatientBgaRecords(String json) {
@@ -185,6 +196,12 @@ public class BgaService {
                 "本批未审核，请刷新后重新核对"));
         }
         return response(result);
+    }
+
+    private ReturnCode invalidManualParameter() {
+        return ReturnCodeUtils.getReturnCode(config.getConfig().getText().getStatusCodeMsgList(),
+            StatusCode.UNEXPECTED_BGA_PARAM_CODE,
+            "包含当前科室不可编辑的血气参数，本次未保存。请重新加载页面后核对");
     }
 
     private GetPatientBgaRecordsResp queryError(StatusCode code) {

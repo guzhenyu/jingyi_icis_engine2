@@ -81,7 +81,8 @@ public class PatientBgaRecordsDataSourceHandlerTests {
             detail(11L, 101L, "bga_po2", "", encodedIntValue(86)),
             detail(12L, 101L, "missing", "ignored", ""),
             detail(13L, 101L, "bga_lac", "", encodedIntValue(0)),
-            detail(14L, 101L, "bga_bad", "", "!")
+            detail(14L, 101L, "bga_bad", "", "!"),
+            detail(15L, 101L, "bga_wrong", "", encodedIntValue(5))
         );
         when(ctx.reader.readReport(10001L, monStartUtc, monEndUtc))
             .thenReturn(new BgaReader.Report(List.of(record), Map.of(101L, details)));
@@ -93,7 +94,8 @@ public class PatientBgaRecordsDataSourceHandlerTests {
             "bga_ph", param("bga_ph", "pH", valueMeta(TypeEnumPB.STRING)),
             "bga_po2", param("bga_po2", "氧分压", valueMeta(TypeEnumPB.INT32)),
             "bga_lac", param("bga_lac", "乳酸", valueMeta(TypeEnumPB.INT32)),
-            "bga_bad", param("bga_bad", "损坏", valueMeta(TypeEnumPB.INT32))
+            "bga_bad", param("bga_bad", "损坏", valueMeta(TypeEnumPB.INT32)),
+            "bga_wrong", param("bga_wrong", "类型不符", valueMeta(TypeEnumPB.FLOAT))
         ));
         when(ctx.accountRepo.findByIdInAndIsDeletedFalse(any())).thenReturn(List.of(
             account(101L, "张护士", SIGNATURE_PNG),

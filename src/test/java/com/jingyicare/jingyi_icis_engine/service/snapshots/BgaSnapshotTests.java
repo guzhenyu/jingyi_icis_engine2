@@ -28,8 +28,10 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.PatientBgaRecordPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
+import com.jingyicare.jingyi_icis_engine.repository.bga.PatientBgaRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaRecordLocks;
 import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaRecordWriter;
+import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaReviewVersion;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
@@ -129,6 +131,7 @@ class BgaSnapshotTests extends TestsBase {
         throws Exception {
         long id = record(utc(DAY, 9));
         assertIds(read(1, false, DAY).getFirst(), id);
+        String version = BgaReviewVersion.of(records.findById(id).orElseThrow(), List.of());
         CompletableFuture<List<PatientSnapshotPB>> pending = locks.byId(id, owner -> {
             int holder = jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class);
             CompletableFuture<List<PatientSnapshotPB>> request =
@@ -138,8 +141,8 @@ class BgaSnapshotTests extends TestsBase {
                     WHERE datname = current_database() AND ? = ANY(pg_blocking_pids(pid))
                     AND query LIKE '%app_transaction_locks%')
                 """, Boolean.class, holder));
-            assertThat(writer.delete(id, owner, new CurrentAccount("editor", "editor", "修改人")))
-                .isEqualTo(StatusCode.OK);
+            assertThat(writer.delete(id, owner, version,
+                new CurrentAccount("editor", "editor", "修改人"))).isEqualTo(StatusCode.OK);
             return request;
         }, null);
         assertIds(pending.get(10, TimeUnit.SECONDS).getFirst());
@@ -218,6 +221,7 @@ class BgaSnapshotTests extends TestsBase {
     @Autowired private SnapshotService service;
     @Autowired private BgaRecordLocks locks;
     @Autowired private BgaRecordWriter writer;
+    @Autowired private PatientBgaRecordRepository records;
     @Autowired private JdbcTemplate jdbc;
     private long pid;
 }

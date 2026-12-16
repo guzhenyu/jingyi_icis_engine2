@@ -19,11 +19,11 @@ import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.bga.meta.BgaMetaMapper;
 import com.jingyicare.jingyi_icis_engine.service.bga.meta.BgaSourceService;
 import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaMinute;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.utils.ReturnCodeUtils;
-import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 
 /** 在患者及科室锁内读取一个来源。先完成全部校验，再区分替换、撤回和保留。 */
 @Service
@@ -49,11 +49,15 @@ public class BgaSyncService {
 
         Map<BgaMinute, BgaCandidate> selected;
         if (source.fromLis()) {
-            if (StrUtils.isBlank(patient.getHisPatientId())) {
+            if (BgaMetaMapper.normalizeCode(patient.getHisPatientId()) == null) {
                 return Plan.rejected(config.getReturnCode(StatusCode.BGA_SYNC_HIS_ID_MISSING));
             }
             try {
                 selected = lis.read(patient, source.items(), source.results(), start, end);
+            } catch (BgaLisReader.InvalidMapping e) {
+                return Plan.rejected(ReturnCodeUtils.getReturnCode(
+                    config.getConfig().getText().getStatusCodeMsgList(),
+                    StatusCode.UNEXPECTED_BGA_PARAM_CODE, e.getMessage()));
             } catch (SettingsStore.DecodeException e) {
                 return Plan.rejected(config.getReturnCode(StatusCode.LIS_VOIDED_STATUS_INVALID));
             }

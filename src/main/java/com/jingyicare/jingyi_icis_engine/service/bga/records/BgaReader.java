@@ -25,6 +25,7 @@ import com.jingyicare.jingyi_icis_engine.repository.bga.PatientBgaRecordReposito
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
+import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 
 /** 仅读已保存的主记录和明细，沿用调用方的事务。同步和补录由页面入口组织。 */
 @Service
@@ -76,9 +77,13 @@ public class BgaReader {
     ) {
         MonitoringParamPB param = metadata.getMonitoringParam(deptId, bgaCode);
         if (param == null) return null;
+        ValueMetaPB meta = param.getValueMeta();
+        if (!BgaValue.supported(meta) || !ValueMetaUtils.isNumber(meta)) {
+            return new Pair<>(meta, List.of());
+        }
         List<TimedGenericValuePB> values = queries.arterial(pid, bgaCode, start, end,
-            rs -> BgaMapper.toTimedGenericValues(rs, config.getZoneId()));
-        return new Pair<>(param.getValueMeta(), values);
+            rs -> BgaMapper.toTimedGenericValues(rs, config.getZoneId(), meta));
+        return new Pair<>(meta, values);
     }
 
     /** 报表仍需账号解析签名。主表与明细来自同一条 SQL，保留原始时间与原值。 */

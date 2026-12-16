@@ -5,6 +5,7 @@ import static org.awaitility.Awaitility.await;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -23,12 +24,16 @@ import org.springframework.security.concurrent.DelegatingSecurityContextExecutor
 import org.springframework.security.core.context.SecurityContextHolder;
 
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddPatientBgaRecordReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DeletePatientBgaRecordReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaResultPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.PatientBgaRecordPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TypeEnumPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
+import com.jingyicare.jingyi_icis_engine.repository.bga.PatientBgaRecordDetailRepository;
+import com.jingyicare.jingyi_icis_engine.repository.bga.PatientBgaRecordRepository;
+import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaReviewVersion;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
@@ -45,10 +50,10 @@ class BgaEditConcurrencyTests extends TestsBase {
     void prepare() {
         SecurityContextHolder.getContext().setAuthentication(
             new UsernamePasswordAuthenticationToken("admin", null, List.of()));
-        pid = jdbc.queryForObject("""
-            INSERT INTO patient_records (dept_id, his_mrn, admission_time)
-            VALUES (?, ?, ?) RETURNING id
-            """, Long.class, CURRENT, CURRENT, TIME.minusDays(1));
+        jdbc.update("""
+            INSERT INTO patient_records (id, dept_id, his_mrn, admission_time)
+            VALUES (?, ?, ?, ?)
+            """, pid, CURRENT, CURRENT, TIME.minusDays(1));
         // 患者已经转科，旧记录、审核和两项结果都还在，两个科室各开放其中一项。
         id = jdbc.queryForObject("""
             INSERT INTO patient_bga_records (pid, dept_id, bga_category_id, effective_time,
@@ -75,8 +80,11 @@ class BgaEditConcurrencyTests extends TestsBase {
     void cleanup() {
         pool.close();
         SecurityContextHolder.clearContext();
-        jdbc.update("DELETE FROM patient_bga_record_details WHERE record_id = ?", id);
-        jdbc.update("DELETE FROM patient_bga_records WHERE id = ?", id);
+        jdbc.update("""
+            DELETE FROM patient_bga_record_details WHERE record_id IN
+                (SELECT id FROM patient_bga_records WHERE pid = ?)
+            """, pid);
+        jdbc.update("DELETE FROM patient_bga_records WHERE pid = ?", pid);
         jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", pid);
         jdbc.update("DELETE FROM patient_nursing_reports WHERE pid = ?", pid);
         jdbc.update("DELETE FROM patient_records WHERE id = ?", pid);
@@ -93,7 +101,8 @@ class BgaEditConcurrencyTests extends TestsBase {
     void hidingAParameterWhileEditWaitsRejectsBothReplacementAndClear(boolean clear)
         throws Exception {
         List<String> before = state();
-        int status = whileWaiting(change(VISIBLE, clear), () -> assertThat(jdbc.update("""
+        int status = whileWaiting(LockKeys.bgaParam(CURRENT),
+            () -> edit(change(VISIBLE, clear)), () -> assertThat(jdbc.update("""
             UPDATE bga_params SET enabled = false WHERE dept_id = ? AND monitoring_param_code = ?
             """, CURRENT, VISIBLE)).isOne());
         assertThat(status).isEqualTo(StatusCode.UNEXPECTED_BGA_PARAM_CODE_VALUE);
@@ -102,8 +111,8 @@ class BgaEditConcurrencyTests extends TestsBase {
 
     @Test
     void transferWhileWaitingReplansAllThreeLocksForTheNewDepartment() throws Exception {
-        int status = whileWaiting(change(LEGACY, false), () -> jdbc.update(
-            "UPDATE patient_records SET dept_id = ? WHERE id = ?", PREVIOUS, pid));
+        int status = whileWaiting(LockKeys.bgaParam(CURRENT), () -> edit(change(LEGACY, false)),
+            this::transfer);
         assertThat(status).isEqualTo(StatusCode.OK_VALUE);
         assertThat(activeValue(LEGACY)).isEqualTo("7.5");
         // 三个锁行均为首次创建。相同的 xmin 验证它们来自同一次成功提交。
@@ -185,10 +194,55 @@ class BgaEditConcurrencyTests extends TestsBase {
         assertThat(state()).isEqualTo(before);
     }
 
-    private int whileWaiting(BgaResultPB result, Runnable update) throws Exception {
-        Future<Integer> pending = locks.execute(List.of(LockKeys.bgaParam(CURRENT)), () -> {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void hiddenDetailChangeWhileWaitingInvalidatesBothEditAndDelete(boolean delete)
+        throws Exception {
+        String version = currentVersion();
+        String remove = ProtoUtils.protoToJson(DeletePatientBgaRecordReq.newBuilder()
+            .setId(id).setExpectedVersion(version).build());
+        String update = request(id, TIME, version, change(VISIBLE, false));
+        int status = whileWaiting(LockKeys.patientSnapshot(pid),
+            () -> delete ? service.deletePatientBgaRecord(remove).getRt().getCode()
+                : service.updatePatientBgaRecord(update).getRt().getCode(),
+            () -> jdbc.update("""
+                UPDATE patient_bga_record_details SET param_value_str = '0.000'
+                WHERE record_id = ? AND monitoring_param_code = ?
+                """, id, LEGACY));
+        assertThat(status).isEqualTo(StatusCode.BGA_WRITE_VERSION_MISMATCH_VALUE);
+        assertThat(activeValue(VISIBLE)).isEqualTo("0.00");
+        assertThat(activeValue(LEGACY)).isEqualTo("0.000");
+        assertThat(records.findByIdAndIsDeletedFalse(id).orElseThrow().getReviewedAt())
+            .isEqualTo(TIME);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void addRechecksCurrentDepartmentAndVisibilityAfterWaiting(boolean transfer)
+        throws Exception {
+        List<String> before = state();
+        String input = request(0, TIME.plusMinutes(1), "", change(VISIBLE, false));
+        int status = whileWaiting(LockKeys.bgaParam(CURRENT),
+            () -> service.addPatientBgaRecord(input).getRt().getCode(), () -> {
+                if (transfer) {
+                    transfer();
+                } else {
+                    jdbc.update("UPDATE bga_params SET enabled = false WHERE dept_id = ?", CURRENT);
+                }
+            });
+        assertThat(status).isEqualTo(StatusCode.UNEXPECTED_BGA_PARAM_CODE_VALUE);
+        assertThat(state()).isEqualTo(before);
+    }
+
+    private void transfer() {
+        jdbc.update("UPDATE patient_records SET dept_id = ? WHERE id = ?", PREVIOUS, pid);
+    }
+
+    private int whileWaiting(String key, Callable<Integer> action, Runnable update)
+        throws Exception {
+        Future<Integer> pending = locks.execute(List.of(key), () -> {
             int holder = jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class);
-            Future<Integer> request = pool.submit(() -> edit(result));
+            Future<Integer> request = pool.submit(action);
             await().atMost(10, TimeUnit.SECONDS).until(() -> jdbc.queryForObject("""
                 SELECT EXISTS (SELECT 1 FROM pg_stat_activity
                     WHERE datname = current_database() AND wait_event_type = 'Lock'
@@ -206,12 +260,24 @@ class BgaEditConcurrencyTests extends TestsBase {
     }
 
     private int editAt(LocalDateTime time, BgaResultPB... changes) {
+        return service.updatePatientBgaRecord(request(id, time, currentVersion(), changes))
+            .getRt().getCode();
+    }
+
+    private String currentVersion() {
+        return BgaReviewVersion.of(records.findById(id).orElseThrow(),
+            details.findByRecordIdAndIsDeletedFalse(id));
+    }
+
+    private String request(
+        long recordId, LocalDateTime time, String version, BgaResultPB... changes
+    ) {
         PatientBgaRecordPB record = PatientBgaRecordPB.newBuilder()
-            .setPid(pid).setId(id).setBgaCategoryId(1)
+            .setPid(pid).setId(recordId).setBgaCategoryId(1)
             .setEffectiveTimeIso8601(TimeUtils.toIso8601String(time, "UTC"))
             .addAllBgaResult(List.of(changes)).build();
-        return service.updatePatientBgaRecord(ProtoUtils.protoToJson(
-            AddPatientBgaRecordReq.newBuilder().setRecord(record).build())).getRt().getCode();
+        return ProtoUtils.protoToJson(AddPatientBgaRecordReq.newBuilder()
+            .setRecord(record).setExpectedVersion(version).build());
     }
 
     private BgaResultPB change(String code, boolean clear) {
@@ -265,6 +331,9 @@ class BgaEditConcurrencyTests extends TestsBase {
     @Autowired private JdbcTemplate jdbc;
     @Autowired private LockExecutor locks;
     @Autowired private BgaService service;
-    private long pid;
+    @Autowired private PatientBgaRecordRepository records;
+    @Autowired private PatientBgaRecordDetailRepository details;
+    // 使用本组独立的测试患者，参数化用例不消耗共享测试库的患者序列。
+    private final long pid = 9_316_001L;
     private long id;
 }

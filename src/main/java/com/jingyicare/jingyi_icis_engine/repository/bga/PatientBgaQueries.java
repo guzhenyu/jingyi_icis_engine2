@@ -10,6 +10,8 @@ import org.springframework.stereotype.Repository;
 
 import lombok.RequiredArgsConstructor;
 
+import com.jingyicare.jingyi_icis_engine.entity.bga.BgaCategory;
+
 /** 只读已落库的血气主记录及明细。 */
 @Repository
 @RequiredArgsConstructor
@@ -21,11 +23,11 @@ public class PatientBgaQueries {
             SELECT r.effective_time, d.param_value, d.param_value_str
             FROM patient_bga_record_details d
             JOIN patient_bga_records r ON r.id = d.record_id
-            WHERE r.pid = ? AND r.bga_category_id = 1 AND d.monitoring_param_code = ?
+            WHERE r.pid = ? AND r.bga_category_id = ? AND d.monitoring_param_code = ?
               AND NOT r.is_deleted AND NOT d.is_deleted
               AND r.effective_time >= ? AND r.effective_time < ?
             ORDER BY r.effective_time, r.id, d.id
-            """, rows, pid, code, start, end);
+            """, rows, pid, BgaCategory.ARTERIAL_ID, code, start, end);
     }
 
     // 报表的签名与数值来自同一条查询，保留各调用方原有班末边界。

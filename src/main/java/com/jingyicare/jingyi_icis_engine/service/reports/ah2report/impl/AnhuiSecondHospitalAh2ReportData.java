@@ -16,8 +16,6 @@ import com.google.protobuf.ByteString;
 import lombok.*;
 import lombok.extern.slf4j.Slf4j;
 
-import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecord;
-import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecordDetail;
 import com.jingyicare.jingyi_icis_engine.entity.doctors.*;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.entity.nursingrecords.*;
@@ -547,7 +545,6 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
             this.nursingRecords = new ArrayList<>();
             this.nursingScores = new HashMap<>();
             this.tubeDataMap = new HashMap<>();
-            this.bgaKvMap = new HashMap<>();
         }
 
         public LocalDateTime effectiveTime;
@@ -577,7 +574,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         Map<String/*tubeName*/, Map<String, String>> tubeDataMap;
 
         // BGA
-        Map<String, GenericValuePB> bgaKvMap;  // 包含血气分析的各项指标
+        Map<String, String> bgaCells = Map.of();  // 当前分钟选中的单份血气
 
     }
 
@@ -627,6 +624,10 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         if (data == null || !matchesReportDay(data, day)
             || !data.getBalanceExclusionsSha256().equals(rules.digest())
             || !matchesDosePrecision(data, rules.doseDecimalPlaces())) return null;
+        // 旧版已把不同报告的结果拼成文字，不能在缓存上拆分。未打印血气的旧页仍可用。
+        if (!data.getBgaRowsByRecord() && data.getRowBlocksList().stream()
+            .flatMap(row -> row.getWrappedLinesByParamList().stream())
+            .anyMatch(cell -> cell.getCode().startsWith("AH2P_BGA_"))) return null;
 
         Ah2PageData page = new Ah2PageData();
         page.fromProto(data);
@@ -693,10 +694,10 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     ) {
         LocalDateTime midnightUtc = day.window().dayMidnightUtc();
         Map<LocalDateTime, PatientData> patientDataMap = new HashMap<>();
-        getPatientData(ctx, pid, deptId, day, nowUtc, full, patientDataMap);
         LocalDateTime cutOffUtc = nowUtc;
         if (dischargeTimeUtc != null && dischargeTimeUtc.isBefore(nowUtc))
             cutOffUtc = dischargeTimeUtc;
+        getPatientData(ctx, pid, deptId, day, nowUtc, cutOffUtc, full, patientDataMap);
         Set<LocalDateTime> patientDataToDelete = new HashSet<>();
         for (LocalDateTime effectiveTime : patientDataMap.keySet()) {
             if (effectiveTime.isAfter(cutOffUtc)) {
@@ -709,6 +710,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
 
         Ah2PageData ah2PageData = convertToAh2PageData(ctx, patientDataMap, cutOffUtc);
         Ah2PageDataPB ah2PageDataPb = ah2PageData.toProto().toBuilder()
+            .setBgaRowsByRecord(true)
             .setDoseDecimalPlaces(rules.doseDecimalPlaces())
             .setBalanceExclusionsSha256(rules.digest())
             .setBalanceStartUtcIso8601(cacheTime(day.window().balanceStartUtc()))
@@ -728,7 +730,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
 
     private void getPatientData(
         Ah2PdfContext ctx, long pid, String deptId, ReportDay day,
-        LocalDateTime nowUtc, BalanceStats full,
+        LocalDateTime nowUtc, LocalDateTime cutOffUtc, BalanceStats full,
         /* OUT */ Map<LocalDateTime, PatientData> patientDataMap
     ) {
         LocalDateTime shiftStartUtc = day.rowStartUtc();
@@ -753,8 +755,9 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         // 获取护理评分
         getPatientScores(pid, shiftStartUtc, shiftEndUtc, patientDataMap);
 
-        // 获取血气数据
-        getBgaData(pid, shiftStartUtc, shiftEndUtc, patientDataMap);
+        // 先限制可见时间，再按分钟选报告，避免尚未到时的结果挤掉可见报告。
+        LocalDateTime bgaEnd = shiftEndUtc.isBefore(cutOffUtc) ? shiftEndUtc : cutOffUtc;
+        getBgaData(ctx, pid, shiftStartUtc, bgaEnd, patientDataMap);
 
         // 获取管道数据
         getTubeData(pid, shiftStartUtc, shiftEndUtc, patientDataMap);
@@ -1131,26 +1134,13 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     }
 
     private void getBgaData(
-        Long pid, LocalDateTime startUtc, LocalDateTime endUtc,
-        Map<LocalDateTime, PatientData> patientDataMap
+        Ah2PdfContext ctx, Long pid, LocalDateTime startUtc, LocalDateTime endUtc,
+        /* OUT */ Map<LocalDateTime, PatientData> patientDataMap
     ) {
         BgaReader.Report report = bgaReader.readReportInclusive(
             pid, startUtc.plusMinutes(1), endUtc);
-        for (PatientBgaRecord bgaRecord : report.records()) {
-            if (bgaRecord.getEffectiveTime() == null) continue;
-            LocalDateTime effectiveTime = bgaRecord.getEffectiveTime();
-            List<PatientBgaRecordDetail> details = report.detailsByRecord().get(bgaRecord.getId());
-            if (details == null || details.isEmpty()) continue;
-            PatientData patientData = patientDataMap.computeIfAbsent(
-                effectiveTime, k -> new PatientData(effectiveTime)
-            );
-            for (PatientBgaRecordDetail detail : details) {
-                if (StrUtils.isBlank(detail.getMonitoringParamCode())) continue;
-                // 数值 0 的 GenericValuePB 编码为空串，解码失败的值才跳过。
-                GenericValuePB value = ProtoUtils.decodeGenericValue(detail.getParamValue());
-                if (value == null) continue;
-                patientData.bgaKvMap.put(detail.getMonitoringParamCode(), value);
-            }
+        for (Ah2BgaRow row : Ah2BgaRow.select(report, ctx, Ah2BgaRow.ANHUI)) {
+            patientDataMap.computeIfAbsent(row.time(), PatientData::new).bgaCells = row.cells();
         }
     }
 
@@ -1428,28 +1418,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
             ctx, paramMap, patientData.mpKvMap, rowBlock.wrappedLinesByParam);
         paramCountCnt += setMonitoringItem(MP_BODY_POSITION, AH2P_BODY_POSITION,
             ctx, paramMap, patientData.mpKvMap, rowBlock.wrappedLinesByParam);
-        paramCountCnt += setBgaItems(BGA_PH, AH2P_BGA_PH,
-            ctx, paramMap, patientData.bgaKvMap, rowBlock.wrappedLinesByParam);
-        paramCountCnt += setBgaItems(BGA_PCO2, AH2P_BGA_PCO2,
-            ctx, paramMap, patientData.bgaKvMap, rowBlock.wrappedLinesByParam);
-        paramCountCnt += setBgaItems(BGA_PO2, AH2P_BGA_PO2,
-            ctx, paramMap, patientData.bgaKvMap, rowBlock.wrappedLinesByParam);
-        paramCountCnt += setBgaItems(BGA_PO2_FIO2, AH2P_BGA_PO2_FIO2,
-            ctx, paramMap, patientData.bgaKvMap, rowBlock.wrappedLinesByParam);
-        paramCountCnt += setBgaItems(BGA_BE, AH2P_BGA_BE,
-            ctx, paramMap, patientData.bgaKvMap, rowBlock.wrappedLinesByParam);
-        paramCountCnt += setBgaItems(BGA_HCO3, AH2P_BGA_HCO3,
-            ctx, paramMap, patientData.bgaKvMap, rowBlock.wrappedLinesByParam);
-        paramCountCnt += setBgaItems(BGA_SPO2, AH2P_BGA_SPO2,
-            ctx, paramMap, patientData.bgaKvMap, rowBlock.wrappedLinesByParam);
-        paramCountCnt += setBgaItems(BGA_K, AH2P_BGA_K,
-            ctx, paramMap, patientData.bgaKvMap, rowBlock.wrappedLinesByParam);
-        paramCountCnt += setBgaItems(BGA_NA, AH2P_BGA_NA,
-            ctx, paramMap, patientData.bgaKvMap, rowBlock.wrappedLinesByParam);
-        paramCountCnt += setBgaItems(BGA_CL, AH2P_BGA_CL,
-            ctx, paramMap, patientData.bgaKvMap, rowBlock.wrappedLinesByParam);
-        paramCountCnt += setBgaItems(BGA_LAC, AH2P_BGA_LAC,
-            ctx, paramMap, patientData.bgaKvMap, rowBlock.wrappedLinesByParam);
+        paramCountCnt += setBgaItems(ctx, patientData.bgaCells, rowBlock.wrappedLinesByParam);
         paramCountCnt += setTubeData(
             ctx, patientData.tubeDataMap, rowBlock.wrappedLinesByParam);
 
@@ -1903,40 +1872,26 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     }
 
     private int setBgaItems(
-        String bgaCode, String ah2pCode,
-        Ah2PdfContext ctx,
-        Map<String, ValueMetaPB> paramMap,
-        Map<String, GenericValuePB> bgaKvMap,
-        Map<String, List<String>> wrappedLinesByParam /*output param*/
+        Ah2PdfContext ctx, Map<String, String> cells,
+        /* OUT */ Map<String, List<String>> wrappedLinesByParam
     ) {
-        if (StrUtils.isBlank(bgaCode) || StrUtils.isBlank(ah2pCode) || ctx == null ||
-            ctx.colMetaMap == null || paramMap == null || bgaKvMap == null || wrappedLinesByParam == null
-        ) {
-            return 0;
-        }
-        ParamColMetaPB colMeta = ctx.colMetaMap.get(ah2pCode);
-        ValueMetaPB valueMeta = paramMap.get(bgaCode);
-        GenericValuePB gvPb = bgaKvMap.get(bgaCode);
-        if (colMeta == null || valueMeta == null || gvPb == null) {
-            return 0;
-        }
-        String strVal = ValueMetaUtils.extractAndFormatParamValue(gvPb, valueMeta);
-        if (StrUtils.isBlank(strVal)) {
-            return 0;
-        }
-        try {
-            List<String> wrappedLines = JfkPdfUtils.getWrappedLines(
-                ctx.font, ctx.tblTxtStyle.getFontSize(), getBodyTextWidth(ctx, colMeta.getWidth()),
-                ctx.tblTxtStyle.getCharSpacing(), new ArrayList<>(List.of(strVal))
-            );
-            if (wrappedLines != null && !wrappedLines.isEmpty()) {
-                wrappedLinesByParam.put(ah2pCode, wrappedLines);
-                return 1;
+        int count = 0;
+        for (Map.Entry<String, String> cell : cells.entrySet()) {
+            String column = cell.getKey();
+            float width = getBodyTextWidth(ctx, ctx.colMetaMap.get(column).getWidth());
+            try {
+                List<String> lines = JfkPdfUtils.getWrappedLines(
+                    ctx.font, ctx.tblTxtStyle.getFontSize(), width,
+                    ctx.tblTxtStyle.getCharSpacing(), new ArrayList<>(List.of(cell.getValue())));
+                if (lines != null && !lines.isEmpty()) {
+                    wrappedLinesByParam.put(column, lines);
+                    count++;
+                }
+            } catch (Exception e) {
+                log.error("血气护理单列 {} 换行失败", column, e);
             }
-        } catch (Exception e) {
-            log.error("Error wrapping text for param {}: {}", bgaCode, e.getMessage());
         }
-        return 0;
+        return count;
     }
 
     private int setTubeData(

@@ -49,6 +49,7 @@ import com.jingyicare.jingyi_icis_engine.repository.monitorings.MonitoringParamR
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaReviewVersion;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService;
@@ -634,7 +635,7 @@ public class BgaServiceTests extends TestsBase {
         assertThat(bgaService.updatePatientBgaRecord(move).getRt().getCode())
             .isEqualTo(StatusCode.OK_VALUE);
         String remove = ProtoUtils.protoToJson(DeletePatientBgaRecordReq.newBuilder()
-            .setId(third).build());
+            .setId(third).setExpectedVersion(page.getReviewVersionOrThrow(third)).build());
         assertThat(bgaService.deletePatientBgaRecord(remove).getRt().getCode())
             .isEqualTo(StatusCode.OK_VALUE);
         PatientBgaRecord reviewed = patientBgaRecordRepository.findById(first).orElseThrow();
@@ -657,8 +658,8 @@ public class BgaServiceTests extends TestsBase {
         try (ExecutorService pool = new DelegatingSecurityContextExecutorService(
             Executors.newFixedThreadPool(2))) {
             List<Future<Integer>> pending = locks.execute(
-                List.of(LockKeys.patientNursingReport(patient.getId())), () -> {
-                    // 两次提交确实在同一患者业务锁上等待后再放行。
+                List.of(LockKeys.bgaParam(dept)), () -> {
+                    // 参数锁在患者锁之前取得，确认两个请求都已开始等待再放行。
                     int holder = jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class);
                     Future<Integer> left = pool.submit(() ->
                         bgaService.addPatientBgaRecord(first).getRt().getCode());
@@ -769,13 +770,16 @@ public class BgaServiceTests extends TestsBase {
             .setEffectiveTimeIso8601(TimeUtils.toIso8601String(newTime, "UTC"))
             .setBgaResult(0, record.getBgaResult(0).toBuilder()
                 .setValue(GenericValuePB.newBuilder().setFloatVal(12.3f))).build();
+        String version = query(patient, oldTime, oldTime, false).getReviewVersionOrThrow(recordId);
         String otherPatientJson = ProtoUtils.protoToJson(AddPatientBgaRecordReq.newBuilder()
+            .setExpectedVersion(version)
             .setRecord(update.toBuilder().setPid(otherPatient.getId())).build());
         assertThat(bgaService.updatePatientBgaRecord(otherPatientJson).getRt().getCode())
             .isEqualTo(StatusCode.PATIENT_BGA_RECORD_NOT_FOUND_VALUE);
 
         String request = ProtoUtils.protoToJson(
-            AddPatientBgaRecordReq.newBuilder().setRecord(update).build());
+            AddPatientBgaRecordReq.newBuilder().setRecord(update).setExpectedVersion(version)
+                .build());
         // 用生产部分唯一索引验证同参数替换，并用 CHECK 约束模拟新明细写入失败。
         jdbc.execute("""
             CREATE UNIQUE INDEX bga_update_test_active_details
@@ -850,7 +854,13 @@ public class BgaServiceTests extends TestsBase {
     private String manualInput(
         PatientRecord patient, long id, int category, String time, String code, float value
     ) {
-        return ProtoUtils.protoToJson(AddPatientBgaRecordReq.newBuilder()
+        AddPatientBgaRecordReq.Builder request = AddPatientBgaRecordReq.newBuilder();
+        if (id > 0) {
+            request.setExpectedVersion(BgaReviewVersion.of(
+                patientBgaRecordRepository.findById(id).orElseThrow(),
+                patientBgaRecordDetailRepository.findByRecordIdAndIsDeletedFalse(id)));
+        }
+        return ProtoUtils.protoToJson(request
             .setRecord(PatientBgaRecordPB.newBuilder()
                 .setPid(patient.getId()).setId(id).setBgaCategoryId(category)
                 .setEffectiveTimeIso8601(time)

@@ -14,6 +14,8 @@ import java.util.stream.Collectors;
 
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.font.PDType0Font;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ResourceLoader;
@@ -28,6 +30,10 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.PatientBgaRecordPB
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkDataSourcePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkFieldDataPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.Ah2CodeValPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.Ah2PageDataPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.Ah2RowBlockPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.ParamColMetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.TableCommonPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.TextStylePB;
@@ -54,26 +60,57 @@ import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 class BgaNursingReportTests extends TestsBase {
-    @Test
-    void reconcileMonitoringDayWithBothTemplatesCompactReportAndApache() throws IOException {
+    @BeforeEach
+    void prepare() {
         start = TimeUtils.getUtcFromLocalDateTime(DAY.atTime(8, 0), config.getZoneId());
         end = TimeUtils.getUtcFromLocalDateTime(DAY.plusDays(1).atTime(8, 0), config.getZoneId());
         pid = seedPatient(start);
+        for (String code : List.of(BGA_LAC, BGA_PH, BGA_PO2, BGA_PCO2, MP_BLOOD_GLUCOSE)) {
+            int count = jdbc.update("""
+                INSERT INTO monitoring_params
+                    (code, name, type_pb, balance_type, display_order)
+                VALUES (?, '血气测试', ?, 0, 9999) ON CONFLICT (code) DO NOTHING
+                """, code, ProtoUtils.encodeValueMeta(
+                    ValueMetaTestUtils.newValueMetaFloat(1, false)));
+            if (count == 1) inserted.add(code);
+        }
+    }
+
+    @AfterEach
+    void cleanup() {
+        jdbc.update("""
+            DELETE FROM patient_bga_record_details WHERE record_id IN
+                (SELECT id FROM patient_bga_records WHERE pid = ?)
+            """, pid);
+        jdbc.update("DELETE FROM patient_bga_records WHERE pid = ?", pid);
+        jdbc.update("DELETE FROM patient_monitoring_records WHERE pid = ?", pid);
+        jdbc.update("DELETE FROM patient_nursing_reports WHERE pid = ?", pid);
+        jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", pid);
+        jdbc.update("DELETE FROM accounts WHERE account_id = ?", DEPT);
+        jdbc.update("DELETE FROM patient_records WHERE id = ?", pid);
+        jdbc.update("DELETE FROM balance_stats_shifts WHERE dept_id = ?", DEPT);
+        jdbc.update("""
+            DELETE FROM dept_monitoring_group_params WHERE dept_monitoring_group_id IN
+                (SELECT id FROM dept_monitoring_groups WHERE dept_id = ?)
+            """, DEPT);
+        jdbc.update("DELETE FROM dept_monitoring_groups WHERE dept_id = ?", DEPT);
+        jdbc.update("DELETE FROM rbac_departments WHERE dept_id = ?", DEPT);
+        jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?, ?, ?, ?)",
+            LockKeys.deptMonitoringGroup(DEPT), LockKeys.patientSnapshot(pid),
+            LockKeys.patientMonitoringRecord(pid), LockKeys.patientNursingReport(pid),
+            LockKeys.medicationOrderGroup(pid));
+        for (String code : inserted) {
+            jdbc.update("DELETE FROM monitoring_params WHERE code = ?", code);
+        }
+    }
+
+    @Test
+    void reconcileMonitoringDayWithBothTemplatesCompactReportAndApache() throws IOException {
         LocalDateTime minute = start.plusHours(1);
         LocalDateTime earlier = minute.plusSeconds(3);
         LocalDateTime later = minute.plusSeconds(47);
-        List<String> inserted = new ArrayList<>();
         try (PDDocument document = new PDDocument(); InputStream font = resources
             .getResource(properties.getAh2().getFont()).getInputStream()) {
-            for (String code : List.of(BGA_LAC, BGA_PH, BGA_PO2)) {
-                int count = jdbc.update("""
-                    INSERT INTO monitoring_params
-                        (code, name, type_pb, balance_type, display_order)
-                    VALUES (?, '血气', ?, 0, 9999) ON CONFLICT (code) DO NOTHING
-                    """, code, ProtoUtils.encodeValueMeta(
-                        ValueMetaTestUtils.newValueMetaFloat(1, false)));
-                if (count == 1) inserted.add(code);
-            }
             long signed = ph(start, 1, "07.100");
             sign(signed, earlier);
             long damaged = record(start.plusMinutes(1), 1);
@@ -90,37 +127,137 @@ class BgaNursingReportTests extends TestsBase {
             assertApache(earlier, later);
             PDType0Font pdfFont = PDType0Font.load(document, font);
             // 安徽二院按 [班首 + 1 分钟, 班末] 读取，休宁按 [班首, 班末) 读取后按分钟分行。
-            assertPrinted(anhui, pdfFont, List.of(earlier, later, start.plusHours(2), end),
-                List.of(7.3, 7.5, 7.6, 7.4));
-            assertPrinted(xiuning, pdfFont, List.of(start, minute, minute, start.plusHours(2)),
-                List.of(7.1, 7.3, 7.5, 7.6));
+            assertPrinted(anhui, pdfFont, List.of(later, start.plusHours(2), end),
+                List.of(7.5, 7.6, 7.4));
+            assertPrinted(xiuning, pdfFont, List.of(start, minute, start.plusHours(2)),
+                List.of(7.1, 7.5, 7.6));
             assertThat(jdbc.queryForObject("""
                 SELECT recorded_by IS NULL AND recorded_at IS NULL
                 FROM patient_bga_records WHERE id = ?
                 """, Boolean.class, damaged)).isTrue();
-        } finally {
-            jdbc.update("""
-                DELETE FROM patient_bga_record_details WHERE record_id IN
-                    (SELECT id FROM patient_bga_records WHERE pid = ?)
-                """, pid);
-            jdbc.update("DELETE FROM patient_bga_records WHERE pid = ?", pid);
-            jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", pid);
-            jdbc.update("DELETE FROM accounts WHERE account_id = ?", DEPT);
-            jdbc.update("DELETE FROM patient_records WHERE id = ?", pid);
-            jdbc.update("DELETE FROM balance_stats_shifts WHERE dept_id = ?", DEPT);
-            jdbc.update("""
-                DELETE FROM dept_monitoring_group_params WHERE dept_monitoring_group_id IN
-                    (SELECT id FROM dept_monitoring_groups WHERE dept_id = ?)
-                """, DEPT);
-            jdbc.update("DELETE FROM dept_monitoring_groups WHERE dept_id = ?", DEPT);
-            jdbc.update("DELETE FROM rbac_departments WHERE dept_id = ?", DEPT);
-            jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?, ?)",
-                LockKeys.deptMonitoringGroup(DEPT), LockKeys.patientSnapshot(pid),
-                LockKeys.medicationOrderGroup(pid));
-            for (String code : inserted) {
-                jdbc.update("DELETE FROM monitoring_params WHERE code = ?", code);
+        }
+    }
+
+    @Test
+    void bothTemplatesSelectOneWholePrintableRecordPerMinute() throws IOException {
+        LocalDateTime minute = start.plusHours(1);
+        // 动脉优先，手工清空的乳酸不能被同一时刻项目更多的静脉血补回。
+        long arterial = ph(minute, 1, "7.2");
+        detail(arterial, BGA_LAC, "", "0");
+        jdbc.update("UPDATE patient_bga_record_details SET is_deleted = true "
+            + "WHERE record_id = ? AND monitoring_param_code = ?", arterial, BGA_LAC);
+        long venous = ph(minute, 2, "7.6");
+        detail(venous, BGA_LAC, encoded(1.2f), "1.2");
+        String glucose = ProtoUtils.encodeMonitoringValue(MonitoringValuePB.newBuilder()
+            .setValue(GenericValuePB.newBuilder().setFloatVal(6)).build());
+        jdbc.update("""
+            INSERT INTO patient_monitoring_records (pid, dept_id, monitoring_param_code,
+                effective_time, modified_at, param_value, param_value_str, source, is_deleted)
+            VALUES (?, ?, ?, ?, ?, ?, '6', 'manual', false)
+            """, pid, DEPT, MP_BLOOD_GLUCOSE, minute, minute, glucose);
+
+        // 同类别历史冲突。较早报告有两项，包括有效零。较晚报告含非有限和模板外项。
+        LocalDateTime conflict = minute.plusMinutes(1);
+        long earlier = ph(conflict.plusSeconds(3), 1, "7.3");
+        detail(earlier, BGA_LAC, "", "0.00");
+        long later = ph(conflict.plusSeconds(47), 1, "7.5");
+        detail(later, BGA_PO2, encoded(Float.POSITIVE_INFINITY), "异常");
+        detail(later, BGA_PCO2, encoded(30), "30");
+
+        // 无可打印动脉项，其他类别同一时刻且项数相同，选主记录 ID 较大者。
+        LocalDateTime fallback = minute.plusMinutes(2);
+        long invalid = record(fallback, 1);
+        detail(invalid, BGA_PH, ProtoUtils.encodeGenericValue(GenericValuePB.newBuilder()
+            .setStrVal("7.43").build()), "7.43");
+        detail(invalid, BGA_PO2, encoded(Float.NaN), "异常");
+        ph(fallback, 2, "7.1");
+        ph(fallback, 3, "7.4");
+        // 同类别同分钟，第一份仅有 pH，不能把第二份的乳酸拼过去。
+        LocalDateTime sparse = minute.plusMinutes(3);
+        ph(sparse.plusSeconds(3), 1, "7.3");
+        long complete = ph(sparse.plusSeconds(47), 1, "7.5");
+        detail(complete, BGA_LAC, encoded(2.1f), "2.1");
+
+        try (PDDocument document = new PDDocument(); InputStream font = resources
+            .getResource(properties.getAh2().getFont()).getInputStream()) {
+            PDType0Font pdfFont = PDType0Font.load(document, font);
+            for (Ah2ReportDataProvider provider : List.of(anhui, xiuning)) {
+                assertThat(print(provider, pdfFont)).as(provider.variant())
+                    .filteredOn(row -> !row.isSummaryRow && !row.timestamp.isBefore(minute)
+                        && row.timestamp.isBefore(sparse.plusMinutes(1)))
+                    .extracting(row -> new Printed(row.timestamp.withSecond(0),
+                        cell(row, AH2P_BGA_PH), cell(row, AH2P_BGA_LAC), cell(row, AH2P_BGA_PO2),
+                        cell(row, AH2P_BLOOD_GLUCOSE)))
+                    .containsExactly(
+                        new Printed(minute, 7.2, null, null, 6.0),
+                        new Printed(conflict, 7.3, 0.0, null, null),
+                        new Printed(fallback, 7.4, null, null, null),
+                        new Printed(sparse, 7.5, 2.1, null, null));
             }
         }
+        // 评分仍取全部有效动脉原值。字典类型不匹配的历史值不应成为假零。
+        Pair<ReturnCode, DiseaseItemDetailsPB> factor =
+            apache.getApacheFactorDetails(pid, DEPT, "ph", start, end);
+        assertThat(factor.getFirst().getCode()).isZero();
+        assertThat(factor.getSecond().getOrigValueList())
+            .extracting(TimedGenericValuePB::getValueStr)
+            .containsExactly("7.2", "7.3", "7.5", "7.3", "7.5");
+    }
+
+    @Test
+    void oldAnhuiCacheContainingMixedBloodGasCellsIsRecomputedOnce() throws IOException {
+        LocalDateTime minute = start.plusHours(1);
+        ph(minute, 1, "7.2");
+        long venous = ph(minute, 2, "7.6");
+        detail(venous, BGA_LAC, encoded(1.2f), "1.2");
+        LocalDateTime midnight = TimeUtils.getLocalMidnightUtc(start, config.getZoneId());
+        String select = "SELECT data_pb FROM patient_nursing_reports "
+            + "WHERE pid = ? AND effective_time_midnight = ?";
+        try (PDDocument document = new PDDocument(); InputStream font = resources
+            .getResource(properties.getAh2().getFont()).getInputStream()) {
+            PDType0Font pdfFont = PDType0Font.load(document, font);
+            print(anhui, pdfFont);
+            Ah2PageDataPB cached = ProtoUtils.decodeAh2PageData(jdbc.queryForObject(
+                select, String.class, pid, midnight));
+            assertThat(cached.getBgaRowsByRecord()).isTrue();
+            Ah2PageDataPB old = cached.toBuilder().clearBgaRowsByRecord().clearRowBlocks()
+                .addRowBlocks(Ah2RowBlockPB.newBuilder()
+                    .setTsIso8601(TimeUtils.toIso8601String(minute, "UTC"))
+                    .addWrappedLinesByParam(Ah2CodeValPB.newBuilder()
+                        .setCode(AH2P_BGA_PH).addValue("7.6"))
+                    .addWrappedLinesByParam(Ah2CodeValPB.newBuilder()
+                        .setCode(AH2P_BGA_LAC).addValue("1.2"))).build();
+            jdbc.update("""
+                UPDATE patient_nursing_reports SET data_pb = ?
+                WHERE pid = ? AND effective_time_midnight = ?
+                """, ProtoUtils.encodeAh2PageData(old), pid, midnight);
+            String versionQuery = select.replace("data_pb", "xmin::text");
+            String version = null;
+            for (int pass = 0; pass < 2; pass++) {
+                assertThat(print(anhui, pdfFont)).filteredOn(row -> minute.equals(row.timestamp))
+                    .singleElement().satisfies(row -> {
+                        assertThat(cell(row, AH2P_BGA_PH)).isEqualTo(7.2);
+                        assertThat(cell(row, AH2P_BGA_LAC)).isNull();
+                    });
+                String current = jdbc.queryForObject(versionQuery, String.class, pid, midnight);
+                if (pass == 0) version = current;
+                else assertThat(current).isEqualTo(version);
+            }
+        }
+    }
+
+    private record Printed(
+        LocalDateTime minute, Double ph, Double lac, Double po2, Double glucose
+    ) {}
+
+    private Double cell(Ah2PageData.RowBlock row, String column) {
+        List<String> values = row.wrappedLinesByParam.get(column);
+        return values == null ? null : Double.valueOf(values.getFirst());
+    }
+
+    private String encoded(float value) {
+        GenericValuePB result = GenericValuePB.newBuilder().setFloatVal(value).build();
+        return ProtoUtils.encodeGenericValue(result);
     }
 
     private List<PatientBgaRecordPB> assertSnapshot(long boundary) {
@@ -192,22 +329,29 @@ class BgaNursingReportTests extends TestsBase {
             .getSecond().getOrigValueList()).containsExactly(values.get(1));
     }
 
-    private void assertPrinted(
-        Ah2ReportDataProvider provider, PDType0Font font,
-        List<LocalDateTime> times, List<Double> values
+    private List<Ah2PageData.RowBlock> print(
+        Ah2ReportDataProvider provider, PDType0Font font
     ) {
         Ah2PdfContext ctx = new Ah2PdfContext();
         ctx.font = font;
         ctx.tblCommon = TableCommonPB.newBuilder().setWidth(900).setBodyRows(40).build();
         ctx.tblTxtStyle = TextStylePB.newBuilder().setFontSize(8).build();
         ParamColMetaPB column = ParamColMetaPB.newBuilder().setWidth(50).build();
-        ctx.colMetaMap = Map.of(AH2P_BGA_LAC, column, AH2P_BGA_PH, column, AH2P_BGA_PO2, column);
+        ctx.colMetaMap = Map.of(AH2P_BGA_LAC, column, AH2P_BGA_PH, column, AH2P_BGA_PO2, column,
+            AH2P_BLOOD_GLUCOSE, column);
         Pair<ReturnCode, List<Ah2PageData>> result = provider.collectPageData(
             ctx, pid, DEPT, start, end, "1");
         assertThat(result.getFirst().getCode()).as("%s", result.getFirst().getMsg())
             .isEqualTo(StatusCode.OK_VALUE);
-        List<Ah2PageData.RowBlock> rows = result.getSecond().stream()
+        return result.getSecond().stream()
             .flatMap(page -> page.rowBlocks.stream()).toList();
+    }
+
+    private void assertPrinted(
+        Ah2ReportDataProvider provider, PDType0Font font,
+        List<LocalDateTime> times, List<Double> values
+    ) {
+        List<Ah2PageData.RowBlock> rows = print(provider, font);
         assertThat(rows).as(provider.variant())
             .filteredOn(row -> start.plusMinutes(1).equals(row.timestamp))
             .singleElement().satisfies(row -> {
@@ -285,6 +429,7 @@ class BgaNursingReportTests extends TestsBase {
     private static final String SIGNATURE = "data:image/png;base64,"
         + "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lE"
         + "QVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
+    private final List<String> inserted = new ArrayList<>();
     private long pid;
     private LocalDateTime start;
     private LocalDateTime end;

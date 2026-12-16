@@ -11,7 +11,10 @@ public final class BgaMetaMapper {
     private BgaMetaMapper() {}
 
     public static String normalizeCode(String value) {
-        return StrUtils.isBlank(value) ? null : value.trim();
+        // 全角空格、不换行空格等也不能充当 LIS 映射或就诊号。
+        if (StrUtils.isBlank(value) || value.codePoints().allMatch(
+            c -> Character.isWhitespace(c) || Character.isSpaceChar(c))) return null;
+        return value.trim();
     }
 
     public static BgaParamPB toBgaParamPB(BgaParam param, MonitoringParamPB meta) {

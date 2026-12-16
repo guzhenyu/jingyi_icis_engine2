@@ -22,6 +22,7 @@ import com.jingyicare.jingyi_icis_engine.entity.snapshots.PatientSnapshot;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddPatientBgaRecordReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddPatientBgaRecordResp;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DeletePatientBgaRecordReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientBgaRecordsReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientBgaRecordsResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.ReviewPatientBgaRecordsReq;
@@ -151,7 +152,7 @@ class BgaSnapshotInvalidationTests extends TestsBase {
             PatientSnapshotPB untouched = before.get(1);
 
             clock.when(TimeUtils::getNowUtc).thenReturn(NOW.plusSeconds(1));
-            AddPatientBgaRecordResp added = bga.addPatientBgaRecord(manual(0, start, 7.4f));
+            AddPatientBgaRecordResp added = bga.addPatientBgaRecord(manual(0, start, 7.4f, ""));
             assertThat(added.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
             assertMarked(before.getFirst(), NOW.plusSeconds(1));
             clock.when(TimeUtils::getNowUtc).thenReturn(NOW.plusSeconds(2));
@@ -162,7 +163,9 @@ class BgaSnapshotInvalidationTests extends TestsBase {
             });
 
             clock.when(TimeUtils::getNowUtc).thenReturn(NOW.plusSeconds(3));
-            assertThat(bga.updatePatientBgaRecord(manual(added.getId(), end, 0)).getRt().getCode())
+            String version = page(start, false).getReviewVersionOrThrow(added.getId());
+            String move = manual(added.getId(), end, 0, version);
+            assertThat(bga.updatePatientBgaRecord(move).getRt().getCode())
                 .isEqualTo(StatusCode.OK_VALUE);
             assertMarked(original, NOW.plusSeconds(3));
             assertMarked(before.getLast(), NOW.plusSeconds(3));
@@ -265,7 +268,10 @@ class BgaSnapshotInvalidationTests extends TestsBase {
                 (pid, effective_time_midnight, last_processed_at, latest_data_time)
             VALUES (?, ?, ?, ?)
             """, pid, utc(DAY, 0), time, time);
-        String request = "{\"id\":\"" + id + "\"}";
+        // 只取版本，避免首次查询补录干扰删除回滚验证。
+        jdbc.update("UPDATE patient_bga_records SET recorded_by = 'author' WHERE id = ?", id);
+        String request = ProtoUtils.protoToJson(DeletePatientBgaRecordReq.newBuilder()
+            .setId(id).setExpectedVersion(page(time, false).getReviewVersionOrThrow(id)).build());
         String state = sourceAndReport();
         jdbc.execute("""
             ALTER TABLE patient_snapshots ADD CONSTRAINT reject_bga_mark
@@ -310,14 +316,14 @@ class BgaSnapshotInvalidationTests extends TestsBase {
                 TimeUtils.toIso8601StringWithSeconds(changed, "UTC")).build());
     }
 
-    private String manual(long id, LocalDateTime time, float value) {
+    private String manual(long id, LocalDateTime time, float value, String version) {
         PatientBgaRecordPB record = PatientBgaRecordPB.newBuilder()
             .setPid(pid).setId(id).setBgaCategoryId(1)
             .setEffectiveTimeIso8601(TimeUtils.toIso8601String(time, "UTC"))
             .addBgaResult(BgaResultPB.newBuilder().setParamCode(CODE)
                 .setValue(GenericValuePB.newBuilder().setFloatVal(value))).build();
-        return ProtoUtils.protoToJson(
-            AddPatientBgaRecordReq.newBuilder().setRecord(record).build());
+        return ProtoUtils.protoToJson(AddPatientBgaRecordReq.newBuilder().setRecord(record)
+            .setExpectedVersion(version).build());
     }
 
     private GetPatientBgaRecordsResp page(LocalDateTime time, boolean sync) {

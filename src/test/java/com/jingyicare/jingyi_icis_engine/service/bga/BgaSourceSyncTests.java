@@ -26,6 +26,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecord;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddPatientBgaRecordReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DeletePatientBgaRecordReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientBgaRecordsReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientBgaRecordsResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.ReviewPatientBgaRecordsReq;
@@ -59,10 +60,10 @@ class BgaSourceSyncTests extends TestsBase {
         SecurityContextHolder.getContext().setAuthentication(
             new UsernamePasswordAuthenticationToken("admin", null, List.of()));
         jdbc.update("INSERT INTO rbac_departments (dept_id, dept_name) VALUES (?, ?)", DEPT, DEPT);
-        pid = jdbc.queryForObject("""
-            INSERT INTO patient_records (dept_id, his_patient_id, admission_time)
-            VALUES (?, ?, ?) RETURNING id
-            """, Long.class, DEPT, HIS, TIME.minusHours(1));
+        jdbc.update("""
+            INSERT INTO patient_records (id, dept_id, his_patient_id, admission_time)
+            VALUES (?, ?, ?, ?)
+            """, pid, DEPT, HIS, TIME.minusHours(1));
         String type = ProtoUtils.encodeValueMeta(ValueMetaTestUtils.newValueMetaFloat(2, false));
         jdbc.update("""
             INSERT INTO monitoring_params (code, name, type_pb, balance_type, display_order)
@@ -341,13 +342,113 @@ class BgaSourceSyncTests extends TestsBase {
         assertThat(lactateState(id)).isEqualTo(before);
     }
 
+    @Test
+    void staleEditAndDeleteCannotReplaceCorrectedReviewedOrMovedData() {
+        select(OBSERVATION);
+        observe(PH, TIME, single(7.4f), "7.40");
+        GetPatientBgaRecordsResp first = sync();
+        long id = onlyId(first);
+        String initial = first.getReviewVersionOrThrow(id);
+        assertRefusedWrites(id, "");
+        observe(PH, TIME.plusSeconds(30), single(7.2f), "7.20");
+        GetPatientBgaRecordsResp corrected = sync();
+        assertRefusedWrites(id, initial);
+        review(corrected, id);
+        assertRefusedWrites(id, corrected.getReviewVersionOrThrow(id));
+        assertRefusedWrites(id, initial);
+
+        String signed = request(TIME, false).getReviewVersionOrThrow(id);
+        BgaResultPB ph = BgaResultPB.newBuilder().setParamCode(PH)
+            .setValue(GenericValuePB.newBuilder().setFloatVal(7.3f)).build();
+        updateAt(id, signed, TIME, StatusCode.OK, ph);
+        assertRefusedWrites(id, signed);
+        String edited = request(TIME, false).getReviewVersionOrThrow(id);
+        LocalDateTime later = TIME.plusMinutes(1);
+        updateAt(id, edited, later, StatusCode.OK);
+        assertRefusedWrites(id, edited);
+        String moved = request(later, false).getReviewVersionOrThrow(id);
+        assertThat(delete(id, moved)).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(delete(id, moved)).isEqualTo(StatusCode.PATIENT_BGA_RECORD_NOT_FOUND_VALUE);
+    }
+
+    private void assertRefusedWrites(long id, String version) {
+        snapshot();
+        List<String> before = state();
+        updateAt(id, version, TIME, StatusCode.BGA_WRITE_VERSION_MISMATCH,
+            BgaResultPB.newBuilder().setParamCode(PH)
+                .setValue(GenericValuePB.newBuilder().setFloatVal(7.51f)).build());
+        assertThat(delete(id, version)).isEqualTo(StatusCode.BGA_WRITE_VERSION_MISMATCH_VALUE);
+        assertThat(state()).isEqualTo(before);
+    }
+
+    private int delete(long id, String version) {
+        return service.deletePatientBgaRecord(ProtoUtils.protoToJson(
+            DeletePatientBgaRecordReq.newBuilder().setId(id).setExpectedVersion(version).build()))
+            .getRt().getCode();
+    }
+
+    @Test
+    void addRejectsDisabledOrNonFloatParamsBeforeCreatingAnyData() {
+        BgaResultPB zero = BgaResultPB.newBuilder().setParamCode(PH)
+            .setValue(GenericValuePB.getDefaultInstance()).build();
+        BgaResultPB lac = zero.toBuilder().setParamCode(LAC)
+            .setValue(GenericValuePB.newBuilder().setFloatVal(7.5f)).build();
+        List<String> before = state();
+        assertThat(add(zero, lac)).isEqualTo(StatusCode.UNEXPECTED_BGA_PARAM_CODE_VALUE);
+        assertThat(state()).isEqualTo(before);
+        jdbc.update("UPDATE bga_params SET enabled = true WHERE dept_id = ?", DEPT);
+        jdbc.update("UPDATE monitoring_params SET type_pb = ? WHERE code = ?",
+            ProtoUtils.encodeValueMeta(ValueMetaPB.newBuilder()
+                .setValueType(TypeEnumPB.DOUBLE).build()), LAC);
+        assertThat(add(zero, lac)).isEqualTo(StatusCode.UNEXPECTED_BGA_PARAM_CODE_VALUE);
+        assertThat(state()).isEqualTo(before);
+        assertThat(add(zero)).isEqualTo(StatusCode.OK_VALUE);
+        BgaResultPB saved = request(TIME, false).getRecord(0).getBgaResult(0);
+        assertThat(saved.hasValue()).isTrue();
+        assertThat(saved.getValue().getFloatVal()).isZero();
+    }
+
+    @Test
+    void addRejectsEmptyDuplicateAndInvalidValuesBeforeCreatingAnyData() {
+        List<String> before = state();
+        BgaResultPB empty = BgaResultPB.newBuilder().setParamCode(PH).build();
+        BgaResultPB zero = empty.toBuilder().setValue(GenericValuePB.getDefaultInstance()).build();
+        assertThat(add()).isEqualTo(StatusCode.INVALID_PARAM_VALUE_VALUE);
+        assertThat(add(empty)).isEqualTo(StatusCode.INVALID_PARAM_VALUE_VALUE);
+        assertThat(add(zero, zero)).isEqualTo(StatusCode.INVALID_PARAM_VALUE_VALUE);
+        for (GenericValuePB invalid : List.of(
+            GenericValuePB.newBuilder().setStrVal("1.0").build(),
+            GenericValuePB.newBuilder().setFloatVal(Float.NaN).build(),
+            GenericValuePB.newBuilder().setFloatVal(Float.NEGATIVE_INFINITY).build())) {
+            assertThat(add(empty.toBuilder().setValue(invalid).build()))
+                .isEqualTo(StatusCode.INVALID_PARAM_VALUE_VALUE);
+        }
+        assertThat(state()).isEqualTo(before);
+    }
+
+    private int add(BgaResultPB... values) {
+        PatientBgaRecordPB record = PatientBgaRecordPB.newBuilder()
+            .setPid(pid).setBgaCategoryId(2)
+            .setEffectiveTimeIso8601(TimeUtils.toIso8601String(TIME, "UTC"))
+            .addAllBgaResult(List.of(values)).build();
+        return service.addPatientBgaRecord(ProtoUtils.protoToJson(
+            AddPatientBgaRecordReq.newBuilder().setRecord(record).build())).getRt().getCode();
+    }
+
     private void update(long id, StatusCode expected, BgaResultPB... changes) {
+        updateAt(id, request(TIME, false).getReviewVersionOrThrow(id), TIME, expected, changes);
+    }
+
+    private void updateAt(
+        long id, String version, LocalDateTime time, StatusCode expected, BgaResultPB... changes
+    ) {
         PatientBgaRecordPB record = PatientBgaRecordPB.newBuilder()
             .setId(id).setPid(pid).setBgaCategoryId(2)
-            .setEffectiveTimeIso8601(TimeUtils.toIso8601String(TIME, "UTC"))
+            .setEffectiveTimeIso8601(TimeUtils.toIso8601String(time, "UTC"))
             .addAllBgaResult(List.of(changes)).build();
         assertThat(service.updatePatientBgaRecord(ProtoUtils.protoToJson(
-            AddPatientBgaRecordReq.newBuilder().setRecord(record).build())).getRt().getCode())
+            AddPatientBgaRecordReq.newBuilder().setRecord(record).setExpectedVersion(version)
+                .build())).getRt().getCode())
             .isEqualTo(expected.getNumber());
     }
 
@@ -588,6 +689,96 @@ class BgaSourceSyncTests extends TestsBase {
             """, String.class, pid, pid, pid, pid, pid);
     }
 
+    @Test
+    void mismatchedOrNonFiniteObservationCannotReplaceSignedResults() {
+        select(OBSERVATION);
+        observe(PH, TIME, single(7.4f), "7.40");
+        GetPatientBgaRecordsResp page = sync();
+        review(page, onlyId(page));
+        String text = ProtoUtils.encodeMonitoringValue(MonitoringValuePB.newBuilder()
+            .setValue(GenericValuePB.newBuilder().setStrVal("7.43 mmol/L")).build());
+        int second = 1;
+        for (String invalid : List.of(text, single(Float.NaN), single(Float.NEGATIVE_INFINITY))) {
+            observe(PH, TIME.plusSeconds(second++), invalid, "异常原文");
+            assertRefused(TIME, StatusCode.BGA_SYNC_OBSERVATION_INVALID, PH);
+        }
+    }
+
+    @Test
+    void numericTextUsesTheTypedObservationAndPreservesTheOriginalText() {
+        select(OBSERVATION);
+        String typed = ProtoUtils.encodeMonitoringValue(MonitoringValuePB.newBuilder()
+            .setValue(GenericValuePB.newBuilder().setStrVal("7.43")).build());
+        observe(PH, TIME, typed, "原文 07.430");
+        GetPatientBgaRecordsResp page = sync();
+        BgaResultPB result = page.getRecord(0).getBgaResult(0);
+        assertThat(result.getValueStr()).isEqualTo("7.43");
+        assertThat(result.getValue().getFloatVal()).isEqualTo(7.43f);
+        assertThat(snapshot().getBgaRecords(0).getBgaResult(0).getValueStr())
+            .isEqualTo("原文 07.430");
+        review(page, onlyId(page));
+        List<String> before = state();
+        sync();
+        assertThat(state()).isEqualTo(before);
+    }
+
+    @Test
+    void invalidLisDictionaryDoesNotWithdrawSignedReportEvenWhenSourceIsEmpty() {
+        lisReport();
+        GetPatientBgaRecordsResp page = sync();
+        long id = onlyId(page);
+        review(page, id);
+        jdbc.update("INSERT INTO dept_monitoring_params (dept_id, code, type_pb) VALUES (?, ?, ?)",
+            DEPT, PH, "!");
+        try {
+            assertRefused(TIME, StatusCode.UNEXPECTED_BGA_PARAM_CODE, PH);
+            jdbc.update("UPDATE patient_lis_results SET is_deleted = true WHERE report_id = ?",
+                REPORT);
+            assertRefused(TIME, StatusCode.UNEXPECTED_BGA_PARAM_CODE, PH);
+        } finally {
+            jdbc.update("DELETE FROM dept_monitoring_params WHERE dept_id = ?", DEPT);
+        }
+        // 配置恢复后，本次查无有效报告才可按原规则撤回。
+        assertThat(sync().getRecordCount()).isZero();
+        assertThat(records.findById(id).orElseThrow().getIsDeleted()).isTrue();
+    }
+
+    @Test
+    void oneBrokenMappedTypePreventsPartialReplacementOfOtherLisValues() {
+        lisReport();
+        jdbc.update("UPDATE bga_params SET lis_result_code = 'PH' WHERE dept_id = ?", DEPT);
+        GetPatientBgaRecordsResp page = sync();
+        assertThat(page.getRecord(0).getBgaResultCount()).isEqualTo(2);
+        review(page, onlyId(page));
+        jdbc.update("UPDATE patient_lis_results SET result_str = '7.20' WHERE report_id = ?",
+            REPORT);
+        for (String bad : List.of("!", ProtoUtils.encodeValueMeta(ValueMetaPB.newBuilder()
+            .setUnit("没有类型").build()), ProtoUtils.encodeValueMeta(ValueMetaPB.newBuilder()
+            .setValueType(TypeEnumPB.FLOAT).setIsMultipleSelection(true).build()))) {
+            jdbc.update("UPDATE monitoring_params SET type_pb = ? WHERE code = ?", bad, LAC);
+            assertRefused(TIME, StatusCode.UNEXPECTED_BGA_PARAM_CODE, LAC);
+        }
+    }
+
+    @Test
+    void unicodeWhitespaceInHisOrMappingsCannotWithdrawSignedLisResults() {
+        lisReport();
+        GetPatientBgaRecordsResp page = sync();
+        review(page, onlyId(page));
+        for (String blank : List.of("\u3000", " \t\u00a0\u202f")) {
+            jdbc.update("UPDATE patient_records SET his_patient_id = ? WHERE id = ?", blank, pid);
+            assertRefused(TIME, StatusCode.BGA_SYNC_HIS_ID_MISSING, "HIS");
+        }
+        jdbc.update("UPDATE patient_records SET his_patient_id = ? WHERE id = ?", HIS, pid);
+        jdbc.update("UPDATE bga_category_mappings SET lis_item_code = ? WHERE dept_id = ?",
+            "\u3000", DEPT);
+        assertRefused(TIME, StatusCode.INVALID_PARAM_VALUE, "配置");
+        jdbc.update("UPDATE bga_category_mappings SET lis_item_code = 'GAS' WHERE dept_id = ?",
+            DEPT);
+        jdbc.update("UPDATE bga_params SET lis_result_code = ? WHERE dept_id = ?", "\u00a0", DEPT);
+        assertRefused(TIME, StatusCode.INVALID_PARAM_VALUE, "配置");
+    }
+
     private void select(BgaSyncSourcePB source) {
         assertThat(sources.saveBgaSyncSource(ProtoUtils.protoToJson(
             SaveBgaSyncSourceReq.newBuilder().setDeptId(DEPT).setSource(source).build()))
@@ -680,5 +871,6 @@ class BgaSourceSyncTests extends TestsBase {
     @Autowired private LockExecutor locks;
     @Autowired private SettingsStore settings;
     @Autowired private PatientBgaRecordRepository records;
-    private long pid;
+    // 使用本组独立的测试患者，参数化用例不消耗共享测试库的患者序列。
+    private final long pid = 9_316_002L;
 }

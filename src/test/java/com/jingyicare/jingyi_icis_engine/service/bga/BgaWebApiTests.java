@@ -1,6 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.service.bga;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -192,13 +193,34 @@ class BgaWebApiTests extends TestsBase {
                 StatusCode.BGA_REVIEW_VERSION_MISMATCH);
             postOk(review, request);
             postAs(admin, review, request, StatusCode.BGA_REVIEW_VERSION_MISMATCH);
-            postOk(read, query).andExpect(jsonPath("$.record[0].reviewedAtIso8601").isNotEmpty());
+            String signed = postOk(read, query)
+                .andExpect(jsonPath("$.record[0].reviewedAtIso8601").isNotEmpty())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+            GetPatientBgaRecordsResp signedPage = ProtoUtils.parseJsonToProto(signed,
+                GetPatientBgaRecordsResp.newBuilder());
+            String fresh = signedPage.getReviewVersionOrThrow(id);
+            String edit = "/api/bga/updatepatientbgarecord";
+            String remove = "/api/bga/deletepatientbgarecord";
+            String move = """
+                {%s"record":{"id":"%d","pid":"%d","bgaCategoryId":1,
+                  "effectiveTimeIso8601":"2026-12-16T08:01Z"}}
+                """;
+            String delete = "{%s\"id\":\"%d\"}";
+            for (String field : List.of("", "\"expectedVersion\":\"" + version + "\",")) {
+                postAs(admin, edit, move.formatted(field, id, pid),
+                    StatusCode.BGA_WRITE_VERSION_MISMATCH)
+                    .andExpect(jsonPath("$.rt.msg").value(containsString("刷新")));
+                postAs(admin, remove, delete.formatted(field, id),
+                    StatusCode.BGA_WRITE_VERSION_MISMATCH);
+            }
+            postOk(remove, delete.formatted("\"expectedVersion\":\"" + fresh + "\",", id));
         } finally {
             jdbc.update("DELETE FROM patient_bga_records WHERE pid = ?", pid);
+            jdbc.update("DELETE FROM patient_nursing_reports WHERE pid = ?", pid);
             jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", pid);
             jdbc.update("DELETE FROM patient_records WHERE id = ?", pid);
-            jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key = ?",
-                LockKeys.patientSnapshot(pid));
+            jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?)",
+                LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid));
         }
     }
 

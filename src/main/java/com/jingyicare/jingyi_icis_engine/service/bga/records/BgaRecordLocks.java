@@ -31,8 +31,14 @@ public class BgaRecordLocks {
             dept -> action.get(), missing);
     }
 
-    public <T> T add(long pid, Supplier<T> action) {
-        return locks.execute(write(pid), action);
+    // 新增与编辑明细共用科室参数锁。等待期间转科时必须按新科室重新取锁。
+    public <T> T add(long pid, Supplier<T> action, T missing) {
+        return locks.executePlannedIfPresent(() -> {
+            String dept = PatientRecordJdbc.findDepartment(jdbc, pid, false);
+            return StrUtils.isBlank(dept) ? null : dept;
+        }, dept -> writeValues(pid, dept),
+            dept -> dept.equals(PatientRecordJdbc.findDepartment(jdbc, pid, true)),
+            dept -> action.get(), missing);
     }
 
     /** 修改明细与科室展示设置共用参数锁，单独移动时间或类别不占用科室锁。 */
@@ -40,10 +46,7 @@ public class BgaRecordLocks {
         return locks.executePlannedIfPresent(() -> {
             String dept = PatientBgaRecordJdbc.findEditDepartment(jdbc, id, pid, false);
             return StrUtils.isBlank(dept) ? null : dept;
-        }, dept -> editValues
-            ? List.of(LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid),
-                LockKeys.bgaParam(dept))
-            : write(pid),
+        }, dept -> editValues ? writeValues(pid, dept) : write(pid),
             dept -> dept.equals(PatientBgaRecordJdbc.findEditDepartment(jdbc, id, pid, true)),
             dept -> action.get(), missing);
     }
@@ -65,6 +68,11 @@ public class BgaRecordLocks {
 
     private static List<String> write(long pid) {
         return List.of(LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid));
+    }
+
+    private static List<String> writeValues(long pid, String dept) {
+        return List.of(LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid),
+            LockKeys.bgaParam(dept));
     }
 
     private final LockExecutor locks;

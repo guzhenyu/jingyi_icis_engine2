@@ -161,6 +161,7 @@ message Ah2PageDataPB {
     string balance_half_day_end_utc_iso8601 = 5;  // 缓存使用的半日汇总切点。
     string row_start_utc_iso8601 = 6;  // 缓存使用的正文起点。
     bytes balance_exclusions_sha256 = 7;  // 规范化药品排除名单的摘要。缺失表示旧缓存。
+    bool bga_rows_by_record = 8;  // 每分钟选取一份完整血气，旧缓存含血气单元格时需重算。
 }
 
 message Ah2RowBlockPB {

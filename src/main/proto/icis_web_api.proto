@@ -377,7 +377,8 @@ enum StatusCode {
     BGA_SYNC_OBSERVATION_INVALID = 336; // 观察记录不能安全转换为血气明细
     LIS_VOIDED_STATUS_CHANGED = 337; // 报告作废状态已变更
     LIS_VOIDED_STATUS_INVALID = 338; // 报告作废状态配置异常
-    LAST_CODE = 339;
+    BGA_WRITE_VERSION_MISMATCH = 339; // 血气编辑或删除所见版本与当前记录不符
+    LAST_CODE = 340;
 }
 
 /*****************************************************************************
@@ -4447,6 +4448,7 @@ message GetPatientBgaRecordsResp {
 message AddPatientBgaRecordReq {
     // 编辑时 bga_result 仅传改动项。省略参数保留原明细，只传 param_code 清空，value {} 表示零。
     config.PatientBgaRecordPB record = 2; // 血气记录
+    string expected_version = 3; // 编辑使用打开记录时的 review_version，新增不传
 }
 
 message AddPatientBgaRecordResp {
@@ -4467,6 +4469,7 @@ message AddPatientBgaRecordResp {
  */
 message DeletePatientBgaRecordReq {
     int64 id = 1; // 病人血气记录ID
+    string expected_version = 2; // 删除确认时核对原页面的 review_version
 }
 
 /*

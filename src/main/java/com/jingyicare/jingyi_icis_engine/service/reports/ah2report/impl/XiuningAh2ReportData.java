@@ -10,8 +10,6 @@ import org.springframework.stereotype.Component;
 
 import lombok.extern.slf4j.Slf4j;
 
-import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecord;
-import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecordDetail;
 import com.jingyicare.jingyi_icis_engine.entity.medications.*;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.entity.nursingrecords.NursingRecord;
@@ -364,7 +362,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
                 .recordsByCode.computeIfAbsent(pmr.getMonitoringParamCode(), k -> new ArrayList<>())
                 .add(pmr);
         }
-        collectBgaRows(buckets, pid, startUtc, endUtc);
+        collectBgaRows(ctx, pid, startUtc, endUtc, buckets);
         collectScoreRows(buckets, pid, startUtc, endUtc);
 
         TubeReportContext tubeCtx = loadTubeReportContext(pid, startUtc, endUtc);
@@ -412,23 +410,14 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     }
 
     private void collectBgaRows(
-        Map<LocalDateTime, MinuteBucket> buckets, Long pid, LocalDateTime startUtc, LocalDateTime endUtc
+        Ah2PdfContext ctx, Long pid, LocalDateTime startUtc, LocalDateTime endUtc,
+        /* OUT */ Map<LocalDateTime, MinuteBucket> buckets
     ) {
         BgaReader.Report report = bgaReader.readReport(pid, startUtc, endUtc);
-        for (PatientBgaRecord bgaRecord : report.records()) {
-            if (bgaRecord.getEffectiveTime() == null) continue;
-            List<PatientBgaRecordDetail> details = report.detailsByRecord().get(bgaRecord.getId());
-            if (details == null || details.isEmpty()) continue;
+        for (Ah2BgaRow row : Ah2BgaRow.select(report, ctx, Ah2BgaRow.XIUNING)) {
             MinuteBucket bucket = buckets.computeIfAbsent(
-                truncateToMinute(bgaRecord.getEffectiveTime()), MinuteBucket::new);
-            for (PatientBgaRecordDetail detail : details) {
-                if (detail == null || StrUtils.isBlank(detail.getMonitoringParamCode())) continue;
-                // 数值 0 的 GenericValuePB 编码为空串，解码失败的值才跳过。
-                GenericValuePB value = ProtoUtils.decodeGenericValue(detail.getParamValue());
-                if (value == null) continue;
-                bucket.bgaValuesByCode.computeIfAbsent(
-                    detail.getMonitoringParamCode(), k -> new ArrayList<>()).add(value);
-            }
+                truncateToMinute(row.time()), MinuteBucket::new);
+            bucket.bgaCells = row.cells();
         }
     }
 
@@ -461,11 +450,8 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
 
     private List<Map<String, List<String>>> buildObservationRows(Ah2PdfContext ctx, MinuteBucket bucket) {
         int rowCount = Math.max(
-            Math.max(
-                bucket.recordsByCode.values().stream().mapToInt(List::size).max().orElse(0),
-                bucket.bgaValuesByCode.values().stream().mapToInt(List::size).max().orElse(0)
-            ),
-            bucket.scoresByCode.isEmpty() ? 0 : 1
+            bucket.recordsByCode.values().stream().mapToInt(List::size).max().orElse(0),
+            bucket.scoresByCode.isEmpty() && bucket.bgaCells.isEmpty() ? 0 : 1
         );
         if (rowCount == 0) return new ArrayList<>();
 
@@ -507,12 +493,10 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
             setMappedRecord(ctx, row, bucket, MP_SKIN_CARE, XN_SKIN_CARE, rowIdx, SKIN_CARE_MAP);
             setOtherNursing(ctx, row, bucket, rowIdx);
             setMappedRecord(ctx, row, bucket, MP_BODY_POSITION, XN_BODY_POSITION, rowIdx, BODY_POSITION_MAP);
-            setBgaRecord(ctx, row, bucket, BGA_PH, AH2P_BGA_PH, rowIdx);
-            setBgaRecord(ctx, row, bucket, BGA_PCO2, AH2P_BGA_PCO2, rowIdx);
-            setBgaRecord(ctx, row, bucket, BGA_PO2, AH2P_BGA_PO2, rowIdx);
-            setBgaRecord(ctx, row, bucket, BGA_SO2, AH2P_BGA_SPO2, rowIdx);
-            setBgaRecord(ctx, row, bucket, BGA_LAC, AH2P_BGA_LAC, rowIdx);
-            if (rowIdx == 0) setScoreRecords(ctx, row, bucket);
+            if (rowIdx == 0) {
+                bucket.bgaCells.forEach((column, text) -> putCell(ctx, row, column, text));
+                setScoreRecords(ctx, row, bucket);
+            }
             if (!row.isEmpty()) rows.add(row);
         }
         return rows;
@@ -1290,13 +1274,6 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         putCell(ctx, row, paramCode, getRecordString(ctx, bucket, mpCode, rowIdx));
     }
 
-    private void setBgaRecord(
-        Ah2PdfContext ctx, Map<String, List<String>> row, MinuteBucket bucket,
-        String bgaCode, String paramCode, int rowIdx
-    ) {
-        putCell(ctx, row, paramCode, getBgaRecordString(ctx, bucket, bgaCode, rowIdx));
-    }
-
     private void setScoreRecords(Ah2PdfContext ctx, Map<String, List<String>> row, MinuteBucket bucket) {
         putScore(ctx, row, bucket, PS_BRADEN, AH2P_BRADEN);
         putScore(ctx, row, bucket, PS_MORSE, AH2P_MORSE);
@@ -1352,13 +1329,6 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         List<PatientMonitoringRecord> records = bucket.recordsByCode.get(mpCode);
         if (records == null || rowIdx >= records.size()) return "";
         return getRecordString(ctx, records.get(rowIdx));
-    }
-
-    private String getBgaRecordString(Ah2PdfContext ctx, MinuteBucket bucket, String bgaCode, int rowIdx) {
-        List<GenericValuePB> values = bucket.bgaValuesByCode.get(bgaCode);
-        if (values == null || rowIdx >= values.size()) return "";
-        ValueMetaPB valueMeta = ctx.mpVmMap == null ? null : ctx.mpVmMap.get(bgaCode);
-        return getGenericValueString(values.get(rowIdx), valueMeta);
     }
 
     private String getRecordString(Ah2PdfContext ctx, PatientMonitoringRecord record) {
@@ -1544,7 +1514,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         }
         LocalDateTime minute;
         Map<String, List<PatientMonitoringRecord>> recordsByCode = new HashMap<>();
-        Map<String, List<GenericValuePB>> bgaValuesByCode = new HashMap<>();
+        Map<String, String> bgaCells = Map.of();
         Map<String, String> scoresByCode = new HashMap<>();
         List<TubeEntry> tubeEntries = new ArrayList<>();
         List<IntakeEntry> intakeEntries = new ArrayList<>();
