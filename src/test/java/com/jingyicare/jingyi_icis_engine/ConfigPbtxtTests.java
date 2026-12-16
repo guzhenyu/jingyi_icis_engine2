@@ -26,6 +26,8 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.MedicalOr
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisPatient.PatientEnumsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisText.Text;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisUser.MenuItem;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisUser.MenuPermissionPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisUser.UserConfigPB;
 import com.jingyicare.jingyi_icis_engine.service.ProtoConfig;
 
@@ -267,7 +269,16 @@ class ConfigPbtxtTests {
             }
 
             assertThat(builder.getAdminAccountId()).isEqualTo("admin");
-            assertThat(builder.getMenu().getGroupCount()).isGreaterThan(0);
+            List<MenuItem> settings = builder.getMenu().getGroupList().stream()
+                .filter(group -> group.getGroupId() == 16).findFirst().orElseThrow()
+                .getItemsList();
+            assertThat(settings).as(path).extracting(MenuItem::getFunctionId)
+                .startsWith(29, 53, 52, 54, 30).doesNotContain(45).doesNotHaveDuplicates();
+            assertThat(settings).as(path).extracting(MenuItem::getName)
+                .startsWith("基础功能配置", "观察记录配置", "医嘱配置", "检验与血气配置", "字典配置");
+            assertThat(builder.getMenuPermissionList()).as(path)
+                .filteredOn(permission -> permission.getMenuGroupId() == 16)
+                .extracting(MenuPermissionPB::getPermissionId).containsExactly(6);
             assertThat(builder.getRoleCount()).isGreaterThan(0);
             if (path.equals("text_resources/test_user.pb.txt")) {
                 assertThat(builder.getDepartmentCount()).isEqualTo(1);

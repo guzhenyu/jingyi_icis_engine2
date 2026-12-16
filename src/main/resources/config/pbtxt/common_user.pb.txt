@@ -1,6 +1,7 @@
     admin_account_id: "admin"
     admin_role_id: 1
-    # next function_id: 53
+    # next function_id: 55
+    # 45（原血气配置）已停用，血气配置并入 54。
     menu {
         group {
             group_id: 1
@@ -208,14 +209,21 @@
             group_id: 16
             name: "配置"
             is_leaf_group: true
-            
             items {
                 function_id: 29
                 name: "基础功能配置"
             }
             items {
+                function_id: 53
+                name: "观察记录配置"
+            }
+            items {
                 function_id: 52
                 name: "医嘱配置"
+            }
+            items {
+                function_id: 54
+                name: "检验与血气配置"
             }
             items {
                 function_id: 30
@@ -236,10 +244,6 @@
             items {
                 function_id: 43
                 name: "床位配置"
-            }
-            items {
-                function_id: 45
-                name: "血气配置"
             }
             items {
                 function_id: 38

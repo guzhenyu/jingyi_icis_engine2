@@ -39,6 +39,7 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.UpdateMenuItemNameReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.UpdateMenuItemWithOneFormReq;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisUser.MenuConfigPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisUser.MenuGroup;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisUser.MenuItem;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.GenericResp;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.IntStrKvPB;
@@ -117,6 +118,33 @@ class MenuServiceLockTests extends TestsBase {
             pool.shutdownNow();
             assertThat(pool.awaitTermination(15, TimeUnit.SECONDS)).isTrue();
         }
+    }
+
+    @Test
+    void savedDepartmentMenuUpgradesSettingsWithoutLosingCustomNames() {
+        MenuConfigPB defaults = menuMeta.getConfig();
+        MenuConfigPB.Builder previous = defaults.toBuilder().setDeptId(DEPT).clearMenuItem();
+        for (MenuItem item : defaults.getMenuItemList()) {
+            int id = item.getFunctionId();
+            if (id == 53 || id == 54) continue;
+            previous.addMenuItem(id == 52 ? item.toBuilder().setName("院内医嘱配置").build() : item);
+        }
+        previous.addMenuItem(MenuItem.newBuilder()
+            .setFunctionId(45).setGroupId(16).setName("血气配置"));
+        store.saveMenuConfigPB(DEPT, previous.build(), "initial-user");
+
+        List<MenuGroup> groups = service.getMenuGroups(DEPT);
+
+        List<MenuItem> settings = groups.stream()
+            .filter(group -> group.getGroupId() == 16).findFirst().orElseThrow().getItemsList();
+        assertThat(settings).extracting(MenuItem::getFunctionId)
+            .startsWith(29, 53, 52, 54, 30).doesNotContain(45);
+        assertThat(settings.get(2).getName()).isEqualTo("院内医嘱配置");
+        MenuConfigPB saved = store.getMenuConfigPB(DEPT);
+        assertThat(saved.getMenuItemList()).extracting(MenuItem::getFunctionId)
+            .contains(53, 54).doesNotContain(45).doesNotHaveDuplicates();
+        assertThat(service.getMenuGroups(DEPT)).isEqualTo(groups);
+        assertThat(store.getMenuConfigPB(DEPT)).isEqualTo(saved);
     }
 
     @Test

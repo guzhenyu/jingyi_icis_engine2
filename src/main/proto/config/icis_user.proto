@@ -4,7 +4,7 @@ import "shared/shared.proto";
 
 package com.jingyicare.jingyi_icis_engine.proto.config;
 
-// next_function_id: 49
+// 内置功能编号及下一个可用编号在 common_user.pb.txt 中维护。
 message MenuItem {
     int32 function_id = 1;
     string name = 2;

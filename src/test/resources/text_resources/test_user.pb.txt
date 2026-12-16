@@ -196,6 +196,26 @@
             name: "配置"
             is_leaf_group: true
             items {
+                function_id: 29
+                name: "基础功能配置"
+            }
+            items {
+                function_id: 53
+                name: "观察记录配置"
+            }
+            items {
+                function_id: 52
+                name: "医嘱配置"
+            }
+            items {
+                function_id: 54
+                name: "检验与血气配置"
+            }
+            items {
+                function_id: 30
+                name: "字典配置"
+            }
+            items {
                 function_id: 28
                 name: "管道配置"
             }
@@ -208,20 +228,8 @@
                 name: "评分配置"
             }
             items {
-                function_id: 29
-                name: "功能配置"
-            }
-            items {
-                function_id: 30
-                name: "字典配置"
-            }
-            items {
                 function_id: 43
                 name: "床位配置"
-            }
-            items {
-                function_id: 45
-                name: "血气配置"
             }
         }
     }
