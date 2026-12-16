@@ -1,20 +1,24 @@
 package com.jingyicare.jingyi_icis_engine.repository.skincares;
 
-import com.jingyicare.jingyi_icis_engine.entity.skincares.PatientSkincareRecord;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Query;
-import org.springframework.data.repository.query.Param;
-
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
-public interface PatientSkincareRecordRepository extends JpaRepository<PatientSkincareRecord, Long> {
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+import com.jingyicare.jingyi_icis_engine.entity.skincares.PatientSkincareRecord;
+
+public interface PatientSkincareRecordRepository
+    extends JpaRepository<PatientSkincareRecord, Long> {
     List<PatientSkincareRecord> findByDeptIdAndPidAndIsDeletedFalse(String deptId, Long pid);
 
     List<PatientSkincareRecord> findByPidAndIsDeletedFalse(Long pid);
 
-    List<PatientSkincareRecord> findByPatientSkincarePlanIdAndIsDeletedFalse(Long patientSkincarePlanId);
+    List<PatientSkincareRecord> findByPatientSkincarePlanIdAndIsDeletedFalse(
+        Long patientSkincarePlanId);
 
     List<PatientSkincareRecord> findByPidAndCreatedAtBetweenAndIsDeletedFalse(
         Long pid, LocalDateTime startTime, LocalDateTime endTime
@@ -36,4 +40,15 @@ public interface PatientSkincareRecordRepository extends JpaRepository<PatientSk
     );
 
     Optional<PatientSkincareRecord> findByIdAndIsDeletedFalse(Long id);
+
+    @Modifying
+    @Query("""
+        update PatientSkincareRecord r set r.isDeleted = true,
+            r.deletedBy = :account, r.deletedAt = :now,
+            r.modifiedBy = :account, r.modifiedAt = :now
+        where r.patientSkincarePlanId = :planId and r.isDeleted = false
+        """)
+    int softDeleteByPlan(
+        @Param("planId") long planId, @Param("account") String account,
+        @Param("now") LocalDateTime now);
 }

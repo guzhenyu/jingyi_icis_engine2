@@ -243,6 +243,8 @@ class ConfigPbtxtTests {
             .contains("报告作废状态配置异常");
         assertThat(builder.getStatusCodeMsg(StatusCode.BGA_WRITE_VERSION_MISMATCH_VALUE))
             .contains("血气记录", "操作未生效", "刷新");
+        assertThat(builder.getStatusCodeMsg(StatusCode.DRAINAGE_TUBE_TYPE_IN_USE_VALUE))
+            .contains("引流分类", "停用");
         assertThat(builder.getStatusCodeMsg(StatusCode.ACCOUNT_DEPARTMENT_DUPLICATE_VALUE))
             .isEqualTo("账号科室不能重复");
         assertThat(StatusCode.ACCOUNT_NOT_FOUND_VALUE).isEqualTo(3);

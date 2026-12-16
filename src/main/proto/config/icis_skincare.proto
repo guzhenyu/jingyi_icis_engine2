@@ -38,6 +38,7 @@ message PatientSkincarePlanPB {
     string created_by = 7;
     string audited_by = 8;
     string audited_at_iso8601 = 9;
+    string header_version = 10; // 实时列表返回，整单编辑原样回传。日快照不填。
 }
 
 message PatientSkincarePlanAttrPB {
@@ -55,6 +56,7 @@ message PatientSkincareRecordPB {
     string created_at_iso8601 = 5;
 
     repeated PatientSkincareRecordAttrPB attr = 6;
+    string header_version = 7; // 实时列表返回，整单编辑原样回传。日快照不填。
 }
 
 message PatientSkincareRecordAttrPB {

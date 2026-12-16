@@ -16,6 +16,10 @@ import com.jingyicare.jingyi_icis_engine.entity.reports.PatientNursingReport;
 @Repository
 public interface PatientNursingReportRepository extends JpaRepository<PatientNursingReport, Long> {
     List<PatientNursingReport> findByPid(Long pid);
+
+    @Query("SELECT r.effectiveTimeMidnight FROM PatientNursingReport r WHERE r.pid = :pid")
+    List<LocalDateTime> findCachedMidnights(@Param("pid") long pid);
+
     List<PatientNursingReport> findByPidAndEffectiveTimeMidnightBetween(
         Long pid, LocalDateTime start, LocalDateTime end
     );

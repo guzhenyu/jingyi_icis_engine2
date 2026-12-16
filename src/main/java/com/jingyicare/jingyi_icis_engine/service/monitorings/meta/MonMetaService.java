@@ -14,6 +14,7 @@ import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -366,27 +367,47 @@ public class MonMetaService {
         }
     }
 
-    // 挂起管道事务，由 LockExecutor 在独立事务内取得字典锁。
+    // 兼容监护模块的独立提交入口。管路写操作使用下面的同事务方法。
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public void upsertDrainageParam(String paramCode, String name) {
-        String nameEn = StrUtils.toPinyin(name);
         lockExecutor.execute(List.of(LockKeys.monitoringParam()), () -> {
-            MonitoringParam param = monMetaReader.findGlobalParam(paramCode).orElse(null);
-            if (param != null) {
-                param.setName(name);
-                param.setNameEn(nameEn);
-                monitoringParamRepository.save(param);
-            } else {
-                MonitoringParamPB paramPb = monitoringPb.getDefaultDrainageParam().toBuilder()
-                    .setCode(paramCode)
-                    .setName(name)
-                    .setNameEn(nameEn)
-                    .setDisplayOrder(nextDisplayOrder())
-                    .build();
-                monitoringParamRepository.save(MonMapper.toMonitoringParamEntity(paramPb));
-            }
+            upsertDrainageParamInTransaction(paramCode, name);
             return null;
         });
+    }
+
+    /** 调用方须已持有 monitoringParam 锁，字典和触发变更的管路一起提交或回滚。 */
+    public void upsertDrainageParamInTransaction(String paramCode, String name) {
+        saveDrainageParamInTransaction(paramCode, name, true);
+    }
+
+    /** 患者插管仅补建引流字典。已配置的名称、拼音及其他设置保持原样。 */
+    public void ensureDrainageParamInTransaction(String paramCode, String name) {
+        saveDrainageParamInTransaction(paramCode, name, false);
+    }
+
+    private void saveDrainageParamInTransaction(
+        String paramCode, String name, boolean renameExisting
+    ) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("引流字典写入必须加入调用方事务");
+        }
+        MonitoringParam param = monMetaReader.findGlobalParam(paramCode).orElse(null);
+        if (param != null && !renameExisting) return;
+        String nameEn = StrUtils.toPinyin(name);
+        if (param != null) {
+            param.setName(name);
+            param.setNameEn(nameEn);
+            monitoringParamRepository.save(param);
+        } else {
+            MonitoringParamPB paramPb = monitoringPb.getDefaultDrainageParam().toBuilder()
+                .setCode(paramCode)
+                .setName(name)
+                .setNameEn(nameEn)
+                .setDisplayOrder(nextDisplayOrder())
+                .build();
+            monitoringParamRepository.save(MonMapper.toMonitoringParamEntity(paramPb));
+        }
     }
 
     public StatusCode validateParamValueMeta(int balanceType, ValueMetaPB valueMeta) {

@@ -12,6 +12,23 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class LockKeysTests {
     @Test
+    void tubeAndSkincareKeysSeparateDepartmentsAndPatients() {
+        assertThat(LockKeys.tubeType("A")).isEqualTo("tube_types:A")
+            .isNotEqualTo(LockKeys.tubeType("B"));
+        assertThat(LockKeys.skincareType("A")).isEqualTo("skincare_types:A")
+            .isNotEqualTo(LockKeys.skincareType("B"));
+        assertThat(LockKeys.patientTubeRecord(7)).isEqualTo("patient_tube_records:7");
+        assertThat(LockKeys.patientSkincarePlan(7)).isEqualTo("patient_skincare_plans:7");
+        assertThatIllegalArgumentException().isThrownBy(() -> LockKeys.patientTubeRecord(0));
+        assertThatIllegalArgumentException().isThrownBy(() -> LockKeys.patientSkincarePlan(-1));
+        assertThatIllegalArgumentException().isThrownBy(() -> LockKeys.tubeType(" "));
+        assertThatIllegalArgumentException().isThrownBy(() -> LockKeys.skincareType(null));
+        String dept = "科".repeat(255);
+        assertThat(LockKeys.tubeType(dept)).hasSize(255);
+        assertThat(LockKeys.skincareType(dept)).hasSize(255);
+    }
+
+    @Test
     void separatesLisMetadataPatientReportsAndCriticalResults() {
         assertThat(LockKeys.lisMetadata()).isEqualTo("lis_metadata");
         assertThat(LockKeys.patientLisItem(1)).isEqualTo("patient_lis_item:1")

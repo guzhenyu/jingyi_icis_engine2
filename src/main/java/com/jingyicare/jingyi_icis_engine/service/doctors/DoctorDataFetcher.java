@@ -29,7 +29,7 @@ import com.jingyicare.jingyi_icis_engine.repository.tubes.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.scores.*;
-import com.jingyicare.jingyi_icis_engine.service.tubes.*;
+import com.jingyicare.jingyi_icis_engine.service.tubes.meta.TubeTypeReader;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
 @Service
@@ -75,7 +75,7 @@ public class DoctorDataFetcher {
         @Autowired ConfigProtoService protoService,
         @Autowired DeptMonMetaReader deptMonMetaReader,
         @Autowired ScoreMetaService scoreMetaService,
-        @Autowired TubeSetting tubeSetting,
+        @Autowired TubeTypeReader tubeTypeReader,
         @Autowired PatientMonitoringRecordRepository patientMonRecRepo,
         @Autowired PatientScoreRepository patientScoreRepo,
         @Autowired PatientTubeRecordRepository patientTubeRecordRepo
@@ -113,7 +113,7 @@ public class DoctorDataFetcher {
         this.protoService = protoService;
         this.deptMonMetaReader = deptMonMetaReader;
         this.scoreMetaService = scoreMetaService;
-        this.tubeSetting = tubeSetting;
+        this.tubeTypeReader = tubeTypeReader;
         this.patientMonRecRepo = patientMonRecRepo;
         this.patientScoreRepo = patientScoreRepo;
         this.patientTubeRecordRepo = patientTubeRecordRepo;
@@ -377,7 +377,7 @@ public class DoctorDataFetcher {
         TubeDurationConfig config
     ) {
         if (config == null) return null;
-        List<TubeType> tubeTypes = tubeSetting.findTubeTypes(deptId, config.tubeType);
+        List<TubeType> tubeTypes = tubeTypeReader.findTubeTypes(deptId, config.tubeType);
         if (tubeTypes.size() != 1) {
             log.error("Invalid tube types for tube item: {}, {}", fetchCode, tubeTypes);
             return null;
@@ -481,7 +481,7 @@ public class DoctorDataFetcher {
     private final ConfigProtoService protoService;
     private final DeptMonMetaReader deptMonMetaReader;
     private final ScoreMetaService scoreMetaService;
-    private final TubeSetting tubeSetting;
+    private final TubeTypeReader tubeTypeReader;
     private final PatientMonitoringRecordRepository patientMonRecRepo;
     private final PatientScoreRepository patientScoreRepo;
     private final PatientTubeRecordRepository patientTubeRecordRepo;

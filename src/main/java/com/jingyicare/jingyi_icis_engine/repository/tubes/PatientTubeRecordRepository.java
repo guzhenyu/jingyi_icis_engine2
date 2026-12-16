@@ -24,8 +24,14 @@ public interface PatientTubeRecordRepository extends JpaRepository<PatientTubeRe
            "WHERE pr.id = :pid AND ptr.isDeleted = :isDeleted")
     List<PatientTubeRecord> findByPidAndIsDeleted(@Param("pid") Long pid, @Param("isDeleted") Boolean isDeleted);
 
+    boolean existsByPrevTubeRecordIdAndIsDeletedFalse(Long id);
+
+    boolean existsByTubeTypeIdAndIsDeletedFalse(Integer typeId);
+
+    boolean existsByIdAndPidAndIsDeletedFalse(Long id, Long pid);
+
     // 按病人ID和管道名称查询未删除的插管记录
-    List<PatientTubeRecord> findByPidAndTubeNameAndIsDeletedFalseAndRemovedAtNull(Long pid, String tubeName);
+    boolean existsByPidAndTubeNameAndIsDeletedFalseAndRemovedAtNull(Long pid, String tubeName);
 
     // 按病人ID和管道类型查询未删除的插管记录
     List<PatientTubeRecord> findByIdInAndIsDeletedFalse(List<Long> ids);

@@ -19,6 +19,7 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.MedicationExe
 import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.MedicationExecutionRecordPB;
 import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.MedicationOrderGroupPB;
 import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.MedicationOrderGroupViewPB;
+import com.jingyicare.jingyi_icis_engine.proto.IcisTubeViews.PatientTubeRecordPB;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisArchive.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.*;

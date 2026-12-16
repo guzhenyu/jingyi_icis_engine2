@@ -66,7 +66,7 @@ import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportService;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientTubeService;
 import com.jingyicare.jingyi_icis_engine.service.tubes.TubeService;
-import com.jingyicare.jingyi_icis_engine.service.tubes.TubeSetting;
+import com.jingyicare.jingyi_icis_engine.service.tubes.DrainageParamCode;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
@@ -314,7 +314,7 @@ class StandardBalanceReportStatisticsTests extends TestsBase {
             .setPatientTubeRecordId(tube.getId()).setRemovedAtIso8601(iso(removedAt)).build();
         assertThat(patientTubes.removePatientTube(ProtoUtils.protoToJson(remove)).getRt().getCode())
             .isEqualTo(StatusCode.OK_VALUE);
-        return TubeSetting.getMonitoringParamCode(drainageType, TUBE_NAME);
+        return DrainageParamCode.getMonitoringParamCode(drainageType, TUBE_NAME);
     }
 
     private void recordValue(PatientRecord patient, String code, float value, LocalDateTime utc) {

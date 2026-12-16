@@ -1604,6 +1604,12 @@ public class IcisController {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.updatePatientSkincarePlan(updatePatientSkincarePlanReqJson)));
     }
 
+    @PostMapping("/skincare/updatepatientskincareplanwithattrs")
+    public ResponseEntity<String> updatePatientSkincarePlanWithAttrs(@RequestBody String json) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(
+            webApiService.updatePatientSkincarePlanWithAttrs(json)));
+    }
+
     @PostMapping("/skincare/deletepatientskincareplan")
     public ResponseEntity<String> deletePatientSkincarePlan(@RequestBody String deletePatientSkincarePlanReqJson) {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.deletePatientSkincarePlan(deletePatientSkincarePlanReqJson)));
@@ -1642,6 +1648,12 @@ public class IcisController {
     @PostMapping("/skincare/updatepatientskincarerecord")
     public ResponseEntity<String> updatePatientSkincareRecord(@RequestBody String updatePatientSkincareRecordReqJson) {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.updatePatientSkincareRecord(updatePatientSkincareRecordReqJson)));
+    }
+
+    @PostMapping("/skincare/updatepatientskincarerecordwithattrs")
+    public ResponseEntity<String> updatePatientSkincareRecordWithAttrs(@RequestBody String json) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(
+            webApiService.updatePatientSkincareRecordWithAttrs(json)));
     }
 
     @PostMapping("/skincare/deletepatientskincarerecord")

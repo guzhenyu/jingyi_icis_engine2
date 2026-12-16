@@ -1,548 +1,212 @@
 package com.jingyicare.jingyi_icis_engine.service.tubes;
 
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
 
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
-import com.google.protobuf.util.JsonFormat;
-import lombok.*;
+import com.google.protobuf.Message;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
-import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisTube.*;
-import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
-
-import com.jingyicare.jingyi_icis_engine.entity.tubes.*;
 import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
-import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisTube.TubeTypePB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.GenericResp;
+import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
+import com.jingyicare.jingyi_icis_engine.repository.tubes.TubeTypeJdbc;
+import com.jingyicare.jingyi_icis_engine.repository.tubes.TubeTypeJdbc.Owner;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.tubes.meta.TubeTypeLockPlan;
+import com.jingyicare.jingyi_icis_engine.service.tubes.meta.TubeTypeReader;
+import com.jingyicare.jingyi_icis_engine.service.tubes.meta.TubeTypeWriter;
+import com.jingyicare.jingyi_icis_engine.service.tubes.meta.TubeTypeWriter.Result;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
-import com.jingyicare.jingyi_icis_engine.utils.*;
+import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
+import com.jingyicare.jingyi_icis_engine.utils.ReturnCodeUtils;
+import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 
+/** 管路配置接口。已存在的类型和子项均按数据库归属取锁。 */
 @Service
 @Slf4j
+@RequiredArgsConstructor
 public class TubeService {
-    public TubeService(
-        @Autowired ConfigProtoService protoService,
-        @Autowired UserQuery userQuery,
-        @Autowired TubeSetting setting
+    public GetTubeTypesResp getTubeTypes(String json) {
+        GetTubeTypesReq req = parse(json, GetTubeTypesReq.newBuilder());
+        if (req == null) {
+            return GetTubeTypesResp.newBuilder().setRt(code(StatusCode.PARSE_JSON_FAILED)).build();
+        }
+        return GetTubeTypesResp.newBuilder().setRt(code(StatusCode.OK))
+            .setDeptTubeTypeList(reader.getDeptTubeTypes(req.getDepartmentId())).build();
+    }
+
+    public AddTubeTypeResp addTubeType(String json) {
+        AddTubeTypeReq req = parse(json, AddTubeTypeReq.newBuilder());
+        Result result = addType(req);
+        return AddTubeTypeResp.newBuilder().setRt(code(result.code()))
+            .setAddedTubeTypeId(result.id()).build();
+    }
+
+    private Result addType(AddTubeTypeReq req) {
+        if (req == null) return new Result(StatusCode.PARSE_JSON_FAILED);
+        String dept = req.getDepartmentId();
+        if (StrUtils.isBlank(dept) || dept.isBlank()) return new Result(StatusCode.DEPT_IS_EMPTY);
+        TubeTypePB value = req.getTubeType();
+        TubeTypeLockPlan plan = new TubeTypeLockPlan(
+            new Owner(dept, null), writer.isDrainage(value.getType()));
+        return write(account -> locks.execute(plan.keys(),
+            () -> writer.addType(dept, value, account)));
+    }
+
+    public GenericResp updateTubeType(String json) {
+        AddTubeTypeReq req = parse(json, AddTubeTypeReq.newBuilder());
+        if (req == null) return response(StatusCode.PARSE_JSON_FAILED);
+        TubeTypePB value = req.getTubeType();
+        Result result = withOwner(TubeOrderType.TUBE_TYPE, List.of(value.getId()),
+            writer.isDrainage(value.getType()), StatusCode.TUBE_TYPE_NOT_EXIST,
+            account -> writer.updateType(req.getDepartmentId(), value, account));
+        return response(result.code());
+    }
+
+    public GenericResp disableTubeType(String json) {
+        DisableTubeTypeReq req = parse(json, DisableTubeTypeReq.newBuilder());
+        if (req == null) return response(StatusCode.PARSE_JSON_FAILED);
+        Result result = withType(req.getTubeTypeId(),
+            account -> writer.disable(req.getTubeTypeId(), req.getIsDisabled() > 0, account));
+        return response(result.code());
+    }
+
+    public GenericResp deleteTubeType(String json) {
+        DeleteTubeTypeReq req = parse(json, DeleteTubeTypeReq.newBuilder());
+        if (req == null) return response(StatusCode.PARSE_JSON_FAILED);
+        return delete(TubeOrderType.TUBE_TYPE, req.getTubeTypeId(),
+            account -> writer.delete(req.getTubeTypeId(), account));
+    }
+
+    public AddTubeTypeAttrResp addTubeTypeAttr(String json) {
+        AddTubeTypeAttrReq req = parse(json, AddTubeTypeAttrReq.newBuilder());
+        Result result = req == null ? new Result(StatusCode.PARSE_JSON_FAILED)
+            : withType(req.getTubeTypeId(),
+                account -> writer.addAttribute(req.getTubeTypeId(), req.getAttr(), account));
+        return AddTubeTypeAttrResp.newBuilder().setRt(code(result.code()))
+            .setAddedTubeTypeAttrId(result.id()).build();
+    }
+
+    public GenericResp updateTubeTypeAttr(String json) {
+        AddTubeTypeAttrReq req = parse(json, AddTubeTypeAttrReq.newBuilder());
+        if (req == null) return response(StatusCode.PARSE_JSON_FAILED);
+        Result result = withType(req.getTubeTypeId(),
+            account -> writer.updateAttribute(req.getTubeTypeId(), req.getAttr(), account));
+        return response(result.code());
+    }
+
+    public GenericResp deleteTubeTypeAttr(String json) {
+        DeleteTubeTypeAttrReq req = parse(json, DeleteTubeTypeAttrReq.newBuilder());
+        if (req == null) return response(StatusCode.PARSE_JSON_FAILED);
+        return delete(TubeOrderType.TUBE_ATTR, req.getTubeTypeAttrId(),
+            account -> writer.deleteAttribute(req.getTubeTypeAttrId(), account));
+    }
+
+    public AddTubeTypeStatusResp addTubeTypeStatus(String json) {
+        AddTubeTypeStatusReq req = parse(json, AddTubeTypeStatusReq.newBuilder());
+        Result result = req == null ? new Result(StatusCode.PARSE_JSON_FAILED)
+            : withType(req.getTubeTypeId(),
+                account -> writer.addStatus(req.getTubeTypeId(), req.getStatus(), account));
+        return AddTubeTypeStatusResp.newBuilder().setRt(code(result.code()))
+            .setAddedTubeTypeStatusId(result.id()).build();
+    }
+
+    public GenericResp updateTubeTypeStatus(String json) {
+        AddTubeTypeStatusReq req = parse(json, AddTubeTypeStatusReq.newBuilder());
+        if (req == null) return response(StatusCode.PARSE_JSON_FAILED);
+        Result result = withType(req.getTubeTypeId(),
+            account -> writer.updateStatus(req.getTubeTypeId(), req.getStatus(), account));
+        return response(result.code());
+    }
+
+    public GenericResp deleteTubeTypeStatus(String json) {
+        DeleteTubeTypeStatusReq req = parse(json, DeleteTubeTypeStatusReq.newBuilder());
+        if (req == null) return response(StatusCode.PARSE_JSON_FAILED);
+        return delete(TubeOrderType.TUBE_STATUS, req.getTubeTypeStatusId(),
+            account -> writer.deleteStatus(req.getTubeTypeStatusId(), account));
+    }
+
+    public GenericResp adjustTubeOrder(String json) {
+        AdjustTubeOrderReq req = parse(json, AdjustTubeOrderReq.newBuilder());
+        if (req == null) return response(StatusCode.PARSE_JSON_FAILED);
+        TubeOrderType kind = TubeOrderType.forNumber(req.getTubeOrderType());
+        if (kind == null) return response(StatusCode.INVALID_PARAM_VALUE);
+        Map<Integer, Integer> order = new LinkedHashMap<>();
+        for (TubeOrder item : req.getTubeOrderList()) {
+            if (item.getId() <= 0 || order.put(item.getId(), item.getDisplayOrder()) != null) {
+                return response(StatusCode.INVALID_PARAM_VALUE);
+            }
+        }
+        Result result = withOwner(kind, order.keySet(), false, StatusCode.INVALID_PARAM_VALUE,
+            account -> writer.reorder(kind, order, account));
+        return response(result.code());
+    }
+
+    private Result withType(int typeId, Function<String, Result> action) {
+        return withOwner(TubeOrderType.TUBE_TYPE, List.of(typeId), false,
+            StatusCode.TUBE_TYPE_NOT_EXIST, action);
+    }
+
+    private GenericResp delete(TubeOrderType kind, int id, Function<String, Result> action) {
+        // 已经删除的对象保持幂等，不能通过删除子项重新激活已删类型。
+        return response(withOwner(kind, List.of(id), false, StatusCode.OK, action).code());
+    }
+
+    private Result withOwner(
+        TubeOrderType kind, Collection<Integer> ids, boolean drainage, StatusCode missing,
+        Function<String, Result> action
     ) {
-        this.DRAINAGE_TUBE_TYPE = protoService.getConfig().getTube().getDrainageTubeType();
-        this.protoService = protoService;
-        this.userQuery = userQuery;
-        this.setting = setting;
+        return write(account -> locks.executePlannedIfPresent(() -> {
+            Owner owner = TubeTypeJdbc.owner(jdbc, kind, ids);
+            return owner == null ? null : new TubeTypeLockPlan(owner, drainage);
+        }, TubeTypeLockPlan::keys,
+            plan -> plan.owner().equals(TubeTypeJdbc.owner(jdbc, kind, ids)),
+            plan -> action.apply(account), new Result(missing)));
     }
 
-    public GetTubeTypesResp getTubeTypes(String getTubeTypesReqJson) {
-        final GetTubeTypesReq req;
+    private Result write(Function<String, Result> action) {
+        CurrentAccount account = users.getCurrentAccount();
+        if (account == null) return new Result(StatusCode.ACCOUNT_NOT_FOUND);
         try {
-            req = ProtoUtils.parseJsonToProto(getTubeTypesReqJson, GetTubeTypesReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: {}", e);
-            return GetTubeTypesResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
+            return action.apply(account.autoAcctId());
+        } catch (RuntimeException e) {
+            // 在 LockExecutor 完成整笔回滚后再转为业务响应。
+            log.error("保存管路配置失败", e);
+            return new Result(StatusCode.INTERNAL_EXCEPTION);
         }
-
-        return GetTubeTypesResp.newBuilder()
-            .setRt(protoService.getReturnCode(StatusCode.OK))
-            .setDeptTubeTypeList(setting.getDeptTubeTypes(req.getDepartmentId()))
-            .build();
     }
 
-    @Transactional
-    public AddTubeTypeResp addTubeType(String addTubeTypeReqJson) {
-        final AddTubeTypeReq req;
+    private static <T extends Message> T parse(String json, Message.Builder builder) {
         try {
-            req = ProtoUtils.parseJsonToProto(addTubeTypeReqJson, AddTubeTypeReq.newBuilder());
+            return ProtoUtils.parseJsonToProto(json, builder);
         } catch (Exception e) {
-            log.error("Failed to convert string to proto: {}", e);
-            return AddTubeTypeResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
+            log.warn("管路配置请求无法解析", e);
+            return null;
         }
-
-        final String deptId = req.getDepartmentId();
-        final TubeTypePB tubeTypePb = req.getTubeType();
-        final String type = tubeTypePb.getType();
-        final String name = tubeTypePb.getName();
-        if (setting.findTubeType(deptId, name) != null) {
-            log.warn("Failed to add a tube type, deptId {}, tubetypepb {}", deptId, tubeTypePb);
-            return AddTubeTypeResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.TUBE_NAME_EXIST))
-                .build();
-        }
-
-        final List<TubeType> tubeTypes = setting.findTubeTypes(deptId, type);
-        if (tubeTypes == null || (!tubeTypes.isEmpty() && !type.equals(DRAINAGE_TUBE_TYPE))) {
-            log.warn("Failed to add a tube type, deptId {}, tubetypepb {}", deptId, tubeTypePb);
-            return AddTubeTypeResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.NON_DRAINAGE_TUBE_SINGLE_INSTANCE))
-                .build();
-        }
-
-        // 获取当前用户，新增管道类型
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return AddTubeTypeResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-        final Integer addedTubeTypeId = setting.addOrUpdateTubeType(
-            deptId, tubeTypePb, null, account.autoAcctId());
-        log.info("Add a tube type, deptId {}, tubetypepb {}, accountId {}",
-            deptId, tubeTypePb, account.autoAcctId());
-
-        return AddTubeTypeResp.newBuilder().setRt(protoService.getReturnCode(StatusCode.OK))
-            .setAddedTubeTypeId(addedTubeTypeId).build();
     }
 
-    @Transactional
-    public GenericResp updateTubeType(String addTubeTypeReqJson) {
-        final AddTubeTypeReq req;
-        try {
-            req = ProtoUtils.parseJsonToProto(addTubeTypeReqJson, AddTubeTypeReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: {}", e);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        // 获得需要更新的tubeTypeId
-        final String deptId = req.getDepartmentId();
-        final TubeTypePB tubeTypePb = req.getTubeType();
-        final Integer tubeTypeId = tubeTypePb.getId();
-        final String name = tubeTypePb.getName();
-        final TubeType tubeType = setting.findTubeType(tubeTypeId);
-        if (tubeType == null) {
-            log.warn("Failed to update a tube type, tubetypepb {}", tubeTypePb);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.TUBE_TYPE_NOT_EXIST))
-                .build();
-        }
-        if (!tubeType.getDeptId().equals(deptId)) {
-            log.warn("Failed to update a tube type, tubetypepb {}", tubeTypePb);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.TUBE_TYPE_ID_NOT_MATCH))
-                .build();
-        }
-        if (!tubeType.getName().equals(name)) {
-            final TubeType tubeTypeByName = setting.findTubeType(deptId, name);
-            if (tubeTypeByName != null) {
-                log.warn("Failed to update a tube type, tubetypepb {}", tubeTypePb);
-                return GenericResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.TUBE_NAME_EXIST))
-                    .build();
-            }
-        }
-
-        // 获取当前用户，更新管道类型
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-        setting.addOrUpdateTubeType(deptId, tubeTypePb, tubeTypeId, account.autoAcctId());
-        log.info("Update a tube type, deptId {}, tubetypepb {}, accountId {}",
-            deptId, tubeTypePb, account.autoAcctId());
-
-        return GenericResp.newBuilder().setRt(protoService.getReturnCode(StatusCode.OK)).build();
+    private GenericResp response(StatusCode status) {
+        return ReturnCodeUtils.genericResponse(code(status));
     }
 
-    @Transactional
-    public GenericResp disableTubeType(String disableTubeTypeReqJson) {
-        final DisableTubeTypeReq req;
-        try {
-            req = ProtoUtils.parseJsonToProto(disableTubeTypeReqJson, DisableTubeTypeReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: {}", e);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        // 获取当前用户，更新管道类型
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-
-        // 获得需要更新的tubeTypeId
-        final Integer tubeTypeId = req.getTubeTypeId();
-        final Boolean isDisabled = req.getIsDisabled() > 0;
-        if (setting.isDisablingTheLastTubeType(tubeTypeId, isDisabled)) {
-            log.warn("Failed to disable a tube type, tubeTypeId {}", tubeTypeId);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.LAST_TUBE_TYPE_CANNOT_BE_DISABLED))
-                .build();
-        }
-
-        setting.disableTubeType(tubeTypeId, isDisabled, account.autoAcctId());
-
-        return GenericResp.newBuilder().setRt(protoService.getReturnCode(StatusCode.OK)).build();
+    private ReturnCode code(StatusCode status) {
+        return ReturnCodeUtils.getReturnCode(config.getText().getStatusCodeMsgList(), status);
     }
 
-    public GenericResp deleteTubeType(String deleteTubeTypeReqJson) {
-        final DeleteTubeTypeReq req;
-        try {
-            req = ProtoUtils.parseJsonToProto(deleteTubeTypeReqJson, DeleteTubeTypeReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: {}", e);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        // 删除管道类型
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-        setting.deleteDeptTubeType(req.getTubeTypeId(), account.autoAcctId());
-
-        return GenericResp.newBuilder().setRt(protoService.getReturnCode(StatusCode.OK)).build();
-    }
-
-    public AddTubeTypeAttrResp addTubeTypeAttr(String addTubeTypeAttrReqJson) {
-        final AddTubeTypeAttrReq req;
-        try {
-            req = ProtoUtils.parseJsonToProto(addTubeTypeAttrReqJson, AddTubeTypeAttrReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: {}", e);
-            return AddTubeTypeAttrResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        // 查找管道类型
-        final Integer tubeTypeId = req.getTubeTypeId();
-        if (setting.findTubeType(tubeTypeId) == null) {
-            log.warn("TubeType not found, tubeTypeId {}", tubeTypeId);
-            return AddTubeTypeAttrResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.TUBE_TYPE_NOT_EXIST))
-                .build();
-        }
-
-        // 获取当前用户
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return AddTubeTypeAttrResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-
-        // 检查管道属性是否已经存在
-        final TubeValueSpecPB attrPb = req.getAttr();
-        final String attrCode = attrPb.getCode();
-        if (setting.findTubeTypeAttribute(tubeTypeId, attrCode, false) != null) {
-            log.error("Tube type attr exists, tubetypeid {}, attr {}", tubeTypeId, attrCode);
-            return AddTubeTypeAttrResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.TUBE_TYPE_ATTRIBUTE_EXIST))
-                .build();
-        }
-
-        if (setting.findTubeTypeAttrName(tubeTypeId, attrPb.getName()) != null) {
-            log.error("Tube type status exists, tubetypeid {}, attr {}", tubeTypeId, attrPb.getName());
-            return AddTubeTypeAttrResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.TUBE_TYPE_STATUS_EXIST))
-                .build();
-        }
-
-        // 检查是否有已删除的属性，如果没有则添加，如果有则更新
-        Integer tubeTypeAttrId = -1;
-        TubeTypeAttribute deletedAttr = setting.findTubeTypeAttribute(tubeTypeId, attrCode, true);
-        if (deletedAttr == null) {
-            tubeTypeAttrId = setting.addOrUpdateTubeTypeAttribute(
-                tubeTypeId, attrPb, null, account.autoAcctId());
-        } else {
-            tubeTypeAttrId = setting.addOrUpdateTubeTypeAttribute(
-                tubeTypeId, attrPb, deletedAttr.getId(), account.autoAcctId());
-        }
-
-        return AddTubeTypeAttrResp.newBuilder().setRt(protoService.getReturnCode(StatusCode.OK))
-            .setAddedTubeTypeAttrId(tubeTypeAttrId).build();
-    }
-
-    public GenericResp updateTubeTypeAttr(String updateTubeTypeAttrReqJson) {
-        final AddTubeTypeAttrReq req;
-        try {
-            req = ProtoUtils.parseJsonToProto(updateTubeTypeAttrReqJson, AddTubeTypeAttrReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: {}", e);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        // 查找管道类型
-        final Integer tubeTypeId = req.getTubeTypeId();
-        if (setting.findTubeType(tubeTypeId) == null) {
-            log.warn("TubeType not found, tubeTypeId {}", tubeTypeId);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.TUBE_TYPE_NOT_EXIST))
-                .build();
-        }
-
-        // 获取 TubeTypeAttribute
-        final TubeValueSpecPB attrPb = req.getAttr();
-        final String attrCode = attrPb.getCode();
-        Integer tubeTypeAttrId = null;
-        {
-            TubeTypeAttribute attr = setting.findTubeTypeAttribute(tubeTypeId, attrCode, false);
-            if (attr != null) tubeTypeAttrId = attr.getId();
-        }
-        if (tubeTypeAttrId == null) {
-            log.warn("TubeTypeAttribute not found for tubeTypeId {} and attribute {}", tubeTypeId, attrCode);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.TUBE_TYPE_ATTRIBUTE_NOT_EXIST))
-                .build();
-        }
-        if (!tubeTypeAttrId.equals(attrPb.getId())) {
-            log.warn("TubeTypeAttribute id not match, tubeTypeAttrId {}, attrPb {}", tubeTypeAttrId, attrPb);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.TUBE_TYPE_ATTRIBUTE_ID_NOT_MATCH))
-                .build();
-        }
-
-        // 确认名称不一样
-        {
-            Integer tubeTypeAttrIdByName = null;
-            TubeTypeAttribute attr = setting.findTubeTypeAttrName(tubeTypeId, attrPb.getName());
-            if (attr != null && attr.getId() != tubeTypeAttrId) {
-                log.warn("TubeTypeAttribute name exists, tubeTypeId {}, attr {}", tubeTypeId, attrPb.getName());
-                return GenericResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.TUBE_TYPE_ATTRIBUTE_EXIST))
-                    .build();
-            }
-        }
-
-        // 获取当前用户, 更新属性
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-        setting.addOrUpdateTubeTypeAttribute(
-            tubeTypeId, attrPb, tubeTypeAttrId, account.autoAcctId());
-
-        return GenericResp.newBuilder().setRt(protoService.getReturnCode(StatusCode.OK)).build();
-    }
-
-    public GenericResp deleteTubeTypeAttr(String deleteTubeTypeAttrReqJson) {
-        final DeleteTubeTypeAttrReq req;
-        try {
-            req = ProtoUtils.parseJsonToProto(deleteTubeTypeAttrReqJson, DeleteTubeTypeAttrReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: {}", e);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        // 删除 TubeTypeAttribute
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-        setting.deleteTubeTypeAttribute(req.getTubeTypeAttrId(), account.autoAcctId());
-
-        return GenericResp.newBuilder().setRt(protoService.getReturnCode(StatusCode.OK)).build();
-    }
-
-    public AddTubeTypeStatusResp addTubeTypeStatus(String addTubeTypeStatusReqJson) {
-        final AddTubeTypeStatusReq req;
-        try {
-            req = ProtoUtils.parseJsonToProto(addTubeTypeStatusReqJson, AddTubeTypeStatusReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: {}", e);
-            return AddTubeTypeStatusResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        // 查找管道类型
-        final Integer tubeTypeId = req.getTubeTypeId();
-        if (setting.findTubeType(tubeTypeId) == null) {
-            log.warn("TubeType not found, tubeTypeId {}", tubeTypeId);
-            return AddTubeTypeStatusResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.TUBE_TYPE_NOT_EXIST))
-                .build();
-        }
-
-        // 获取当前用户
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return AddTubeTypeStatusResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-
-        // 检查管道状态是否已经存在
-        final TubeValueSpecPB statusPb = req.getStatus();
-        final String statusCode = statusPb.getCode();
-        if (setting.findTubeTypeStatus(tubeTypeId, statusCode, false) != null) {
-            log.error("Tube type status exists, tubeTypeId {}, status {}", tubeTypeId, statusCode);
-            return AddTubeTypeStatusResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.TUBE_TYPE_STATUS_EXIST))
-                .build();
-        }
-        if (setting.findTubeTypeStatusName(tubeTypeId, statusPb.getName()) != null) {
-            log.error("Tube type status exists, tubeTypeId {}, status {}", tubeTypeId, statusPb.getName());
-            return AddTubeTypeStatusResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.TUBE_TYPE_STATUS_EXIST))
-                .build();
-        }
-
-        // 添加 TubeTypeStatus
-        Integer tubeTypeStatusId = -1;
-        TubeTypeStatus deletedStatus = setting.findTubeTypeStatus(tubeTypeId, statusCode, true);
-        if (deletedStatus == null) {
-            tubeTypeStatusId = setting.addOrUpdateTubeTypeStatus(
-                tubeTypeId, statusPb, null, account.autoAcctId());
-        } else {
-            tubeTypeStatusId = setting.addOrUpdateTubeTypeStatus(
-                tubeTypeId, statusPb, deletedStatus.getId(), account.autoAcctId());
-        }
-
-        return AddTubeTypeStatusResp.newBuilder().setRt(protoService.getReturnCode(StatusCode.OK))
-            .setAddedTubeTypeStatusId(tubeTypeStatusId).build();
-    }
-
-    public GenericResp updateTubeTypeStatus(String updateTubeTypeStatusReqJson) {
-        final AddTubeTypeStatusReq req;
-        try {
-            req = ProtoUtils.parseJsonToProto(updateTubeTypeStatusReqJson, AddTubeTypeStatusReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: {}", e);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        // 查找管道类型
-        final Integer tubeTypeId = req.getTubeTypeId();
-        if (setting.findTubeType(tubeTypeId) == null) {
-            log.warn("TubeType not found, tubeTypeId {}", tubeTypeId);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.TUBE_TYPE_NOT_EXIST))
-                .build();
-        }
-
-        // 获取 TubeTypeStatus
-        final TubeValueSpecPB statusPb = req.getStatus();
-        final String statusCode = statusPb.getCode();
-        Integer tubeTypeStatusId = null;
-        {
-            TubeTypeStatus status = setting.findTubeTypeStatus(tubeTypeId, statusCode, false);
-            if (status != null) tubeTypeStatusId = status.getId();
-        }
-        if (tubeTypeStatusId == null) {
-            log.warn("TubeTypeStatus not found for tubeTypeId {} and status {}", tubeTypeId, statusCode);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.TUBE_TYPE_STATUS_NOT_EXIST))
-                .build();
-        }
-        if (!tubeTypeStatusId.equals(statusPb.getId())) {
-            log.warn("TubeTypeStatus id not match, tubeTypeStatusId {}, statusPb {}", tubeTypeStatusId, statusPb);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.TUBE_TYPE_STATUS_ID_NOT_MATCH))
-                .build();
-        }
-
-        // 确认名称不一样
-        {
-            Integer tubeTypeStatusIdByName = null;
-            TubeTypeStatus status = setting.findTubeTypeStatusName(tubeTypeId, statusPb.getName());
-            if (status != null && status.getId() != tubeTypeStatusId) {
-                log.warn("TubeTypeStatus name exists, tubeTypeId {}, status {}", tubeTypeId, statusPb.getName());
-                return GenericResp.newBuilder()
-                    .setRt(protoService.getReturnCode(StatusCode.TUBE_TYPE_STATUS_EXIST))
-                    .build();
-            }
-        }
-
-        // 获取当前用户, 更新状态
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-        setting.addOrUpdateTubeTypeStatus(
-            tubeTypeId, statusPb, tubeTypeStatusId, account.autoAcctId());
-
-        return GenericResp.newBuilder().setRt(protoService.getReturnCode(StatusCode.OK)).build();
-    }
-
-
-    public GenericResp deleteTubeTypeStatus(String deleteTubeTypeStatusReqJson) {
-        final DeleteTubeTypeStatusReq req;
-        try {
-            req = ProtoUtils.parseJsonToProto(deleteTubeTypeStatusReqJson, DeleteTubeTypeStatusReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: {}", e);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        // 删除 TubeTypeStatus
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-        setting.deleteTubeTypeStatus(req.getTubeTypeStatusId(), account.autoAcctId());
-
-        return GenericResp.newBuilder().setRt(protoService.getReturnCode(StatusCode.OK)).build();
-    }
-
-    public GenericResp adjustTubeOrder(String adjustTubeOrderReqJson) {
-        final AdjustTubeOrderReq req;
-        try {
-            req = ProtoUtils.parseJsonToProto(adjustTubeOrderReqJson, AdjustTubeOrderReq.newBuilder());
-        } catch (Exception e) {
-            log.error("Failed to convert string to proto: {}", e);
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.PARSE_JSON_FAILED))
-                .build();
-        }
-
-        // 调整管道类型顺序
-        final CurrentAccount account = userQuery.getCurrentAccount();
-        if (account == null) {
-            log.error("accountId is empty.");
-            return GenericResp.newBuilder()
-                .setRt(protoService.getReturnCode(StatusCode.ACCOUNT_NOT_FOUND))
-                .build();
-        }
-        setting.adjustTubeOrder(req, account.autoAcctId());
-        return GenericResp.newBuilder().setRt(protoService.getReturnCode(StatusCode.OK)).build();
-    }
-
-    private final String DRAINAGE_TUBE_TYPE;  // 引流管
-    private final ConfigProtoService protoService;
-    private final UserQuery userQuery;
-    private final TubeSetting setting;
+    private final Config config;
+    private final UserQuery users;
+    private final TubeTypeReader reader;
+    private final TubeTypeWriter writer;
+    private final LockExecutor locks;
+    private final JdbcTemplate jdbc;
 }

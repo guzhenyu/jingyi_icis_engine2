@@ -78,7 +78,7 @@ import com.jingyicare.jingyi_icis_engine.service.reports.jfkrenderer.JfkPdfRende
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientTubeService;
 import com.jingyicare.jingyi_icis_engine.service.tubes.TubeService;
-import com.jingyicare.jingyi_icis_engine.service.tubes.TubeSetting;
+import com.jingyicare.jingyi_icis_engine.service.tubes.DrainageParamCode;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
@@ -194,7 +194,7 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
             .build();
         assertThat(patientTubeService.newPatientTube(ProtoUtils.protoToJson(insert))
             .getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
-        return TubeSetting.getMonitoringParamCode(drainageType, TUBE_NAME);
+        return DrainageParamCode.getMonitoringParamCode(drainageType, TUBE_NAME);
     }
 
     private void recordOutput(PatientRecord patient, String code, float value, LocalDateTime utc) {

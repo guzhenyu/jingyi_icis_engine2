@@ -8,7 +8,6 @@ import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -39,7 +38,6 @@ public class PatientDrainageReader {
     }
 
     /** 返回按编码排序的引流管主项及管道名称，换管沿用根管道名称。 */
-    @Transactional(readOnly = true)
     public List<DrainageParam> listParams(
         Long patientId, LocalDateTime startUtc, LocalDateTime endUtc
     ) {
@@ -81,7 +79,8 @@ public class PatientDrainageReader {
             patientTubeRecordRepository.findByPidAndDateRange(patientId, queryStart, queryEnd);
         if (records.isEmpty()) return List.of();
 
-        List<Integer> typeIds = records.stream().map(PatientTubeRecord::getTubeTypeId).toList();
+        List<Integer> typeIds = records.stream().map(PatientTubeRecord::getTubeTypeId)
+            .distinct().toList();
         Map<Integer, TubeType> typesById = tubeTypeRepository
             .findByIdInAndIsDeletedFalse(typeIds).stream()
             .collect(Collectors.toMap(TubeType::getId, type -> type));
@@ -89,7 +88,7 @@ public class PatientDrainageReader {
         List<Long> rootIds = records.stream()
             .filter(record -> record.getRootTubeRecordId() != null
                 && !record.getId().equals(record.getRootTubeRecordId()))
-            .map(PatientTubeRecord::getRootTubeRecordId)
+            .map(PatientTubeRecord::getRootTubeRecordId).distinct()
             .toList();
         Map<Long, PatientTubeRecord> rootsById = rootIds.isEmpty() ? Map.of()
             : patientTubeRecordRepository
@@ -108,7 +107,7 @@ public class PatientDrainageReader {
             Long rootId = record.getRootTubeRecordId();
             PatientTubeRecord root = rootId == null ? null : rootsById.get(rootId);
             String tubeName = root == null ? record.getTubeName() : root.getTubeName();
-            String paramCode = TubeSetting.getMonitoringParamCode(drainageTubeType, tubeName);
+            String paramCode = DrainageParamCode.getMonitoringParamCode(drainageTubeType, tubeName);
             segments.add(new DrainageSegment(paramCode, tubeName,
                 record.getInsertedAt(), record.getRemovedAt()));
         }

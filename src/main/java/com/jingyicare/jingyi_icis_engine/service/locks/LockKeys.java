@@ -171,6 +171,27 @@ public final class LockKeys {
         return "administration_metadata";
     }
 
+    // 管路及皮肤护理。科室锁覆盖类型和子项，患者锁覆盖主记录、属性及维护。
+    public static String tubeType(String deptId) {
+        StrUtils.requireNonBlank(deptId, "deptId");
+        return truncateResourceKey("tube_types:" + deptId);
+    }
+
+    public static String skincareType(String deptId) {
+        StrUtils.requireNonBlank(deptId, "deptId");
+        return truncateResourceKey("skincare_types:" + deptId);
+    }
+
+    public static String patientTubeRecord(long pid) {
+        if (pid <= 0) throw new IllegalArgumentException("pid must be positive");
+        return "patient_tube_records:" + pid;
+    }
+
+    public static String patientSkincarePlan(long pid) {
+        if (pid <= 0) throw new IllegalArgumentException("pid must be positive");
+        return "patient_skincare_plans:" + pid;
+    }
+
     public static String bgaParam(String deptId) {
         StrUtils.requireNonBlank(deptId, "deptId");
         return truncateResourceKey("bga_params:" + deptId);

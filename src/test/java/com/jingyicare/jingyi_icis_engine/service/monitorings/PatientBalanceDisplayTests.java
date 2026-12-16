@@ -51,7 +51,7 @@ import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientTubeService;
 import com.jingyicare.jingyi_icis_engine.service.tubes.TubeService;
-import com.jingyicare.jingyi_icis_engine.service.tubes.TubeSetting;
+import com.jingyicare.jingyi_icis_engine.service.tubes.DrainageParamCode;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
@@ -110,7 +110,7 @@ class PatientBalanceDisplayTests extends TestsBase {
         long pid = seedPatient(DEPT_ID, 607L);
         saveStatsShift(DEPT_ID, DAY, 7);
         int tubeTypeId = seedDrainageType();
-        String tubeCode = TubeSetting.getMonitoringParamCode(
+        String tubeCode = DrainageParamCode.getMonitoringParamCode(
             config.getTube().getDrainageTubeType(), TUBE_NAME);
         String colorCode = tubeCode + "_color";
 

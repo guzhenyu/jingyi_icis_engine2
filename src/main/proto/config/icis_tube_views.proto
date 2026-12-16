@@ -1,0 +1,42 @@
+syntax = "proto3";
+
+package com.jingyicare.jingyi_icis_engine.proto;
+
+message TubeAttributePB {
+    int32 tube_attr_id = 1; // 管道属性ID
+    string value = 2;       // 属性值
+}
+
+message PatientTubeRecordPB {
+    int64 patient_tube_record_id = 1; // 当前管段 ID，即 patient_tube_records.id
+    string tube_name = 2;           // 管道名称
+    int32 tube_type_id = 3;         // 管道类型ID
+    int32 status = 4;               // 状态，对应 EnumValue.id
+    string inserted_by = 5;         // 插管人
+    string inserted_by_account_name = 6; // 插管人姓名
+    string inserted_at_iso8601 = 7; // 插入时间（ISO 8601 格式）
+    string planned_removal_at_iso8601 = 8; // 计划拔管时间（ISO 8601 格式）
+    int32 duration_days = 9;        // 持续时间（天数）
+    int32 is_retained_on_discharge = 10;          // 是否带管出科, 1是，0不是
+    string removed_by = 11;          // 拔管人
+    string removed_by_account_name = 12; // 拔管人姓名
+    string removed_at_iso8601 = 13;  // 拔管时间
+    string removal_reason = 14;      // 拔管原因
+    string note = 15;                // 备注, 非必填
+    int32 shift_data_filled = 16;    // 是否已填当班数据, 1是，0不是
+    repeated TubeAttributePB attributes = 17; // 属性列表
+}
+
+message TubeStatusValPB {
+    int32 tube_status_id = 1;             // 管道状态ID tube_type_statuses.id
+    string value = 2;                     // 状态值
+}
+
+message TubeTimeStatusValListPB {
+    string recorded_by = 1;               // 记录人
+    string recorded_by_account_name = 2;  // 记录人姓名, NewPatientTubeStatusReq中不填
+    string recorded_at_iso8601 = 3;       // 状态记录时间（ISO 8601 格式）
+    // 状态值列表
+    // - 新增时，status不能为空
+    repeated TubeStatusValPB status = 4;  // 状态值列表
+}

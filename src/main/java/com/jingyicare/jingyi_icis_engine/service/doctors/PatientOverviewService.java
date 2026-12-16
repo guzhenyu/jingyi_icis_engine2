@@ -13,6 +13,7 @@ import lombok.*;
 import lombok.extern.slf4j.Slf4j;
 
 import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
+import com.jingyicare.jingyi_icis_engine.proto.IcisTubeViews.TubeAttributePB;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisDiagnosis.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
@@ -678,7 +679,8 @@ public class PatientOverviewService {
                 .setInsertedAtIso8601(TimeUtils.toIso8601String(tubeRecord.getInsertedAt(), ZONE_ID))
                 .setRemovedAtIso8601(TimeUtils.toIso8601String(tubeRecord.getRemovedAt(), ZONE_ID))
                 .setInsertedDays(insertedDays)
-                .setInsertedBy(tubeRecord.getInsertedByAccountName())
+                .setInsertedBy(Objects.toString(
+                    tubeRecord.getInsertedByAccountName(), tubeRecord.getInsertedBy()))
                 .setIsRemoved(tubeRecord.getRemovedAt() != null)
                 .addAllAttribute(tubeAttrList)
                 .build();

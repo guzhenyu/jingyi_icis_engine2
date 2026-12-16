@@ -58,7 +58,7 @@ import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.Medica
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientTubeService;
 import com.jingyicare.jingyi_icis_engine.service.tubes.TubeService;
-import com.jingyicare.jingyi_icis_engine.service.tubes.TubeSetting;
+import com.jingyicare.jingyi_icis_engine.service.tubes.DrainageParamCode;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
@@ -167,7 +167,7 @@ class NursingRecordShortcutStatsDayTests extends TestsBase {
             .setInsertedAtIso8601(iso(insertedAt)).build();
         assertThat(patientTubes.newPatientTube(ProtoUtils.protoToJson(insert)).getRt().getCode())
             .isEqualTo(StatusCode.OK_VALUE);
-        return TubeSetting.getMonitoringParamCode(drainageType, TUBE_NAME);
+        return DrainageParamCode.getMonitoringParamCode(drainageType, TUBE_NAME);
     }
 
     private void addOutput(long pid, String code, float value, LocalDateTime utc) {

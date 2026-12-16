@@ -1,0 +1,75 @@
+[
+  {
+    "url": "/api/skincare/updatepatientskincareplanwithattrs",
+    "body": {
+      "plan": {
+        "id": "9317031",
+        "pid": "9317910",
+        "deptId": "skincare-test-department",
+        "skincareTypeId": 9317015,
+        "createdAtIso8601": "2026-04-07T08:00+08:00",
+        "createdBy": "admin",
+        "attr": [
+          {
+            "id": "9317501",
+            "skincareAttrId": 9317101,
+            "value": {
+              "floatVal": 0
+            },
+            "patientSkincarePlanId": "9317031"
+          },
+          {
+            "id": "9317502",
+            "skincareAttrId": 9317102,
+            "value": {
+              "boolVal": false
+            },
+            "patientSkincarePlanId": "9317031"
+          },
+          {
+            "id": "9317503",
+            "skincareAttrId": 9317103,
+            "patientSkincarePlanId": "9317031"
+          }
+        ],
+        "auditedBy": "",
+        "auditedAtIso8601": ""
+      }
+    }
+  },
+  {
+    "url": "/api/skincare/updatepatientskincarerecordwithattrs",
+    "body": {
+      "record": {
+        "id": "9317041",
+        "pid": "9317910",
+        "deptId": "skincare-test-department",
+        "patientSkincarePlanId": "9317031",
+        "createdAtIso8601": "2026-04-07T09:15+08:00",
+        "attr": [
+          {
+            "id": "9317601",
+            "skincareAttrId": 9317101,
+            "value": {
+              "floatVal": 0
+            },
+            "patientSkincareRecordId": "9317041"
+          },
+          {
+            "id": "9317602",
+            "skincareAttrId": 9317102,
+            "value": {
+              "boolVal": false
+            },
+            "patientSkincareRecordId": "9317041"
+          },
+          {
+            "id": "9317603",
+            "skincareAttrId": 9317103,
+            "patientSkincareRecordId": "9317041"
+          }
+        ]
+      }
+    }
+  }
+]

@@ -25,6 +25,7 @@ import "config/icis_settings.proto";
 import "config/icis_shift.proto";
 import "config/icis_text.proto";
 import "config/icis_tube.proto";
+import public "config/icis_tube_views.proto";
 import "config/icis_url.proto";
 import "config/icis_user.proto";
 import "shared/shared.proto";
@@ -378,7 +379,10 @@ enum StatusCode {
     LIS_VOIDED_STATUS_CHANGED = 337; // 报告作废状态已变更
     LIS_VOIDED_STATUS_INVALID = 338; // 报告作废状态配置异常
     BGA_WRITE_VERSION_MISMATCH = 339; // 血气编辑或删除所见版本与当前记录不符
-    LAST_CODE = 340;
+    DRAINAGE_TUBE_TYPE_IN_USE = 340; // 未删除的患者管段依赖该类型的引流分类
+    SKINCARE_ATTR_TYPE_IN_USE = 341; // 有患者数据引用的护理属性不能更改值类型
+    SKINCARE_HEADER_VERSION_MISMATCH = 342; // 整单编辑缺少所见主表版本或版本已变化
+    LAST_CODE = 343;
 }
 
 /*****************************************************************************
@@ -1813,31 +1817,6 @@ message AdjustTubeOrderReq {
  *  output: GetPatientTubeRecordsResp
  */
 
-message TubeAttributePB {
-    int32 tube_attr_id = 1; // 管道属性ID
-    string value = 2;       // 属性值
-}
-
-message PatientTubeRecordPB {
-    int64 patient_tube_record_id = 1; // 根管道记录ID，patient_tube_records.patient_tube_record_id
-    string tube_name = 2;           // 管道名称
-    int32 tube_type_id = 3;         // 管道类型ID
-    int32 status = 4;               // 状态，对应 EnumValue.id
-    string inserted_by = 5;         // 插管人
-    string inserted_by_account_name = 6; // 插管人姓名
-    string inserted_at_iso8601 = 7; // 插入时间（ISO 8601 格式）
-    string planned_removal_at_iso8601 = 8; // 计划拔管时间（ISO 8601 格式）
-    int32 duration_days = 9;        // 持续时间（天数）
-    int32 is_retained_on_discharge = 10;          // 是否带管出科, 1是，0不是
-    string removed_by = 11;          // 拔管人
-    string removed_by_account_name = 12; // 拔管人姓名
-    string removed_at_iso8601 = 13;  // 拔管时间
-    string removal_reason = 14;      // 拔管原因
-    string note = 15;                // 备注, 非必填
-    int32 shift_data_filled = 16;    // 是否已填当班数据, 1是，0不是
-    repeated TubeAttributePB attributes = 17; // 属性列表
-}
-
 message GetPatientTubeRecordsReq {
     int64 pid = 1;          // 病人ID
     int32 is_deleted = 2;   // 是否已删除（0或1）
@@ -1942,25 +1921,11 @@ message UpdatePatientTubeAttrReq {
  *  output: GetPatientTubeStatusResp
  */
 message GetPatientTubeStatusReq {
-    int64 patient_tube_record_id = 1;     // 根管道记录ID
+    int64 patient_tube_record_id = 1;     // 当前管段 ID
     string query_start_iso8601 = 2;       // 查询开始日期（ISO 8601 格式）
     string query_end_iso8601 = 3;         // 查询结束日期（ISO 8601 格式）
     int32 page_size = 4;                  // 每页大小，<= 0代表不分页
     int32 page_index = 5;                   // 页码，从1开始
-}
-
-message TubeStatusValPB {
-    int32 tube_status_id = 1;             // 管道状态ID tube_type_statuses.id
-    string value = 2;                     // 状态值
-}
-
-message TubeTimeStatusValListPB {
-    string recorded_by = 1;               // 记录人
-    string recorded_by_account_name = 2;  // 记录人姓名, NewPatientTubeStatusReq中不填
-    string recorded_at_iso8601 = 3;       // 状态记录时间（ISO 8601 格式）
-    // 状态值列表
-    // - 新增时，status不能为空
-    repeated TubeStatusValPB status = 4;  // 状态值列表
 }
 
 message GetPatientTubeStatusResp {
@@ -4966,9 +4931,11 @@ message AddPatientSkincarePlanResp {
  * input: UpdatePatientSkincarePlanReq
  * output: GenericResp
  */
+// /api/skincare/updatepatientskincareplanwithattrs 也使用此请求。
+// 新入口只处理提交的属性项，有 value 时写入，已有属性省略 value 时软删。
 message UpdatePatientSkincarePlanReq {
-    // 修改时必填 plan.id
-    // plan.attr 不在当前接口内维护
+    // 修改时必填 plan.id，整单更新还须回传查询时的 plan.header_version
+    // 旧主表更新接口忽略 plan.attr
     config.PatientSkincarePlanPB plan = 1;
 }
 
@@ -5073,9 +5040,11 @@ message AddPatientSkincareRecordResp {
  * input: UpdatePatientSkincareRecordReq
  * output: GenericResp
  */
+// /api/skincare/updatepatientskincarerecordwithattrs 也使用此请求。
+// 新入口只处理提交的属性项，有 value 时写入，已有属性省略 value 时软删。
 message UpdatePatientSkincareRecordReq {
-    // 修改时必填 record.id
-    // record.attr 不在当前接口内维护
+    // 修改时必填 record.id，整单更新还须回传查询时的 record.header_version
+    // 旧主表更新接口忽略 record.attr
     config.PatientSkincareRecordPB record = 1;
 }
 

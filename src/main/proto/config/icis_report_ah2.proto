@@ -2,6 +2,7 @@ syntax = "proto3";
 
 import "config/icis_jfk.proto";
 import "config/icis_report.proto";
+import "config/icis_tube.proto";
 
 package com.jingyicare.jingyi_icis_engine.proto.config;
 
@@ -162,6 +163,9 @@ message Ah2PageDataPB {
     string row_start_utc_iso8601 = 6;  // 缓存使用的正文起点。
     bytes balance_exclusions_sha256 = 7;  // 规范化药品排除名单的摘要。缺失表示旧缓存。
     bool bga_rows_by_record = 8;  // 每分钟选取一份完整血气，旧缓存含血气单元格时需重算。
+    TubeStatusListPB tube_status_names = 9;  // 管路维护依赖的 id 和 name。空消息表示已核对且无状态。
+    // 正文中下一次插管或维护的实际时刻。空串表示已核对且没有待生效项，缺失表示旧缓存。
+    optional string next_tube_time_utc_iso8601 = 10;
 }
 
 message Ah2RowBlockPB {

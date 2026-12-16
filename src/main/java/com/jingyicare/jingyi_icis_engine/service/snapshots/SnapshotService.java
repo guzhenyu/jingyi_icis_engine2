@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -85,7 +86,7 @@ public class SnapshotService {
         List<LocalDate> dates = statDates.stream().distinct().sorted().toList();
         if (dates.isEmpty()) return response(StatusCode.OK, List.of());
 
-        // 观察、出入量、检验、血气和护嘱完成的写入与刷新共用患者快照锁，用药另取患者用药锁。
+        // 各模块的写入与刷新共用患者快照锁，用药另取患者用药锁。
         List<String> keys = List.of(LockKeys.medicationOrderGroup(pid),
             LockKeys.patientSnapshot(pid));
         try {
@@ -121,6 +122,56 @@ public class SnapshotService {
         Kind kind, Collection<Change> changed, LocalDateTime modifiedAt
     ) {
         markPointChanges(List.of(kind), changed, modifiedAt);
+    }
+
+    /** 插管至拔管、建计划至确认康复。终点包含在内，未结束时为空。 */
+    public record Interval(LocalDateTime start, LocalDateTime end) {
+        public Interval {
+            Objects.requireNonNull(start);
+        }
+
+        boolean overlaps(StatsDayWindow window) {
+            return start.isBefore(window.monitoringEndUtc())
+                && (end == null || !end.isBefore(window.monitoringStartUtc()));
+        }
+    }
+
+    /** 同一次写入的原区间、新区间及独立记录时点共用一次整行保存。 */
+    public void markMonitoringIntervals(
+        Kind kind, long pid, Collection<Interval> intervals, Collection<LocalDateTime> times,
+        LocalDateTime now
+    ) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("管路和皮肤护理快照失效须加入写入事务");
+        }
+        if (kind != Kind.TUBE_RECORD && kind != Kind.SKINCARE) {
+            throw new IllegalArgumentException("只支持管路和皮肤护理监测日");
+        }
+        Objects.requireNonNull(now);
+        if (intervals.isEmpty()) {
+            markModified(kind, times.stream().map(t -> new Change(pid, t)).toList(), now);
+            return;
+        }
+        // 开放区间只过滤已有缓存，包含提前读取的未来日。无缓存的日期首次读取时生成。
+        List<LocalDate> cached = snapshotRepo.findCachedDates(pid);
+        if (cached.isEmpty()) return;
+        String dept = SnapshotJdbc.findPatientDepartments(jdbcTemplate, List.of(pid)).get(pid);
+        if (dept == null) throw new IllegalStateException("快照失效缺少患者科室");
+        ZoneId zone = ZoneId.of(zoneId);
+        List<StatsDayWindow> windows = windowResolver.resolve(cached.stream()
+            .map(date -> TimeUtils.getDayMidnightUtc(date, zone)).toList(), dept);
+        // 级联删除时可能有大量子记录。每个窗口只查找首个不早于起点的时刻。
+        TreeSet<LocalDateTime> points = new TreeSet<>(times);
+        ModifiedDates changes = new ModifiedDates();
+        for (int i = 0; i < windows.size(); i++) {
+            StatsDayWindow window = windows.get(i);
+            LocalDateTime first = points.ceiling(window.monitoringStartUtc());
+            if ((first != null && first.isBefore(window.monitoringEndUtc()))
+                || intervals.stream().anyMatch(range -> range.overlaps(window))) {
+                changes.add(pid, cached.get(i), kind);
+            }
+        }
+        markModifiedDates(changes, now);
     }
 
     /** 实记可能先移出分组、补录后再加入。失效不依赖当前分组，按两套窗口分别归档。 */
@@ -161,7 +212,8 @@ public class SnapshotService {
             for (DateMatch match : datesByDept.get(deptId).get(change.effectiveTime())) {
                 for (Kind kind : kinds) {
                     boolean affected = switch (kind) {
-                        case NURSING_ORDER_COMPLETION, OBSERVATION, LIS_ITEM, BGA_RECORD ->
+                        case NURSING_ORDER_COMPLETION, OBSERVATION, LIS_ITEM, BGA_RECORD,
+                             TUBE_RECORD, SKINCARE ->
                             match.monitoring();
                         case BALANCE -> match.balance();
                         default -> true; // 沿用护理记录、评分等原有的两类日期并集。

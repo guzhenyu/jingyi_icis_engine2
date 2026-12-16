@@ -6,10 +6,12 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
@@ -18,7 +20,9 @@ import org.springframework.transaction.annotation.Transactional;
 import com.jingyicare.jingyi_icis_engine.entity.reports.PatientNursingReport;
 import com.jingyicare.jingyi_icis_engine.repository.reports.PatientNursingReportRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService.Interval;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
@@ -97,6 +101,49 @@ public class PatientNursingReportInvalidationService {
             }
         });
         invalidateDays(pid, days, now);
+    }
+
+    /** 管段按留置区间失效，维护记录按实际时刻失效。调用方已取得护理单锁。 */
+    public void invalidateTubes(
+        long pid, String deptId, Collection<Interval> intervals,
+        Collection<LocalDateTime> times, LocalDateTime now
+    ) {
+        // 与 Ah2ReportDayPlanner 一致，忽略不能作为当地统计日使用的旧缓存键。
+        List<LocalDateTime> days = pnrRepo.findCachedMidnights(pid).stream()
+            .filter(day -> day != null && day.equals(
+                TimeUtils.getLocalMidnightUtc(day, zone.getId()))).toList();
+        if (days.isEmpty()) return;
+        // 护理单正文接续上日结束时刻，出入量布局还取当天统计起点。
+        Map<LocalDateTime, LocalDateTime> previousDays = new HashMap<>();
+        Set<LocalDateTime> dates = new LinkedHashSet<>(days);
+        for (LocalDateTime day : days) {
+            LocalDate previous = TimeUtils.getLocalDateTimeFromUtc(day, zone.getId())
+                .toLocalDate().minusDays(1);
+            LocalDateTime midnight = TimeUtils.getDayMidnightUtc(previous, zone);
+            previousDays.put(day, midnight);
+            dates.add(midnight);
+        }
+        Map<LocalDateTime, StatsDayWindow> windows = new HashMap<>();
+        for (StatsDayWindow window : statsDayWindowResolver.resolve(List.copyOf(dates), deptId)) {
+            windows.put(window.dayMidnightUtc(), window);
+        }
+        TreeSet<LocalDateTime> points = new TreeSet<>(times);
+        List<LocalDateTime> stale = new ArrayList<>();
+        for (LocalDateTime day : days) {
+            StatsDayWindow window = windows.get(day);
+            LocalDateTime lastEnd = windows.get(previousDays.get(day)).balanceEndUtc();
+            LocalDateTime start = lastEnd.isBefore(window.balanceStartUtc())
+                ? lastEnd : window.balanceStartUtc();
+            LocalDateTime end = window.balanceEndUtc();
+            // 兼顾安徽二院正文和休宁护理单向前四小时的维护状态回看。
+            LocalDateTime first = points.ceiling(start.minusHours(4));
+            if ((first != null && first.isBefore(end)) || intervals.stream().anyMatch(range ->
+                range.start().isBefore(end) && (range.end() == null || !range.end().isBefore(start))
+            )) {
+                stale.add(day);
+            }
+        }
+        invalidateDays(pid, stale, now);
     }
 
     // 按已确定的统计日更新已有护理单，调用方须持有患者护理单锁。

@@ -3,7 +3,11 @@ package com.jingyicare.jingyi_icis_engine.service.reports.ah2report.impl;
 import static com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2ReportCodes.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -15,13 +19,22 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.font.PDType0Font;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.io.ResourceLoader;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.google.protobuf.ByteString;
 
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.DeptMonitoringGroup;
@@ -62,6 +75,7 @@ import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrd
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.BalanceExclusions;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.settings.MedOrderGroupSettingsService;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
+import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2PageData;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2PdfContext;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
@@ -145,6 +159,221 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
             LockKeys.patientNursingReport(patientId))).isZero();
     }
 
+    private record Tube(long id, int status) {}
+
+    private Tube seedTube(String dept, long pid, LocalDate day, boolean deletedStatus) {
+        int type = jdbcTemplate.queryForObject("""
+            INSERT INTO tube_types (dept_id, type, name, display_order, is_deleted, is_disabled)
+            VALUES (?, 'test', '胃管', 1, false, false) RETURNING id
+            """, Integer.class, dept);
+        long tube = jdbcTemplate.queryForObject("""
+            INSERT INTO patient_tube_records
+                (pid, tube_type_id, tube_name, inserted_at, inserted_by, is_deleted)
+            VALUES (?, ?, '胃管', ?, 'admin', false) RETURNING id
+            """, Long.class, pid, type, at(day, 9));
+        int status = jdbcTemplate.queryForObject("""
+            INSERT INTO tube_type_statuses (tube_type_id, status, name, ui_type, opt_value,
+                default_value, display_order, is_deleted)
+            VALUES (?, 'depth', ?, 1, '', '', 1, ?) RETURNING id
+            """, Integer.class, type, TUBE_DEPTH_STATUS_NAME, deletedStatus);
+        return new Tube(tube, status);
+    }
+
+    private void saveDepth(Tube tube, LocalDateTime time, String depth) {
+        jdbcTemplate.update("""
+            INSERT INTO patient_tube_status_records
+                (patient_tube_record_id, tube_status_id, value, recorded_at,
+                 recorded_by, is_deleted)
+            VALUES (?, ?, ?, ?, 'admin', false)
+            """, tube.id(), tube.status(), depth, time);
+    }
+
+    private Ah2PdfContext tubeContext(PDDocument doc) throws IOException {
+        Ah2PdfContext ctx = new Ah2PdfContext();
+        try (InputStream font = resources.getResource(reportProperties.getAh2().getFont())
+            .getInputStream()) {
+            ctx.font = PDType0Font.load(doc, font);
+        }
+        ctx.tblCommon = TableCommonPB.newBuilder().setWidth(900).setBodyRows(50).build();
+        ctx.tblTxtStyle = TextStylePB.newBuilder().setFontSize(8).build();
+        ParamColMetaPB column = ParamColMetaPB.newBuilder().setWidth(90).build();
+        ctx.colMetaMap = Map.of(AH2P_TUBE_NAME, column, AH2P_TUBE_DEPTH, column,
+            AH2P_TUBE_NORMAL, column, AH2P_TUBE_ABNORMAL, column,
+            AH2P_TUBE_DRESSING_CHANGE, column);
+        return ctx;
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void earlyTubeRecordsExpireAtTheNextActualTimeAndStopAtDischarge() throws IOException {
+        String dept = "ah2-tube-expiry";
+        LocalDate day = LocalDate.of(2025, 8, 3);
+        LocalDateTime start = at(day, 8);
+        LocalDateTime end = at(day, 14);
+        long pid = seedPatient(dept, start);
+        Tube tube = seedTube(dept, pid, day, false);
+        LocalDateTime first = at(day, 10).plusNanos(123_456_000);
+        LocalDateTime second = at(day, 11);
+        saveDepth(tube, second, "17");
+        saveDepth(tube, first, "15");
+
+        try (PDDocument doc = new PDDocument();
+             MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            Ah2PdfContext ctx = tubeContext(doc);
+            LocalDateTime inserted = at(day, 9);
+            clock.when(TimeUtils::getNowUtc).thenReturn(inserted.minusMinutes(5));
+            assertThat(reportRows(ctx, pid, dept, start, end)).isEmpty();
+            assertThat(readCache(pid, day).getNextTubeTimeUtcIso8601())
+                .isEqualTo(TimeUtils.toIso8601StringWithNanos(inserted, "UTC"));
+
+            // 09:55 只能看到插管，提前登记的两次维护中先到时的那次决定下一次重算。
+            clock.when(TimeUtils::getNowUtc).thenReturn(inserted.plusMinutes(55));
+            assertThat(reportRows(ctx, pid, dept, start, end))
+                .anyMatch(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_NAME))
+                .noneMatch(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_DEPTH));
+            assertThat(readCache(pid, day).getNextTubeTimeUtcIso8601())
+                .isEqualTo(TimeUtils.toIso8601StringWithNanos(first, "UTC"));
+            clock.when(TimeUtils::getNowUtc).thenReturn(first.minusNanos(1_000));
+            assertTubeQueries(0, () -> reportRows(ctx, pid, dept, start, end));
+            clock.when(TimeUtils::getNowUtc).thenReturn(first);
+            assertThat(reportRows(ctx, pid, dept, start, end))
+                .filteredOn(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_DEPTH))
+                .flatExtracting(row -> row.wrappedLinesByParam.get(AH2P_TUBE_DEPTH))
+                .containsExactly("15");
+            assertThat(readCache(pid, day).getNextTubeTimeUtcIso8601())
+                .isEqualTo(TimeUtils.toIso8601StringWithNanos(second, "UTC"));
+
+            // 出科后时钟继续前进，截止点仍在下次维护前。更正出科时间才应重算。
+            PatientRecord patient = patientRepo.findById(pid).orElseThrow();
+            patient.setDischargeTime(first.plusMinutes(20));
+            patientRepo.save(patient);
+            clock.when(TimeUtils::getNowUtc).thenReturn(second.plusMinutes(5));
+            assertTubeQueries(1, () -> assertThat(reportRows(ctx, pid, dept, start, end))
+                .filteredOn(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_DEPTH))
+                .hasSize(1));
+            patient.setDischargeTime(second);
+            patientRepo.save(patient);
+            assertThat(reportRows(ctx, pid, dept, start, end))
+                .filteredOn(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_DEPTH))
+                .flatExtracting(row -> row.wrappedLinesByParam.get(AH2P_TUBE_DEPTH))
+                .containsExactly("15", "17");
+            Ah2PageDataPB complete = readCache(pid, day);
+            assertThat(complete.hasNextTubeTimeUtcIso8601()).isTrue();
+            assertThat(complete.getNextTubeTimeUtcIso8601()).isEmpty();
+            assertTubeQueries(1, () -> reportRows(ctx, pid, dept, start, end));
+        }
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void earlyLegacyCacheRebuildsOnceEvenWithoutVisibleStatus() throws IOException {
+        String dept = "ah2-early-legacy";
+        LocalDate day = LocalDate.of(2025, 8, 3);
+        LocalDateTime start = at(day, 8);
+        LocalDateTime end = at(day, 14);
+        long pid = seedPatient(dept, start);
+        Tube tube = seedTube(dept, pid, day, false);
+        saveDepth(tube, at(day, 10), "15");
+        saveCachedSummary(pid, dept, day, "旧页面", true);
+        PatientNursingReport legacy = reportRepo.findByPidAndEffectiveTimeMidnight(
+            pid, at(day, 0)).orElseThrow();
+        legacy.setLastProcessedAt(at(day, 9).plusMinutes(55));
+        reportRepo.save(legacy);
+
+        try (PDDocument doc = new PDDocument()) {
+            Ah2PdfContext ctx = tubeContext(doc);
+            assertThat(reportRows(ctx, pid, dept, start, end))
+                .anyMatch(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_DEPTH));
+            assertThat(readCache(pid, day).hasNextTubeTimeUtcIso8601()).isTrue();
+            assertTubeQueries(1, () -> reportRows(ctx, pid, dept, start, end));
+        }
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void tubeStatusNamesInvalidateOnlyDependentDaysAndBatchCheckFuturePages() throws IOException {
+        String dept = "ah2-tube-names";
+        LocalDate day = LocalDate.of(2025, 8, 3);
+        LocalDate second = day.plusDays(1);
+        LocalDate third = day.plusDays(2);
+        LocalDateTime start = at(day, 8);
+        LocalDateTime end = at(third, 14);
+        long pid = seedPatient(dept, start);
+        Tube tube = seedTube(dept, pid, day, true);
+        int status = tube.status();
+
+        try (PDDocument doc = new PDDocument()) {
+            Ah2PdfContext ctx = tubeContext(doc);
+            // 只有插管的日期缓存显式空消息，热读不查管路字典。
+            reportRows(ctx, pid, dept, start, at(day, 14));
+            assertThat(readCache(pid, day).hasTubeStatusNames()).isTrue();
+            assertThat(readCache(pid, day).getTubeStatusNames().getStatusCount()).isZero();
+            assertTubeQueries(0, () -> reportRows(ctx, pid, dept, start, at(day, 14)));
+            LocalDateTime firstStamp = reportRepo.findByPidAndEffectiveTimeMidnight(
+                pid, at(day, 0)).orElseThrow().getLastProcessedAt();
+
+            // 软删除定义仍用于历史排版，同一状态跨日、多次引用只查一次。
+            for (LocalDateTime time : List.of(at(second, 9), at(second, 10), at(third, 9))) {
+                saveDepth(tube, time, "15");
+            }
+            assertThat(reportRows(ctx, pid, dept, start, end))
+                .filteredOn(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_DEPTH))
+                .hasSize(3);
+            assertThat(readCache(pid, second).getTubeStatusNames().getStatusList())
+                .singleElement().satisfies(spec -> {
+                    assertThat(spec.getId()).isEqualTo(status);
+                    assertThat(spec.getName()).isEqualTo(TUBE_DEPTH_STATUS_NAME);
+                });
+            assertTubeQueries(1, () -> reportRows(ctx, pid, dept, start, end));
+
+            // 同编码恢复并改名。后续页只跳过，纳入请求后重算，原插管日不重算。
+            jdbcTemplate.update("""
+                UPDATE tube_type_statuses SET is_deleted = false, name = '新名称' WHERE id = ?
+                """, status);
+            assertTubeQueries(1, () -> assertThat(reportRows(ctx, pid, dept, start, at(day, 14)))
+                .noneMatch(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_DEPTH)));
+            assertThat(readCache(pid, third).getTubeStatusNames().getStatus(0).getName())
+                .isEqualTo(TUBE_DEPTH_STATUS_NAME);
+            assertThat(reportRows(ctx, pid, dept, start, end))
+                .noneMatch(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_DEPTH));
+            assertThat(readCache(pid, third).getTubeStatusNames().getStatus(0).getName())
+                .isEqualTo("新名称");
+            assertThat(reportRepo.findByPidAndEffectiveTimeMidnight(pid, at(day, 0))
+                .orElseThrow().getLastProcessedAt()).isEqualTo(firstStamp);
+
+            // 旧版管路页没有名称依赖，首次重算后恢复热命中。
+            PatientNursingReport legacy = reportRepo.findByPidAndEffectiveTimeMidnight(
+                pid, at(second, 0)).orElseThrow();
+            legacy.setDataPb(ProtoUtils.encodeAh2PageData(readCache(pid, second).toBuilder()
+                .clearTubeStatusNames().build()));
+            reportRepo.save(legacy);
+            reportRows(ctx, pid, dept, start, end);
+            assertThat(readCache(pid, second).hasTubeStatusNames()).isTrue();
+            assertTubeQueries(1, () -> reportRows(ctx, pid, dept, start, end));
+        }
+    }
+
+    private void assertTubeQueries(int count, Runnable action) {
+        Logger orm = (Logger) LoggerFactory.getLogger("org.hibernate.SQL");
+        Level previous = orm.getLevel();
+        ListAppender<ILoggingEvent> events = new ListAppender<>();
+        events.start();
+        orm.addAppender(events);
+        orm.setLevel(Level.DEBUG);
+        try {
+            action.run();
+            List<String> sql = events.list.stream().map(ILoggingEvent::getFormattedMessage)
+                .filter(s -> s.contains("tube_type_statuses")
+                    || s.contains("patient_tube_status_records")).toList();
+            assertThat(sql).hasSize(count).allSatisfy(statement -> assertThat(statement)
+                .contains("from tube_type_statuses").doesNotContain("patient_tube_status_records"));
+        } finally {
+            orm.setLevel(previous);
+            orm.detachAppender(events);
+            events.stop();
+        }
+    }
+
     @Test
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     void futureCacheOnlyFillsRowsAfterTheLastRequestedRow() {
@@ -185,9 +414,18 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
         assertThat(reportRows(pid, deptId, at(previous, 12), rowBoundary))
             .flatExtracting(row -> row.summary).containsExactly("当前末行", "后续补齐行");
 
-        // 后续补页也必须校验名单，不匹配时跳过，不能越过查询范围重新生成。
+        // 后续补页的维护已到时，跳过旧内容且不越过查询范围重新生成。
         PatientNursingReport future = reportRepo.findByPidAndEffectiveTimeMidnight(
             pid, at(date, 0)).orElseThrow();
+        String due = TimeUtils.toIso8601StringWithNanos(at(date, 10), "UTC");
+        future.setDataPb(ProtoUtils.encodeAh2PageData(nextCache.toBuilder()
+            .setNextTubeTimeUtcIso8601(due).build()));
+        reportRepo.save(future);
+        assertThat(reportRows(pid, deptId, at(previous, 12), rowBoundary))
+            .flatExtracting(row -> row.summary).containsExactly("当前末行");
+        assertThat(readCache(pid, date).getNextTubeTimeUtcIso8601()).isEqualTo(due);
+
+        // 后续补页也必须校验名单，不匹配时跳过，不能越过查询范围重新生成。
         future.setDataPb(ProtoUtils.encodeAh2PageData(nextCache.toBuilder()
             .setBalanceExclusionsSha256(ByteString.copyFromUtf8("旧的药品名单")).build()));
         reportRepo.save(future);
@@ -523,6 +761,12 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
         ctx.tblTxtStyle = TextStylePB.getDefaultInstance();
         ctx.colMetaMap = Map.of(AH2P_ACCUMULATED_OUTPUT, ParamColMetaPB.getDefaultInstance(),
             AH2P_TEMPERATURE, ParamColMetaPB.getDefaultInstance());
+        return reportRows(ctx, pid, deptId, start, end);
+    }
+
+    private List<Ah2PageData.RowBlock> reportRows(
+        Ah2PdfContext ctx, long pid, String deptId, LocalDateTime start, LocalDateTime end
+    ) {
         Pair<ReturnCode, List<Ah2PageData>> result = reportData.collectPageData(
             ctx, pid, deptId, start, end, "ah2-test-account");
         assertThat(result.getFirst().getCode()).as("%s", result.getFirst().getMsg())
@@ -584,6 +828,8 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
     }
 
     private boolean seededHourlyOutput;
+    @Autowired private ResourceLoader resources;
+    @Autowired private ReportProperties reportProperties;
     @Autowired private AnhuiSecondHospitalAh2ReportData reportData;
     @Autowired private MedOrderGroupSettingsService settings;
     @Autowired private ConfigProtoService protoService;

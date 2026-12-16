@@ -23,6 +23,7 @@ import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.util.AopTestUtils;
 
+import com.jingyicare.jingyi_icis_engine.proto.IcisTubeViews.*;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisTube.*;
@@ -47,7 +48,6 @@ import com.jingyicare.jingyi_icis_engine.utils.*;
 public class PatientTubeServiceTests extends TestsBase {
     public PatientTubeServiceTests(
         @Autowired ConfigProtoService protoService,
-        @Autowired TubeSetting tubeSetting,
         @Autowired TubeService tubeService,
         @Autowired DeptMonMetaService deptMonMetaService,
         @Autowired MonMetaService monMetaService,
@@ -85,7 +85,6 @@ public class PatientTubeServiceTests extends TestsBase {
         this.INVALID_ID = 1000000;
 
 
-        this.tubeSetting = tubeSetting;
         this.tubeService = tubeService;
         this.deptMonMetaService = deptMonMetaService;
         this.monMetaService = monMetaService;
@@ -424,7 +423,8 @@ public class PatientTubeServiceTests extends TestsBase {
             AopTestUtils.getUltimateTargetObject(reportInvalidation);
         IllegalStateException failure = new IllegalStateException("护理单失效失败");
         doThrow(failure).doCallRealMethod().when(invalidation)
-            .updateLatestDataTime(eq(patientId), eq(deptId), eq(statusTime), eq(statusTime), any());
+            .invalidateTubes(
+                eq(patientId), eq(deptId), eq(List.of()), eq(List.of(statusTime)), any());
         assertThatThrownBy(() -> patientTubeService.newPatientTubeStatus(firstStatusRequest))
             .isSameAs(failure);
         // 失效失败后可再次用原请求新增，说明第一次的状态写入已回滚。
@@ -487,8 +487,8 @@ public class PatientTubeServiceTests extends TestsBase {
         String deletePatientTubeStatusReqJson = ProtoUtils.protoToJson(deletePatientTubeStatusReq);
         clearInvocations(invalidation);
         doThrow(failure).doCallRealMethod().when(invalidation)
-            .updateLatestDataTime(
-                eq(patientId), eq(deptId), eq(statusTime2), eq(statusTime2), any());
+            .invalidateTubes(
+                eq(patientId), eq(deptId), eq(List.of()), eq(List.of(statusTime2)), any());
         assertThatThrownBy(
             () -> patientTubeService.deletePatientTubeStatus(deletePatientTubeStatusReqJson))
             .isSameAs(failure);
@@ -499,8 +499,8 @@ public class PatientTubeServiceTests extends TestsBase {
         assertThat(gResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
         // 两次删除请求各尝试一次失效，成功时不会按同一时点的状态项重复更新。
         verify(invalidation, times(2))
-            .updateLatestDataTime(
-                eq(patientId), eq(deptId), eq(statusTime2), eq(statusTime2), any());
+            .invalidateTubes(
+                eq(patientId), eq(deptId), eq(List.of()), eq(List.of(statusTime2)), any());
 
         // 查询状态数据-3
         resp = patientTubeService.getPatientTubeStatus(patientTubeStatusReqJson);
@@ -865,7 +865,6 @@ public class PatientTubeServiceTests extends TestsBase {
     private final Integer INVALID_ID;
 
 
-    private final TubeSetting tubeSetting;
     private final TubeService tubeService;
     private final DeptMonMetaService deptMonMetaService;
     private final MonMetaService monMetaService;

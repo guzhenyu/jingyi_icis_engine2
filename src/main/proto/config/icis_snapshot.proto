@@ -1,6 +1,8 @@
 syntax = "proto3";
 
 import "config/icis_bga.proto";
+import "config/icis_skincare.proto";
+import "config/icis_tube_views.proto";
 import "config/icis_lis.proto";
 import "config/icis_monitoring.proto";
 import "config/icis_nursing_record.proto";
@@ -9,7 +11,7 @@ import "config/orders/icis_medication.proto";
 
 package com.jingyicare.jingyi_icis_engine.proto.config;
 
-// next id: 32
+// next id: 39
 // lma = last_modified_at
 // sa = snapshot_at
 message PatientSnapshotPB {
@@ -65,6 +67,26 @@ message PatientSnapshotPB {
     repeated PatientBgaRecordPB bga_records = 29;
     string bga_record_lma_iso8601 = 30;
     string bga_record_sa_iso8601 = 31;  // 空日刷新成功也设置。
+
+    // 监测日相交管段及日内维护引用的管段。包含记录不等于当前在管。
+    repeated PatientTubeDayEntryPB tube_records = 32;
+    string tube_record_lma_iso8601 = 33;
+    string tube_record_sa_iso8601 = 34;
+
+    // 有效计划与当日护理记录共享一次刷新，空日也记录快照时间。
+    repeated PatientSkincarePlanPB skincare_plans = 35;
+    repeated PatientSkincareRecordPB skincare_records = 36;
+    string skincare_lma_iso8601 = 37;
+    string skincare_sa_iso8601 = 38;
+}
+
+// 按实际管段组织状态，持续天数和当班填报标记由页面实时计算。
+message PatientTubeDayEntryPB {
+    .com.jingyicare.jingyi_icis_engine.proto.PatientTubeRecordPB record = 1;
+    repeated .com.jingyicare.jingyi_icis_engine.proto.TubeTimeStatusValListPB time_status = 2;
+    optional int64 root_tube_record_id = 3;
+    optional int64 prev_tube_record_id = 4;
+    optional bool is_unplanned_removal = 5;
 }
 
 // next id: 12

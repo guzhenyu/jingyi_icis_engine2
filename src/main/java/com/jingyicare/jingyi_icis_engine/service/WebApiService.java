@@ -2036,6 +2036,11 @@ public class WebApiService {
         return resp;
     }
 
+    public GenericResp updatePatientSkincarePlanWithAttrs(String json) {
+        GenericResp resp = skincareService.updatePatientSkincarePlanWithAttrs(json);
+        return metricService.recordApiMetrics(resp, GenericResp::getRt);
+    }
+
     public GenericResp deletePatientSkincarePlan(String deletePatientSkincarePlanReqJson) {
         GenericResp resp = skincareService.deletePatientSkincarePlan(deletePatientSkincarePlanReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
@@ -2082,6 +2087,11 @@ public class WebApiService {
         GenericResp resp = skincareService.updatePatientSkincareRecord(updatePatientSkincareRecordReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
+    }
+
+    public GenericResp updatePatientSkincareRecordWithAttrs(String json) {
+        GenericResp resp = skincareService.updatePatientSkincareRecordWithAttrs(json);
+        return metricService.recordApiMetrics(resp, GenericResp::getRt);
     }
 
     public GenericResp deletePatientSkincareRecord(String deletePatientSkincareRecordReqJson) {
