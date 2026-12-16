@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecord;
+import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecord;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 /** 单个患者内的血气检测键。不改变原报告时间、审核时间或历史主记录。 */
@@ -24,7 +24,7 @@ public record BgaMinute(int categoryId, LocalDateTime time) {
         return floor(TimeUtils.fromIso8601String(iso, "UTC"));
     }
 
-    // 现有 LIS 和设备接口取闭区间，最后一微秒不能被 PostgreSQL 舍入到下一分钟。
+    // LIS 和观察记录接口取闭区间，最后一微秒不能被 PostgreSQL 舍入到下一分钟。
     public static LocalDateTime endInclusive(LocalDateTime utc) {
         return utc.withSecond(59).withNano(999_999_000);
     }
@@ -33,16 +33,14 @@ public record BgaMinute(int categoryId, LocalDateTime time) {
         return new BgaMinute(record.getBgaCategoryId(), record.getEffectiveTime());
     }
 
-    // 设备导入跳过已有一条的分钟。多条历史冲突还要禁止其他来源写入并提示页面。
-    public record Index(Set<BgaMinute> occupied, Set<BgaMinute> conflicts) {}
-
-    public static Index index(List<PatientBgaRecord> activeRecords) {
+    // 多条同分钟历史记录整组保护，不按顺序挑选其中一条。
+    public static Set<BgaMinute> conflicts(List<PatientBgaRecord> activeRecords) {
         Set<BgaMinute> occupied = new HashSet<>();
         Set<BgaMinute> conflicts = new LinkedHashSet<>();
         for (PatientBgaRecord record : activeRecords) {
             BgaMinute key = of(record);
             if (!occupied.add(key)) conflicts.add(key);
         }
-        return new Index(occupied, conflicts);
+        return conflicts;
     }
 }

@@ -1,8 +1,9 @@
-package com.jingyicare.jingyi_icis_engine.entity.monitorings;
+package com.jingyicare.jingyi_icis_engine.entity.bga;
 
 import java.time.LocalDateTime;
 
 import jakarta.persistence.*;
+
 import lombok.*;
 
 @Data
@@ -25,10 +26,10 @@ public class PatientBgaRecordDetail {
     @Column(name = "monitoring_param_code", nullable = false)
     private String monitoringParamCode;          // 监测参数编码
 
-    @Column(name = "param_value", nullable = false, length = 255)
+    @Column(name = "param_value", nullable = false, columnDefinition = "TEXT")
     private String paramValue;                        // GenericValuePB(base64)
 
-    @Column(name = "param_value_str")
+    @Column(name = "param_value_str", columnDefinition = "TEXT")
     private String paramValueStr;                     // 原始字符串值
 
     @Column(name = "is_deleted", nullable = false)

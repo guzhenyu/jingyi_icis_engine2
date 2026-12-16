@@ -10,7 +10,7 @@ import org.springframework.stereotype.Service;
 
 import lombok.RequiredArgsConstructor;
 
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientBgaRecordJdbc;
+import com.jingyicare.jingyi_icis_engine.repository.bga.PatientBgaRecordJdbc;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordJdbc;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
@@ -21,11 +21,11 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 public class BgaRecordLocks {
     public <T> T page(long pid, boolean sync, Supplier<T> action, T missing) {
         if (!sync) return locks.execute(List.of(LockKeys.patientSnapshot(pid)), action);
-        // 科室来源开关到阶段 4 才参与取数，过渡期同步只依赖科室参数和类别映射。
+        // 先取齐科室来源、参数及患者锁，再复核所属科室。转科时重新规划。
         return locks.executePlannedIfPresent(
             () -> PatientRecordJdbc.findDepartment(jdbc, pid, false),
             dept -> List.of(LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid),
-                LockKeys.bgaParam(dept)),
+                LockKeys.bgaParam(dept), LockKeys.bgaSyncSource(dept)),
             dept -> dept.equals(PatientRecordJdbc.findDepartment(jdbc, pid, true)),
             dept -> action.get(), missing);
     }

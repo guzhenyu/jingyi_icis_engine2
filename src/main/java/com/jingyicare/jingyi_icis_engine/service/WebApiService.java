@@ -1850,6 +1850,16 @@ public class WebApiService {
         return resp;
     }
 
+    public GetLisVoidedStatusResp getLisVoidedStatus(String request) {
+        GetLisVoidedStatusResp resp = settingService.getLisVoidedStatus(request);
+        return metricService.recordApiMetrics(resp, GetLisVoidedStatusResp::getRt);
+    }
+
+    public GenericResp saveLisVoidedStatus(String request) {
+        GenericResp resp = settingService.saveLisVoidedStatus(request);
+        return metricService.recordApiMetrics(resp, GenericResp::getRt);
+    }
+
     public GetLisParamsResp getLisParams(String getLisParamsReqJson) {
         GetLisParamsResp resp = lisMetaService.getLisParams(getLisParamsReqJson);
         resp = metricService.recordApiMetrics(resp, GetLisParamsResp::getRt);

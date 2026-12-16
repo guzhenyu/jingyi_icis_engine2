@@ -21,8 +21,8 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecord;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecordDetail;
+import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecord;
+import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecordDetail;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientBgaRecordsResp;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaResultPB;

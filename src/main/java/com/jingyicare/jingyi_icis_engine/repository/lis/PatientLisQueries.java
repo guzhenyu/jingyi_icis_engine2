@@ -16,22 +16,23 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class PatientLisQueries {
     public <T> T reports(
-        String hisPid, LocalDateTime start, LocalDateTime end,
-        Collection<String> itemCodes, Collection<String> resultCodes, ResultSetExtractor<T> rows
+        String hisPid, LocalDateTime start, LocalDateTime end, ResultSetExtractor<T> rows
     ) {
-        // 医生、护理和血气均沿用闭区间，血气只读取科室配置的项目和指标。
-        MapSqlParameterSource params = range(hisPid, start, end);
-        String sql = FULL + " WHERE i.his_pid = :hisPid AND " + REPORT_TIME
-            + " BETWEEN :start AND :end";
-        if (!itemCodes.isEmpty()) {
-            sql += " AND i.lis_item_code IN (:items)";
-            params.addValue("items", itemCodes);
-        }
-        if (!resultCodes.isEmpty()) {
-            sql += " AND r.external_param_code IN (:codes)";
-            params.addValue("codes", resultCodes);
-        }
-        return jdbc.query(sql + ORDER, params, rows);
+        return jdbc.query(FULL + REPORT_WINDOW + ORDER, range(hisPid, start, end), rows);
+    }
+
+    public <T> T mappedReports(
+        String hisPid, LocalDateTime start, LocalDateTime end,
+        Collection<String> itemCodes, Collection<String> resultCodes,
+        Collection<String> voidedStatuses, ResultSetExtractor<T> rows
+    ) {
+        // 血气与普通查询沿用相同的闭区间，仅取科室已映射且未作废的报告和指标。
+        MapSqlParameterSource params = range(hisPid, start, end)
+            .addValue("items", itemCodes).addValue("codes", resultCodes)
+            .addValue("voidedStatuses", voidedStatuses);
+        return jdbc.query(FULL + REPORT_WINDOW + EXCLUDE_VOIDED
+            + " AND i.lis_item_code IN (:items) AND r.external_param_code IN (:codes)" + ORDER,
+            params, rows);
     }
 
     public <T> T approvedReports(
@@ -50,12 +51,12 @@ public class PatientLisQueries {
     }
 
     public <T> T approvedHeaders(
-        String hisPid, LocalDateTime start, LocalDateTime end, ResultSetExtractor<T> rows
+        String hisPid, LocalDateTime start, LocalDateTime end,
+        Collection<String> voidedStatuses, ResultSetExtractor<T> rows
     ) {
-        // CIG 作废报告时保留报告头及原批准时间。历史空状态仍有效，不能用 <> 过滤。
-        return jdbc.query("SELECT i.* FROM patient_lis_items i" + APPROVED
-            + " AND i.status IS DISTINCT FROM '已作废'"
-            + " ORDER BY i.auth_time, i.report_id", range(hisPid, start, end), rows);
+        return jdbc.query("SELECT i.* FROM patient_lis_items i" + APPROVED + EXCLUDE_VOIDED
+            + " ORDER BY i.auth_time, i.report_id",
+            range(hisPid, start, end).addValue("voidedStatuses", voidedStatuses), rows);
     }
 
     public <T> T byResultTime(
@@ -89,6 +90,11 @@ public class PatientLisQueries {
     }
 
     private static final String REPORT_TIME = "COALESCE(i.auth_time, i.collect_time)";
+    private static final String REPORT_WINDOW =
+        " WHERE i.his_pid = :hisPid AND " + REPORT_TIME + " BETWEEN :start AND :end";
+    // 作废时报告头可保留原批准时间，历史空状态仍有效，不能仅用 NOT IN。
+    private static final String EXCLUDE_VOIDED =
+        " AND (i.status IS NULL OR i.status NOT IN (:voidedStatuses))";
     private static final String ORDER = " ORDER BY " + REPORT_TIME + ", i.report_id, r.id";
     private static final String APPROVED =
         " WHERE i.his_pid = :hisPid AND i.auth_time BETWEEN :start AND :end";

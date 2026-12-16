@@ -1,13 +1,16 @@
-package com.jingyicare.jingyi_icis_engine.repository.monitorings;
+package com.jingyicare.jingyi_icis_engine.repository.bga;
 
 import java.util.List;
 import java.util.Optional;
+
 import org.springframework.data.jpa.repository.JpaRepository;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.BgaParam;
+
+import com.jingyicare.jingyi_icis_engine.entity.bga.BgaParam;
 
 public interface BgaParamRepository extends JpaRepository<BgaParam, Long> {
     List<BgaParam> findAll();
     List<BgaParam> findByDeptIdAndIsDeletedFalseOrderByDisplayOrder(String deptId);
     Optional<BgaParam> findByIdAndIsDeletedFalse(Long id);
-    Optional<BgaParam> findByDeptIdAndMonitoringParamCodeAndIsDeletedFalse(String deptId, String paramCode);
+    Optional<BgaParam> findByDeptIdAndMonitoringParamCodeAndIsDeletedFalse(
+        String deptId, String paramCode);
 }

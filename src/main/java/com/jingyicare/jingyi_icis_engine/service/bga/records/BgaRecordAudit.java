@@ -2,8 +2,8 @@ package com.jingyicare.jingyi_icis_engine.service.bga.records;
 
 import java.time.LocalDateTime;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecord;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecordDetail;
+import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecord;
+import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecordDetail;
 import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
 
 /** 血气主明细共用的审计规则。首次录入、最近修改和独立审核分别记录。 */

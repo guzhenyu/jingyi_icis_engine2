@@ -1,10 +1,10 @@
-package com.jingyicare.jingyi_icis_engine.repository.monitorings;
+package com.jingyicare.jingyi_icis_engine.repository.bga;
 
 import java.util.List;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecordDetail;
+import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecordDetail;
 
 public interface PatientBgaRecordDetailRepository
     extends JpaRepository<PatientBgaRecordDetail, Long> {

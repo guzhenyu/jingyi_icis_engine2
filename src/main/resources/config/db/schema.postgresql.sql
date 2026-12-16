@@ -3486,8 +3486,8 @@ CREATE TABLE patient_bga_record_details (
     id BIGSERIAL PRIMARY KEY, -- 自增ID
     record_id BIGINT NOT NULL, -- 外键patient_bga_records.id
     monitoring_param_code VARCHAR(255) NOT NULL, -- 监测参数编码
-    param_value VARCHAR(255) NOT NULL, -- proto消息GenericValuePB实例序列化后的base64编码
-    param_value_str VARCHAR(255), -- 记录时的值对应的字符串
+    param_value TEXT NOT NULL, -- GenericValuePB 序列化后的 Base64 编码
+    param_value_str TEXT, -- 完整结果原文
 
     is_deleted BOOLEAN NOT NULL DEFAULT false, -- 是否已删除
     deleted_by VARCHAR(255), -- 删除人账号

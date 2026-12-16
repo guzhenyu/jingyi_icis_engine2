@@ -1,6 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.service.bga.meta;
 
 import java.util.List;
+import java.util.Map;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -15,6 +16,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaSyncSourcePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.GenericResp;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.service.ProtoConfig;
+import com.jingyicare.jingyi_icis_engine.service.bga.sync.BgaSource;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
@@ -48,7 +50,7 @@ public class BgaSourceService {
         String deptId = request.getDeptId();
         StatusCode status = reader.validateConfigAccess(deptId, users.getCurrentAccount());
         if (status != StatusCode.OK) return error(status);
-        return readSource(deptId);
+        return readSource(deptId, false).config();
     }
 
     public GenericResp saveBgaSyncSource(String json) {
@@ -85,40 +87,52 @@ public class BgaSourceService {
 
     /** 同步入口持有科室参数锁和来源锁后调用。校验不通过时不得进入患者写入流程。 */
     @Transactional(readOnly = true)
-    public GetBgaSyncSourceResp resolveForSync(String deptId) {
+    public BgaSource resolveForSync(String deptId) {
         StatusCode status = reader.validateDept(deptId);
-        if (status != StatusCode.OK) return error(status);
-        GetBgaSyncSourceResp result = readSource(deptId);
-        if (result.getRt().getCode() != StatusCode.OK_VALUE) return result;
-        if (!result.hasSource()) {
-            return result.toBuilder().setRt(invalid("请先配置本科室的血气同步来源")).build();
-        }
-        if (result.getSource().getFromLis() && !result.getLisMappingReady()) {
-            return result.toBuilder().clearSource()
-                .setRt(invalid("请先补齐本科室的 LIS 血气项目和参数结果映射")).build();
-        }
-        return result;
+        if (status != StatusCode.OK) return new BgaSource(error(status), Map.of(), Map.of());
+        return readSource(deptId, true);
     }
 
-    private GetBgaSyncSourceResp readSource(String deptId) {
-        GetBgaSyncSourceResp.Builder result = GetBgaSyncSourceResp.newBuilder();
-        boolean ready = reader.hasLisMapping(deptId);
-        result.setLisMappingReady(ready);
-        final BgaSyncSourcePB stored;
+    private BgaSource readSource(String deptId, boolean forSync) {
+        GetBgaSyncSourceResp.Builder config = GetBgaSyncSourceResp.newBuilder();
+        BgaSyncSourcePB stored = null;
+        ReturnCode problem = null;
         try {
             stored = settings.getBgaSyncSourcePB(deptId);
-        } catch (SettingsStore.DecodeException e) {
-            return result.setRt(invalid("血气同步来源配置损坏，请重新保存")).build();
-        }
-        if (stored != null) {
-            if (!validCategory(stored)) {
-                return result.setRt(invalid("观察记录的血气类别已失效，请重新选择并保存")).build();
+            if (stored != null && !validCategory(stored)) {
+                problem = invalid("观察记录的血气类别已失效，请重新选择并保存");
             }
-            result.setConfigured(true).setSource(stored);
-        } else if (ready) {
-            result.setSource(BgaSyncSourcePB.newBuilder().setFromLis(true));
+        } catch (SettingsStore.DecodeException e) {
+            problem = invalid("血气同步来源配置损坏，请重新保存");
         }
-        return result.setRt(ReturnCodeUtils.getReturnCode(messages, StatusCode.OK)).build();
+
+        // 配置页面总要展示 LIS 就绪状态。观察同步不查询 LIS 映射，LIS 同步复用校验时的映射。
+        Map<Integer, String> items = Map.of();
+        Map<String, List<String>> results = Map.of();
+        if (!forSync || (problem == null && (stored == null || stored.getFromLis()))) {
+            items = reader.lisItemCodes(deptId);
+            if (!items.isEmpty()) results = reader.lisResultMappings(deptId);
+        }
+        boolean ready = !items.isEmpty() && !results.isEmpty();
+        config.setLisMappingReady(ready);
+        if (problem == null) {
+            if (stored != null) {
+                config.setConfigured(true).setSource(stored);
+            } else if (ready) {
+                config.setSource(BgaSyncSourcePB.newBuilder().setFromLis(true));
+            }
+            if (forSync && !config.hasSource()) {
+                problem = invalid("请先配置本科室的血气同步来源");
+            } else if (forSync && config.getSource().getFromLis() && !ready) {
+                problem = invalid("请先补齐本科室的 LIS 血气项目和参数结果映射");
+            }
+        }
+        if (problem != null) {
+            config.clearSource().setRt(problem);
+        } else {
+            config.setRt(ReturnCodeUtils.getReturnCode(messages, StatusCode.OK));
+        }
+        return new BgaSource(config.build(), items, results);
     }
 
     private boolean validCategory(BgaSyncSourcePB source) {

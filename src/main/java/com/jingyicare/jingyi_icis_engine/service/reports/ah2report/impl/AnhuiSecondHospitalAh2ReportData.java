@@ -16,27 +16,27 @@ import com.google.protobuf.ByteString;
 import lombok.*;
 import lombok.extern.slf4j.Slf4j;
 
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.*;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisPatient.*;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.*;
-import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
-import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
-
-import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
-
+import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecord;
+import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecordDetail;
 import com.jingyicare.jingyi_icis_engine.entity.doctors.*;
-import com.jingyicare.jingyi_icis_engine.entity.nursingrecords.*;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.*;
+import com.jingyicare.jingyi_icis_engine.entity.nursingrecords.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.*;
 import com.jingyicare.jingyi_icis_engine.entity.patientshifts.*;
 import com.jingyicare.jingyi_icis_engine.entity.reports.*;
 import com.jingyicare.jingyi_icis_engine.entity.scores.*;
 import com.jingyicare.jingyi_icis_engine.entity.tubes.*;
 import com.jingyicare.jingyi_icis_engine.entity.users.Account;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisPatient.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.*;
+import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
+import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
 import com.jingyicare.jingyi_icis_engine.repository.doctors.*;
-import com.jingyicare.jingyi_icis_engine.repository.nursingrecords.*;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
+import com.jingyicare.jingyi_icis_engine.repository.nursingrecords.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientSettingsRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patientshifts.*;
 import com.jingyicare.jingyi_icis_engine.repository.reports.*;

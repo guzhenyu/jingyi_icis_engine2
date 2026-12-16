@@ -77,4 +77,5 @@ message PatientLisItemWithResultsPB {
 
 message LisConfigPB {
     repeated LisParamWithTypePB param = 1;  // 系统预定义的检验参数
+    repeated string voided_status = 2;  // 全院报告作废状态，精确匹配 patient_lis_items.status
 }

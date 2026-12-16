@@ -16,8 +16,8 @@ import lombok.RequiredArgsConstructor;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.MonitoringParam;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.BgaObservationQueries;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.BgaObservationQueries.Observation;
+import com.jingyicare.jingyi_icis_engine.repository.bga.BgaObservationQueries;
+import com.jingyicare.jingyi_icis_engine.repository.bga.BgaObservationQueries.Observation;
 import com.jingyicare.jingyi_icis_engine.service.bga.meta.BgaMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaMinute;
 import com.jingyicare.jingyi_icis_engine.service.bga.sync.BgaCandidate.Detail;
@@ -55,21 +55,16 @@ class BgaObservationReader {
                 throw invalid(row.code(), "缺少可用的单项观察值");
             }
             // 有效零值的编码可以是空字符串，原文单独保留，不从原文反推数值或单位。
-            String encoded = ProtoUtils.encodeGenericValue(value.getValue());
-            String text = row.text();
-            if (encoded.length() > 255 || (text != null
-                && text.codePointCount(0, text.length()) > 255)) {
-                throw invalid(row.code(), "超出血气字段长度");
-            }
+            Detail detail = new Detail(row.code(),
+                ProtoUtils.encodeGenericValue(value.getValue()), row.text());
             BgaMinute key = new BgaMinute(categoryId, row.minute());
-            grouped.computeIfAbsent(key, ignored -> new ArrayList<>())
-                .add(new Detail(row.code(), encoded, text));
+            grouped.computeIfAbsent(key, ignored -> new ArrayList<>()).add(detail);
         }
 
         Map<BgaMinute, BgaCandidate> result = new LinkedHashMap<>();
         grouped.forEach((key, details) -> {
             details.sort(Comparator.comparingInt(d -> order.get(d.monitoringParamCode())));
-            result.put(key, new BgaCandidate(key, null, null, now, List.copyOf(details)));
+            result.put(key, new BgaCandidate(key, null, now, List.copyOf(details)));
         });
         return result;
     }

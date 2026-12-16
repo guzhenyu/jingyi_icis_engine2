@@ -1,4 +1,4 @@
-package com.jingyicare.jingyi_icis_engine.entity.monitorings;
+package com.jingyicare.jingyi_icis_engine.entity.bga;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -12,7 +12,6 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.RawBgaRecordRepository;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 
 @Transactional
@@ -46,14 +45,10 @@ class RawBgaMinuteStorageTests extends TestsBase {
             VALUES ('7', 1, ?), ('7', 1, ?), ('7', 1, ?)
             """, minute, boundary, after);
 
-        assertThat(records.findByEffectiveTimeBetween(minute, boundary))
-            .extracting(RawBgaRecord::getEffectiveTime)
-            .containsExactlyInAnyOrder(minute, boundary);
-        assertThat(records.findByMrnBednumAndEffectiveTimeBetween("7", boundary, after))
-            .extracting(RawBgaRecord::getEffectiveTime)
-            .containsExactlyInAnyOrder(boundary, after);
+        assertThat(jdbc.queryForList(
+            "SELECT effective_time FROM raw_bga_records ORDER BY effective_time",
+            LocalDateTime.class)).containsExactly(minute, boundary, after);
     }
 
-    @Autowired private RawBgaRecordRepository records;
     @Autowired private JdbcTemplate jdbc;
 }

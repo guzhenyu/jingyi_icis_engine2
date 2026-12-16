@@ -1,7 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.service.bga.meta;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.BgaCategoryMapping;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.BgaParam;
+import com.jingyicare.jingyi_icis_engine.entity.bga.BgaCategoryMapping;
+import com.jingyicare.jingyi_icis_engine.entity.bga.BgaParam;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.BgaParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaCategoryMappingPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;

@@ -23,6 +23,7 @@ enum SystemSettingFunctionId {
     GET_ARCHIVE_CONFIG = 14;                // DeptArchiveSettings 科室归档配置，dept_system_settings.settings_pb
     GET_NURSING_ORDER_SETTINGS = 15;       // NursingOrderConfigPB 科室护嘱同步规则
     GET_BGA_SYNC_SOURCE = 16;              // BgaSyncSourcePB 科室血气同步来源
+    GET_LIS_VOIDED_STATUS = 17;            // LisConfigPB.voided_status 全院报告作废状态
 }
 
 message DeptArchiveSettings {

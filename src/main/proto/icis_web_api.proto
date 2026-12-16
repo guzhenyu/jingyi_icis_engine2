@@ -373,7 +373,11 @@ enum StatusCode {
     LIS_REPORT_PATIENT_NOT_FOUND = 332; // 报告存在但未关联 ICIS 患者
     BGA_REVIEW_VERSION_MISMATCH = 333; // 血气所见版本缺失或与当前记录不符
     BGA_RECORD_ALREADY_REVIEWED = 334; // 不允许覆盖已有血气审核
-    LAST_CODE = 335;
+    BGA_SYNC_HIS_ID_MISSING = 335; // LIS 同步缺少患者 HIS 就诊号
+    BGA_SYNC_OBSERVATION_INVALID = 336; // 观察记录不能安全转换为血气明细
+    LIS_VOIDED_STATUS_CHANGED = 337; // 报告作废状态已变更
+    LIS_VOIDED_STATUS_INVALID = 338; // 报告作废状态配置异常
+    LAST_CODE = 339;
 }
 
 /*****************************************************************************
@@ -4517,6 +4521,21 @@ message UpdateExternalLisParamReq {
  */
 message DeleteExternalLisParamReq {
     string param_code = 1; // 外部检验参数代码
+}
+
+// POST /api/lis/getvoidedstatus 读取全院生效的报告作废状态
+message GetLisVoidedStatusReq {}
+
+message GetLisVoidedStatusResp {
+    shared.ReturnCode rt = 1;
+    repeated string voided_status = 2;
+    bool can_edit = 3;
+}
+
+// POST /api/lis/savevoidedstatus 保存全院报告作废状态，返回 GenericResp
+message SaveLisVoidedStatusReq {
+    repeated string voided_status = 1;
+    repeated string expected_voided_status = 2; // 打开页面时读到的列表，防止覆盖其他人的更改
 }
 
 /*

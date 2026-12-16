@@ -17,17 +17,17 @@ import org.springframework.transaction.annotation.Transactional;
 
 import lombok.RequiredArgsConstructor;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecord;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecordDetail;
+import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecord;
+import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecordDetail;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaResultPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.PatientBgaRecordPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientBgaRecordDetailRepository;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientBgaRecordJdbc;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientBgaRecordRepository;
+import com.jingyicare.jingyi_icis_engine.repository.bga.PatientBgaRecordDetailRepository;
+import com.jingyicare.jingyi_icis_engine.repository.bga.PatientBgaRecordJdbc;
+import com.jingyicare.jingyi_icis_engine.repository.bga.PatientBgaRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordJdbc;
 import com.jingyicare.jingyi_icis_engine.service.bga.meta.BgaMetaMapper;
 import com.jingyicare.jingyi_icis_engine.service.bga.meta.BgaMetaReader;
@@ -148,14 +148,11 @@ public class BgaRecordWriter {
         return StatusCode.OK;
     }
 
-    public record SyncResult(List<LocalDateTime> changed, Set<BgaMinute> skipped, boolean reload) {}
-
-    public SyncResult applySync(
+    public List<LocalDateTime> applySync(
         PatientRecord patient, Plan plan, CurrentAccount account, LocalDateTime now
     ) {
         String dept = patient.getDeptId();
         List<PatientBgaRecord> targets = plan.targets();
-        Set<BgaMinute> skipped = new LinkedHashSet<>(plan.skippedMinutes());
         Map<BgaMinute, BgaCandidate> candidates = new LinkedHashMap<>(plan.candidates());
         Map<Long, List<PatientBgaRecordDetail>> byRecord = reader.detailsByRecord(targets);
         Set<LocalDateTime> changed = new LinkedHashSet<>();
@@ -171,7 +168,8 @@ public class BgaRecordWriter {
                 continue;
             }
 
-            boolean newSource = !Objects.equals(row.getRawRecordId(), next.rawRecordId())
+            boolean newSource = row.getRawRecordId() != null
+                || !Objects.equals(row.getFromMonitoring(), next.fromMonitoring())
                 || !Objects.equals(BgaMetaMapper.normalizeCode(row.getLisItemCode()),
                     next.lisItemCode());
             boolean newValues = syncDetails(row.getId(), next.details(), old, account, now,
@@ -187,7 +185,7 @@ public class BgaRecordWriter {
             changed.add(key.time());
         }
 
-        List<PatientBgaRecord> devices = new ArrayList<>();
+        List<PatientBgaRecord> inserts = new ArrayList<>();
         for (BgaCandidate next : candidates.values()) {
             BgaMinute key = next.key();
             PatientBgaRecord row = PatientBgaRecord.builder()
@@ -196,30 +194,18 @@ public class BgaRecordWriter {
                 .effectiveTime(key.time()).isDeleted(false).build();
             setSource(row, next, account);
             BgaRecordAudit.modify(row, account, now);
-            if (next.rawRecordId() != null) {
-                devices.add(row);
-                continue;
-            }
-            long id = records.save(row).getId();
-            syncDetails(id, next.details(), List.of(), account, now, additions);
-            changed.add(key.time());
+            inserts.add(row);
         }
 
-        Map<Long, Long> inserted = PatientBgaRecordJdbc.insertDeviceRecords(jdbc, devices);
-        for (PatientBgaRecord row : devices) {
-            BgaMinute key = BgaMinute.of(row);
-            Long id = inserted.get(row.getRawRecordId());
-            if (id == null) {
-                skipped.add(key);
-                continue;
-            }
-            syncDetails(id, candidates.get(key).details(), List.of(), account, now, additions);
+        for (PatientBgaRecordJdbc.Inserted row :
+            PatientBgaRecordJdbc.insertSyncedRecords(jdbc, inserts)) {
+            BgaMinute key = new BgaMinute(row.categoryId(), row.time());
+            syncDetails(row.id(), candidates.get(key).details(), List.of(), account, now,
+                additions);
             changed.add(key.time());
         }
-        if (!additions.isEmpty()) details.saveAll(additions);
-        // 并发插入由另一事务完成，只重读页面，不为跳过的分钟作废护理单。
-        boolean reload = !changed.isEmpty() || inserted.size() != devices.size();
-        return new SyncResult(List.copyOf(changed), skipped, reload);
+        PatientBgaRecordJdbc.insertSyncedDetails(jdbc, additions);
+        return List.copyOf(changed);
     }
 
     // 页面补录只影响快照。强制同步与补录可能同日，合并为一次快照失效。
@@ -302,7 +288,8 @@ public class BgaRecordWriter {
     }
 
     private void setSource(PatientBgaRecord row, BgaCandidate next, CurrentAccount account) {
-        row.setRawRecordId(next.rawRecordId());
+        row.setRawRecordId(null);
+        row.setFromMonitoring(next.fromMonitoring());
         row.setLisItemCode(next.lisItemCode());
         BgaRecordAudit.record(row, account, next.recordedAt());
     }

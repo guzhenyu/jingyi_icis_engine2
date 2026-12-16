@@ -23,7 +23,7 @@
 
 当前工作区已有未暂存改动：
 
-1. `src/main/java/com/jingyicare/jingyi_icis_engine/service/monitorings/BgaService.java`
+1. `src/main/java/com/jingyicare/jingyi_icis_engine/service/bga/BgaService.java`
 2. `src/main/resources/config/pbtxt/report_compact.pb.txt`
 3. `src/main/resources/static/home.bundle.js`
 

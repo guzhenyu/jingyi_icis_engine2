@@ -86,7 +86,7 @@ GenericResp reviewNursingRecords(String reviewNursingRecordsReqJson)
 行为参考：
 
 ```text
-jingyi_icis_engine2/src/main/java/com/jingyicare/jingyi_icis_engine/service/monitorings/BgaService.java
+jingyi_icis_engine2/src/main/java/com/jingyicare/jingyi_icis_engine/service/bga/BgaService.java
 reviewPatientBgaRecords
 ```
 

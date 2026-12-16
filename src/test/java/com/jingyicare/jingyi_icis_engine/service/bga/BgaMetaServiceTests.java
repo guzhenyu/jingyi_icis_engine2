@@ -30,8 +30,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.BgaCategoryMapping;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.BgaParam;
+import com.jingyicare.jingyi_icis_engine.entity.bga.BgaCategoryMapping;
+import com.jingyicare.jingyi_icis_engine.entity.bga.BgaParam;
 import com.jingyicare.jingyi_icis_engine.entity.users.RbacDepartment;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaCategoryMappingPB;
@@ -39,8 +39,8 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringP
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.EnumValue;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.GenericResp;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.BgaCategoryMappingRepository;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.BgaParamRepository;
+import com.jingyicare.jingyi_icis_engine.repository.bga.BgaCategoryMappingRepository;
+import com.jingyicare.jingyi_icis_engine.repository.bga.BgaParamRepository;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.MonitoringParamRepository;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;

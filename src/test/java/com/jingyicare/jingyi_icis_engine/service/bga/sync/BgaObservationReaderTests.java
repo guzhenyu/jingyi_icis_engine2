@@ -77,7 +77,7 @@ class BgaObservationReaderTests extends TestsBase {
         assertThat(selected.keySet()).containsExactly(first, last);
         BgaCandidate candidate = selected.get(first);
         assertThat(candidate.key()).isEqualTo(first);
-        assertThat(candidate.rawRecordId()).isNull();
+        assertThat(candidate.fromMonitoring()).isTrue();
         assertThat(candidate.lisItemCode()).isNull();
         assertThat(candidate.recordedAt()).isEqualTo(NOW);
         assertThat(candidate.details()).containsExactly(
@@ -120,12 +120,21 @@ class BgaObservationReaderTests extends TestsBase {
     private static List<String> invalidValues() {
         GenericValuePB one = GenericValuePB.newBuilder().setFloatVal(1).build();
         MonitoringValuePB multi = MonitoringValuePB.newBuilder().addValues(one).build();
-        GenericValuePB longValue = GenericValuePB.newBuilder().setStrVal("a".repeat(200)).build();
-        // 损坏、缺单值、多选、同时存在单值及多选、解出单值后无法写入血气列。
+        // 损坏、缺单值、多选、同时存在单值及多选，均不能生成血气。
         return List.of("!", "", ProtoUtils.encodeMonitoringValue(multi),
-            ProtoUtils.encodeMonitoringValue(multi.toBuilder().setValue(one).build()),
-            ProtoUtils.encodeMonitoringValue(
-                MonitoringValuePB.newBuilder().setValue(longValue).build()));
+            ProtoUtils.encodeMonitoringValue(multi.toBuilder().setValue(one).build()));
+    }
+
+    @Test
+    void acceptsSingleValueLargerThanTheOldEncodedLimit() {
+        GenericValuePB value = GenericValuePB.newBuilder().setStrVal("字".repeat(200)).build();
+        String encoded = ProtoUtils.encodeMonitoringValue(MonitoringValuePB.newBuilder()
+            .setValue(value).build());
+        observation(patient.getId(), SHOWN, START, NOW, encoded, value.getStrVal(),
+            "manual", false);
+        assertThat(reader.read(patient, 1, START, END, NOW).values()).singleElement()
+            .satisfies(row -> assertThat(row.details()).containsExactly(
+                new Detail(SHOWN, ProtoUtils.encodeGenericValue(value), value.getStrVal())));
     }
 
     private static String single(float value) {

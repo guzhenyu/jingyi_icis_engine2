@@ -87,7 +87,7 @@ message BgaCategoryMappingPB {
 3.1 你对比下 参数表 和 类别表 上下排比较好，还是左右排比较好，选美观简洁的
 
 注意点:
-1. 补齐单元测试jingyi_icis_engine2/src/test/java/com/jingyicare/jingyi_icis_engine/service/monitorings/BgaServiceTests.java
+1. 补齐单元测试jingyi_icis_engine2/src/test/java/com/jingyicare/jingyi_icis_engine/service/bga/BgaServiceTests.java
 2. 核心要求：查漏补缺，UI美观
 
 
@@ -95,14 +95,15 @@ message BgaCategoryMappingPB {
 1. 整体目录范围：前端根目录 jingyi_icis_frontend/; 后端根目录 jingyi_icis_engine2/; 不涉及其他目录
 2. 存储
 jingyi_icis_engine2/src/main/resources/config/db/schema.postgresql.sql:3130,3189
-src/main/java/com/jingyicare/jingyi_icis_engine/entity/monitorings/*
+src/main/java/com/jingyicare/jingyi_icis_engine/entity/bga/*
+src/main/java/com/jingyicare/jingyi_icis_engine/repository/bga/*
 3. 后端定义的前端交互接口：
 jingyi_icis_engine2/src/main/proto/icis_web_api.proto:/api/bga/enableparam
 4. 后端接口入口路由：
 jingyi_icis_engine2/src/main/java/com/jingyicare/jingyi_icis_engine/controller/IcisController.java
 jingyi_icis_engine2/src/main/java/com/jingyicare/jingyi_icis_engine/service/WebApiService.java
 5. 后端实现
-jingyi_icis_engine2/src/main/java/com/jingyicare/jingyi_icis_engine/service/monitorings/BgaService.java
+jingyi_icis_engine2/src/main/java/com/jingyicare/jingyi_icis_engine/service/bga/BgaService.java
 6. 后端配置定义
 jingyi_icis_engine2/src/main/java/com/jingyicare/jingyi_icis_engine/service/ConfigProtoService.java
 jingyi_icis_engine2/src/main/resources/config/pbtxt/icis_config.pb.txt

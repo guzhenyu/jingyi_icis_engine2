@@ -14,6 +14,7 @@ import lombok.extern.slf4j.Slf4j;
 
 import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisLis.LisConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingRecord.*;
@@ -470,6 +471,77 @@ public class SettingService {
             // 原有读取允许在解码失败时回退默认设置，数据库异常仍向上传播。
             return fallback;
         }
+    }
+
+    /** 配置全院报告作废状态，保存不触发患者同步。 */
+    @Transactional(readOnly = true)
+    public GetLisVoidedStatusResp getLisVoidedStatus(String json) {
+        try {
+            ProtoUtils.parseJsonToProto(json, GetLisVoidedStatusReq.newBuilder());
+        } catch (Exception e) {
+            return lisStatusError(StatusCode.PARSE_JSON_FAILED);
+        }
+        CurrentAccount account = userQuery.getCurrentAccount();
+        if (account == null) return lisStatusError(StatusCode.ACCOUNT_NOT_FOUND);
+        try {
+            return GetLisVoidedStatusResp.newBuilder()
+                .setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgList, StatusCode.OK))
+                .addAllVoidedStatus(settingsStore.getLisVoidedStatuses())
+                .setCanEdit(UserQuery.ADMIN_ACCOUNT_ID.equals(account.rbacAcctId())).build();
+        } catch (SettingsStore.DecodeException e) {
+            return lisStatusError(StatusCode.LIS_VOIDED_STATUS_INVALID);
+        }
+    }
+
+    public GenericResp saveLisVoidedStatus(String json) {
+        final SaveLisVoidedStatusReq request;
+        try {
+            request = ProtoUtils.parseJsonToProto(json, SaveLisVoidedStatusReq.newBuilder());
+        } catch (Exception e) {
+            return ReturnCodeUtils.genericResponse(
+                statusCodeMsgList, StatusCode.PARSE_JSON_FAILED);
+        }
+        CurrentAccount account = userQuery.getCurrentAccount();
+        if (account == null) {
+            return ReturnCodeUtils.genericResponse(
+                statusCodeMsgList, StatusCode.ACCOUNT_NOT_FOUND);
+        }
+        if (!UserQuery.ADMIN_ACCOUNT_ID.equals(account.rbacAcctId())) {
+            return ReturnCodeUtils.genericResponse(
+                statusCodeMsgList, StatusCode.ONLY_ADMIN_IS_AUTHORIZED);
+        }
+        final List<String> next;
+        try {
+            next = SettingsStore.normalizeLisVoidedStatuses(request.getVoidedStatusList());
+        } catch (IllegalArgumentException e) {
+            return ReturnCodeUtils.genericResponse(ReturnCodeUtils.getReturnCode(
+                statusCodeMsgList, StatusCode.INVALID_PARAM_VALUE, e.getMessage()));
+        }
+
+        String key = LockKeys.systemSettings(SettingsStore.GET_LIS_VOIDED_STATUS);
+        return lockExecutor.execute(List.of(key), () -> {
+            final List<String> current;
+            try {
+                current = settingsStore.getLisVoidedStatuses();
+            } catch (SettingsStore.DecodeException e) {
+                return ReturnCodeUtils.genericResponse(
+                    statusCodeMsgList, StatusCode.LIS_VOIDED_STATUS_INVALID);
+            }
+            if (!current.equals(request.getExpectedVoidedStatusList())) {
+                return ReturnCodeUtils.genericResponse(
+                    statusCodeMsgList, StatusCode.LIS_VOIDED_STATUS_CHANGED);
+            }
+            if (!current.equals(next)) {
+                LisConfigPB saved = LisConfigPB.newBuilder().addAllVoidedStatus(next).build();
+                settingsStore.saveLisVoidedStatusPB(saved, account.autoAcctId());
+            }
+            return ReturnCodeUtils.genericResponse(statusCodeMsgList, StatusCode.OK);
+        });
+    }
+
+    private GetLisVoidedStatusResp lisStatusError(StatusCode code) {
+        return GetLisVoidedStatusResp.newBuilder()
+            .setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgList, code)).build();
     }
 
     @Transactional(readOnly = true)

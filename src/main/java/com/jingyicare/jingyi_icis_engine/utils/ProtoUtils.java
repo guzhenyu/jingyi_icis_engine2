@@ -226,6 +226,19 @@ public class ProtoUtils {
         return Base64.getEncoder().encodeToString(settings.toByteArray());
     }
 
+    public static LisConfigPB decodeLisVoidedStatus(String data) {
+        try {
+            return LisConfigPB.parseFrom(Base64.getDecoder().decode(data));
+        } catch (IllegalArgumentException | IOException e) {
+            log.error("解析全院 LIS 报告作废状态失败", e);
+            return null;
+        }
+    }
+
+    public static String encodeLisVoidedStatus(LisConfigPB settings) {
+        return Base64.getEncoder().encodeToString(settings.toByteArray());
+    }
+
     public static BgaSyncSourcePB decodeBgaSyncSource(String data) {
         try {
             return BgaSyncSourcePB.parseFrom(Base64.getDecoder().decode(data));
@@ -685,6 +698,10 @@ public class ProtoUtils {
         fields.add(ApacheIIScorePB.getDescriptor().findFieldByNumber(6));
         fields.add(ApacheIIScorePB.getDescriptor().findFieldByNumber(7));
         fields.add(ApacheIIScorePB.getDescriptor().findFieldByNumber(11));
+
+        // 只读用户也要收到显式的 canEdit=false。
+        fields.add(GetLisVoidedStatusResp.getDescriptor()
+            .findFieldByNumber(GetLisVoidedStatusResp.CAN_EDIT_FIELD_NUMBER));
 
         // LisParamPB
         //     .external_param_code = 4

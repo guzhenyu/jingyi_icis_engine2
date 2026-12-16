@@ -333,6 +333,10 @@
     status_code_msg: "未找到关联患者，无法删除检验报告"
     status_code_msg: "血气记录已变更或缺少审核版本，本批未审核，请刷新后重新核对"
     status_code_msg: "所选血气记录中已有审核签名，本批未审核，请刷新后重新核对"
+    status_code_msg: "患者缺少 HIS 就诊号，无法从 LIS 同步血气，已有记录已保留"
+    status_code_msg: "观察记录无法导入血气，本次同步已取消"
+    status_code_msg: "报告作废状态已变更，请重新加载后再保存"
+    status_code_msg: "报告作废状态配置异常，请联系管理员检查"
     units {
         unit: {
             id: 1

@@ -9,8 +9,8 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecord;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecordDetail;
+import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecord;
+import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecordDetail;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 /** 审核绑定主记录和全部活动明细的落库值，独立于页面格式、字典及上游当前值。 */

@@ -62,7 +62,7 @@ class BgaSourceServiceTests extends TestsBase {
     @Test
     void infersLisOnlyFromActiveMappingsWithoutSavingDefaultsOrRestoringCategories() {
         assertThat(read(A).hasSource()).isFalse();
-        assertThat(service.resolveForSync(A).getRt().getMsg()).contains("请先配置");
+        assertThat(service.resolveForSync(A).config().getRt().getMsg()).contains("请先配置");
         addMappings(A);
         jdbc.update("UPDATE bga_category_mappings SET is_deleted = true WHERE dept_id = ?", A);
         jdbc.update("""
@@ -81,7 +81,7 @@ class BgaSourceServiceTests extends TestsBase {
         assertThat(inferred.getSource()).isEqualTo(LIS);
         assertThat(inferred.getConfigured()).isFalse();
         assertThat(inferred.getLisMappingReady()).isTrue();
-        assertThat(service.resolveForSync(A)).isEqualTo(inferred);
+        assertThat(service.resolveForSync(A).config()).isEqualTo(inferred);
         jdbc.update("UPDATE bga_params SET lis_result_code = ' ' WHERE dept_id = ?", A);
         assertThat(read(A).hasSource()).isFalse();
         jdbc.update("UPDATE bga_params SET lis_result_code = 'PH', is_deleted = true "
@@ -98,17 +98,17 @@ class BgaSourceServiceTests extends TestsBase {
         assertThat(selected.getConfigured()).isTrue();
         assertThat(selected.getLisMappingReady()).isFalse();
         assertThat(selected.getSource()).isEqualTo(LIS);
-        assertThat(service.resolveForSync(A).getRt().getMsg()).contains("补齐");
+        assertThat(service.resolveForSync(A).config().getRt().getMsg()).contains("补齐");
         assertThat(read(B).hasSource()).isFalse();
 
         assertThat(save(B, OBSERVATION).getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
-        assertThat(service.resolveForSync(B).getSource()).isEqualTo(OBSERVATION);
+        assertThat(service.resolveForSync(B).config().getSource()).isEqualTo(OBSERVATION);
         addMappings(B);
         assertThat(read(B).getLisMappingReady()).isTrue();
         assertThat(read(B).getSource()).isEqualTo(OBSERVATION);
         assertThat(read(A)).isEqualTo(selected);
         addMappings(A);
-        assertThat(service.resolveForSync(A).getSource()).isEqualTo(LIS);
+        assertThat(service.resolveForSync(A).config().getSource()).isEqualTo(LIS);
         assertThat(jdbc.queryForList("""
             SELECT modified_by FROM dept_system_settings
             WHERE dept_id IN (?, ?) AND function_id = ? AND modified_at IS NOT NULL
@@ -184,7 +184,7 @@ class BgaSourceServiceTests extends TestsBase {
             assertThat(response.getRt().getCode()).isEqualTo(StatusCode.INVALID_PARAM_VALUE_VALUE);
             assertThat(response.getLisMappingReady()).isTrue();
             assertThat(response.hasSource()).isFalse();
-            assertThat(service.resolveForSync(A)).isEqualTo(response);
+            assertThat(service.resolveForSync(A).config().getRt()).isEqualTo(response.getRt());
         }
         assertThat(save(A, OBSERVATION).getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertThat(read(A).getSource()).isEqualTo(OBSERVATION);

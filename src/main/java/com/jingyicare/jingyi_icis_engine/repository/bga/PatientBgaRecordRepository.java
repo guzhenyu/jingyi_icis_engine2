@@ -1,4 +1,4 @@
-package com.jingyicare.jingyi_icis_engine.repository.monitorings;
+package com.jingyicare.jingyi_icis_engine.repository.bga;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -7,7 +7,7 @@ import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecord;
+import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecord;
 
 public interface PatientBgaRecordRepository extends JpaRepository<PatientBgaRecord, Long> {
     Optional<PatientBgaRecord> findByIdAndIsDeletedFalse(Long id);

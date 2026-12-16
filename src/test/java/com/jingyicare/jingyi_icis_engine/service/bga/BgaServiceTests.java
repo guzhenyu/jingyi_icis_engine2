@@ -17,8 +17,6 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DataAccessException;
@@ -28,17 +26,13 @@ import org.springframework.security.concurrent.DelegatingSecurityContextExecutor
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 
+import com.jingyicare.jingyi_icis_engine.entity.bga.BgaParam;
+import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecord;
+import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecordDetail;
 import com.jingyicare.jingyi_icis_engine.entity.lis.PatientLisItem;
 import com.jingyicare.jingyi_icis_engine.entity.lis.PatientLisResult;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.BgaParam;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.MonitoringParam;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecord;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecordDetail;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.RawBgaRecord;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.RawBgaRecordDetail;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.entity.users.RbacDepartment;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
@@ -46,21 +40,18 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
+import com.jingyicare.jingyi_icis_engine.repository.bga.BgaParamRepository;
+import com.jingyicare.jingyi_icis_engine.repository.bga.PatientBgaRecordDetailRepository;
+import com.jingyicare.jingyi_icis_engine.repository.bga.PatientBgaRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.lis.PatientLisItemRepository;
 import com.jingyicare.jingyi_icis_engine.repository.lis.PatientLisResultRepository;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.BgaParamRepository;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.MonitoringParamRepository;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientBgaRecordDetailRepository;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientBgaRecordRepository;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.RawBgaRecordDetailRepository;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.RawBgaRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService;
-import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.testutils.ValueMetaTestUtils;
@@ -91,8 +82,6 @@ public class BgaServiceTests extends TestsBase {
         @Autowired BgaParamRepository bgaParamRepository,
         @Autowired PatientBgaRecordRepository patientBgaRecordRepository,
         @Autowired PatientBgaRecordDetailRepository patientBgaRecordDetailRepository,
-        @Autowired RawBgaRecordRepository rawBgaRecordRepository,
-        @Autowired RawBgaRecordDetailRepository rawBgaRecordDetailRepository,
         @Autowired PatientLisItemRepository patientLisItemRepository,
         @Autowired PatientLisResultRepository patientLisResultRepository,
         @Autowired PatientRecordRepository patientRecordRepository,
@@ -107,8 +96,6 @@ public class BgaServiceTests extends TestsBase {
         this.bgaParamRepository = bgaParamRepository;
         this.patientBgaRecordRepository = patientBgaRecordRepository;
         this.patientBgaRecordDetailRepository = patientBgaRecordDetailRepository;
-        this.rawBgaRecordRepository = rawBgaRecordRepository;
-        this.rawBgaRecordDetailRepository = rawBgaRecordDetailRepository;
         this.patientLisItemRepository = patientLisItemRepository;
         this.patientLisResultRepository = patientLisResultRepository;
         this.patientRecordRepository = patientRecordRepository;
@@ -137,7 +124,7 @@ public class BgaServiceTests extends TestsBase {
         createLisResult(lisReportId, "ph_result_code", "7.35", null);
 
         createRawBgaRecord(patient.getHisMrn(), 1, lisAuthTime, rawParamCode, "99.9");
-        RawBgaRecord rawCategory2 = createRawBgaRecord(
+        createRawBgaRecord(
             patient.getHisMrn(), 2, rawEffectiveTime, rawParamCode, "36.6");
 
         GetPatientBgaRecordsResp resp = bgaService.getPatientBgaRecords(ProtoUtils.protoToJson(
@@ -150,7 +137,7 @@ public class BgaServiceTests extends TestsBase {
         ));
 
         assertThat(resp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
-        assertThat(resp.getRecordList()).hasSize(2);
+        assertThat(resp.getRecordList()).hasSize(1);
 
         List<PatientBgaRecord> savedRecords = patientBgaRecordRepository
             .findByPidAndEffectiveTimeBetweenAndIsDeletedFalse(
@@ -181,25 +168,11 @@ public class BgaServiceTests extends TestsBase {
         assertThat(lisDetails).extracting(PatientBgaRecordDetail::getParamValueStr)
             .containsExactly("7.35");
 
-        PatientBgaRecord rawRecord = savedRecords.stream()
-            .filter(record -> record.getBgaCategoryId().equals(2))
-            .findFirst()
-            .orElseThrow();
-        assertThat(rawRecord.getRawRecordId()).isEqualTo(rawCategory2.getId());
-        assertThat(rawRecord.getEffectiveTime()).isEqualTo(MINUTE.plusHours(2));
-        assertThat(rawRecord.getLisItemCode()).isNull();
-        List<PatientBgaRecordDetail> rawDetails = patientBgaRecordDetailRepository
-            .findByRecordIdAndIsDeletedFalse(
-                rawRecord.getId());
-
-        assertThat(rawDetails).extracting(PatientBgaRecordDetail::getMonitoringParamCode)
-            .containsExactly(rawParamCode);
-        assertThat(rawDetails).extracting(PatientBgaRecordDetail::getParamValueStr)
-            .containsExactly("36.6");
+        assertThat(savedRecords).containsExactly(lisRecord);
     }
 
     @Test
-    void legacySyncDoesNotRestoreRetiredMappingsOrCreateMissingOnes() {
+    void syncDoesNotRestoreRetiredMappingsOrCreateMissingOnes() {
         setCurrentUser();
         String deptId = initDepartment("retired-category");
         LocalDateTime start = TimeUtils.getNowUtc().minusHours(4).withNano(0);
@@ -235,9 +208,10 @@ public class BgaServiceTests extends TestsBase {
         createRawBgaRecord(patient.getHisMrn(), 2, start.plusHours(1), code, "7.39");
 
         GetPatientBgaRecordsResp result = bgaService.getPatientBgaRecords(request);
-        assertThat(result.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
-        assertThat(result.getRecordList()).extracting(PatientBgaRecordPB::getBgaCategoryId)
-            .containsExactly(2, 1);
+        assertThat(result.getRt().getCode()).isEqualTo(StatusCode.INVALID_PARAM_VALUE_VALUE);
+        assertThat(result.getRt().getMsg()).contains("请先配置");
+        assertThat(query(patient, start, start.plusHours(2), false).getRecordList())
+            .extracting(PatientBgaRecordPB::getBgaCategoryId).containsExactly(1);
         assertThat(jdbc.queryForObject(query, String.class, id)).isEqualTo(before);
         assertThat(jdbc.queryForList("""
             SELECT is_deleted FROM bga_category_mappings WHERE dept_id = ?
@@ -254,7 +228,7 @@ public class BgaServiceTests extends TestsBase {
 
         String rawParamCode = createBgaParam(deptId, "raw-before-switch", null);
         String lisParamCode = createBgaParam(deptId, "lis-after-switch", "pco2_result_code");
-        createRawBgaRecord(patient.getHisMrn(), 1, effectiveTime, rawParamCode, "10.1");
+        long recordId = historicalDevice(patient, effectiveTime, rawParamCode);
 
         GetPatientBgaRecordsReq syncReq = GetPatientBgaRecordsReq.newBuilder()
             .setPid(patient.getId())
@@ -262,17 +236,6 @@ public class BgaServiceTests extends TestsBase {
             .setQueryEndIso8601(TimeUtils.toIso8601String(effectiveTime.plusHours(1), "UTC"))
             .setForceSync(true)
             .build();
-
-        GetPatientBgaRecordsResp initialResp = bgaService
-            .getPatientBgaRecords(ProtoUtils.protoToJson(syncReq));
-        assertThat(initialResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
-
-        PatientBgaRecord initialRecord = patientBgaRecordRepository
-            .findByPidAndBgaCategoryIdAndEffectiveTimeAndIsDeletedFalse(
-                patient.getId(), 1, MINUTE.plusHours(1)).orElseThrow();
-
-        assertThat(initialRecord.getRawRecordId()).isNotNull();
-        Long recordId = initialRecord.getId();
 
         saveBgaCategoryMapping(deptId, 1, "ABL90_PANEL");
         String lisReportId = "report-" + UUID.randomUUID();
@@ -290,6 +253,9 @@ public class BgaServiceTests extends TestsBase {
 
         assertThat(switchedRecord.getId()).isEqualTo(recordId);
         assertThat(switchedRecord.getRawRecordId()).isNull();
+        assertThat(switchedRecord.getFromMonitoring()).isFalse();
+        assertThat(switchedRecord.getReviewedBy()).isNull();
+        assertThat(switchedRecord.getReviewedAt()).isNull();
         assertThat(switchedRecord.getLisItemCode()).isEqualTo("ABL90_PANEL");
         assertThat(switchedRecord.getRecordedAt()).isEqualTo(reportTime);
 
@@ -304,92 +270,28 @@ public class BgaServiceTests extends TestsBase {
             .hasSize(2);
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void testGetPatientBgaRecordsForceSyncDoesNotOverwriteUserUpdatedRecord(boolean observed) {
+    @Test
+    void handEditedDeviceResultCannotBeReplacedOrWithdrawnByLis() {
         setCurrentUser();
-        String deptId = initDepartment("preserve-user-update");
-        LocalDateTime queryStart = MINUTE.plusSeconds(31);
-        LocalDateTime effectiveTime = queryStart.plusHours(1);
-        PatientRecord patient = initPatient(
-            deptId, "preserve-user-update", queryStart.minusHours(1));
-
-        String paramCode = createBgaParam(deptId, "preserve-user-update", null);
-        RawBgaRecord rawRecord = createRawBgaRecord(
-            patient.getHisMrn(), 1, effectiveTime, paramCode, "10.1");
-
-        GetPatientBgaRecordsReq syncReq = GetPatientBgaRecordsReq.newBuilder()
-            .setPid(patient.getId())
-            .setQueryStartIso8601(TimeUtils.toIso8601String(queryStart, "UTC"))
-            .setQueryEndIso8601(TimeUtils.toIso8601String(effectiveTime.plusHours(1), "UTC"))
-            .setForceSync(true)
-            .build();
-
-        GetPatientBgaRecordsResp initialResp = bgaService
-            .getPatientBgaRecords(ProtoUtils.protoToJson(syncReq));
-        assertThat(initialResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
-
-        PatientBgaRecord syncedRecord = patientBgaRecordRepository
-            .findByPidAndBgaCategoryIdAndEffectiveTimeAndIsDeletedFalse(
-                patient.getId(), 1, MINUTE.plusHours(1)).orElseThrow();
-
-        assertThat(syncedRecord.getRawRecordId()).isEqualTo(rawRecord.getId());
-
-        if (observed) {
-            // 模拟已有观察来源的记录，旧设备同步不能接管或清扫。
-            syncedRecord.setRawRecordId(null);
-            syncedRecord.setFromMonitoring(true);
-            patientBgaRecordRepository.save(syncedRecord);
-            GetPatientBgaRecordsResp again =
-                bgaService.getPatientBgaRecords(ProtoUtils.protoToJson(syncReq));
-            assertThat(again.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
-            PatientBgaRecord found = patientBgaRecordRepository
-                .findByIdAndIsDeletedFalse(syncedRecord.getId()).orElseThrow();
-            assertThat(found.getRawRecordId()).isNull();
-            assertThat(found.getFromMonitoring()).isTrue();
-        }
-
-        GenericResp updateResp = bgaService.updatePatientBgaRecord(ProtoUtils.protoToJson(
-            AddPatientBgaRecordReq.newBuilder()
-                .setRecord(PatientBgaRecordPB.newBuilder()
-                    .setId(syncedRecord.getId())
-                    .setPid(patient.getId())
-                    .setBgaCategoryId(1)
-                    .setBgaCategoryName(syncedRecord.getBgaCategoryName())
-                    .setEffectiveTimeIso8601(TimeUtils.toIso8601String(effectiveTime, "UTC"))
-                    .addBgaResult(BgaResultPB.newBuilder()
-                        .setParamCode(paramCode)
-                        .setValue(GenericValuePB.newBuilder().setFloatVal(12.3f).build())
-                        .build())
-                    .build())
-                .build()
-        ));
-        assertThat(updateResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
-
-        PatientBgaRecord userUpdatedRecord = patientBgaRecordRepository.findByIdAndIsDeletedFalse(
-            syncedRecord.getId()
-        ).orElseThrow();
-        assertThat(userUpdatedRecord.getRawRecordId()).isNull();
-        assertThat(userUpdatedRecord.getLisItemCode()).isNull();
-        assertThat(userUpdatedRecord.getFromMonitoring()).isFalse();
-        assertThat(patientBgaRecordDetailRepository
-            .findByRecordIdAndIsDeletedFalse(syncedRecord.getId()))
-            .extracting(PatientBgaRecordDetail::getParamValueStr)
-            .containsExactly("12.3");
-
-        GetPatientBgaRecordsResp resyncResp = bgaService
-            .getPatientBgaRecords(ProtoUtils.protoToJson(syncReq));
-        assertThat(resyncResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
-
-        PatientBgaRecord preservedRecord = patientBgaRecordRepository.findByIdAndIsDeletedFalse(
-            syncedRecord.getId()
-        ).orElseThrow();
-        assertThat(preservedRecord.getRawRecordId()).isNull();
-        assertThat(preservedRecord.getLisItemCode()).isNull();
-        assertThat(patientBgaRecordDetailRepository
-            .findByRecordIdAndIsDeletedFalse(syncedRecord.getId()))
-            .extracting(PatientBgaRecordDetail::getParamValueStr)
-            .containsExactly("12.3");
+        String dept = initDepartment("manual-protection");
+        PatientRecord patient = initPatient(dept, "manual", MINUTE.minusHours(1));
+        String code = createBgaParam(dept, "ph", "PH");
+        long id = historicalDevice(patient, MINUTE.plusSeconds(10), code);
+        String edit = manualInput(patient, id, 1, TimeUtils.toIso8601String(MINUTE, "UTC"),
+            code, 7.3f);
+        assertThat(bgaService.updatePatientBgaRecord(edit).getRt().getCode())
+            .isEqualTo(StatusCode.OK_VALUE);
+        PatientBgaRecord edited = patientBgaRecordRepository.findById(id).orElseThrow();
+        assertThat(edited.getRawRecordId()).isNull();
+        assertThat(edited.getLisItemCode()).isNull();
+        assertThat(edited.getFromMonitoring()).isFalse();
+        assertThat(edited.getReviewedAt()).isNull();
+        saveBgaCategoryMapping(dept, 1, "GAS");
+        List<String> before = arterialRowsBefore(patient.getId(), MINUTE.plusMinutes(1));
+        assertThat(query(patient, MINUTE, MINUTE, true).getRecord(0).getId()).isEqualTo(id);
+        lisReport(patient, MINUTE.plusSeconds(30), "7.1");
+        assertThat(query(patient, MINUTE, MINUTE, true).getRecord(0).getId()).isEqualTo(id);
+        assertThat(arterialRowsBefore(patient.getId(), MINUTE.plusMinutes(1))).isEqualTo(before);
     }
 
     @Test
@@ -451,17 +353,22 @@ public class BgaServiceTests extends TestsBase {
 
         jdbc.update("UPDATE patient_records SET his_patient_id = ' ' WHERE id = ?",
             patient.getId());
-        GetPatientBgaRecordsResp noHis = query(patient, MINUTE, MINUTE, true);
-        assertThat(noHis.getSyncWarningList()).singleElement().asString().contains("HIS");
-        assertThat(noHis.getRecordList()).extracting(PatientBgaRecordPB::getBgaCategoryId)
-            .containsExactlyInAnyOrder(1, 2);
+        String request = ProtoUtils.protoToJson(GetPatientBgaRecordsReq.newBuilder()
+            .setPid(patient.getId()).setForceSync(true)
+            .setQueryStartIso8601(TimeUtils.toIso8601String(MINUTE, "UTC"))
+            .setQueryEndIso8601(TimeUtils.toIso8601String(MINUTE, "UTC")).build());
+        GetPatientBgaRecordsResp noHis = bgaService.getPatientBgaRecords(request);
+        assertThat(noHis.getRt().getCode()).isEqualTo(StatusCode.BGA_SYNC_HIS_ID_MISSING_VALUE);
+        assertThat(noHis.getRt().getMsg()).contains("HIS");
+        assertThat(noHis.getRecordList()).isEmpty();
         assertThat(arterialRowsBefore(patient.getId(), MINUTE.plusMinutes(1))).isEqualTo(before);
 
         jdbc.update("UPDATE patient_records SET his_patient_id = ? WHERE id = ?",
             patient.getHisPatientId(), patient.getId());
         jdbc.update("UPDATE bga_params SET lis_result_code = NULL WHERE dept_id = ?", dept);
-        GetPatientBgaRecordsResp noCode = query(patient, MINUTE, MINUTE, true);
-        assertThat(noCode.getSyncWarningList()).singleElement().asString().contains("结果编码");
+        GetPatientBgaRecordsResp noCode = bgaService.getPatientBgaRecords(request);
+        assertThat(noCode.getRt().getCode()).isEqualTo(StatusCode.INVALID_PARAM_VALUE_VALUE);
+        assertThat(noCode.getRt().getMsg()).contains("请先配置");
         assertThat(arterialRowsBefore(patient.getId(), MINUTE.plusMinutes(1))).isEqualTo(before);
     }
 
@@ -473,8 +380,7 @@ public class BgaServiceTests extends TestsBase {
         String code = createBgaParam(dept, "ph", "PH");
         LocalDateTime second = MINUTE.plusMinutes(1);
         LocalDateTime third = MINUTE.plusMinutes(2);
-        createRawBgaRecord(patient.getHisMrn(), 1, MINUTE.plusSeconds(3), code, "7.3");
-        long device = query(patient, MINUTE, third, true).getRecord(0).getId();
+        long device = historicalDevice(patient, MINUTE.plusSeconds(3), code);
         saveBgaCategoryMapping(dept, 1, "GAS");
         lisReport(patient, second.plusSeconds(10), "7.4");
         String removed = lisReport(patient, third.plusSeconds(57), "7.5");
@@ -491,176 +397,6 @@ public class BgaServiceTests extends TestsBase {
         assertThat(patientBgaRecordDetailRepository.findByRecordIdAndIsDeletedFalse(deletedId))
             .isEmpty();
         assertThat(arterialRowsBefore(patient.getId(), third)).isEqualTo(history);
-    }
-
-    @Test
-    void deviceSyncSkipsCorrectionsAndNewReportsForOccupiedMinutes() {
-        setCurrentUser();
-        String dept = initDepartment("device-skip");
-        PatientRecord patient = initPatient(dept, "device-skip", MINUTE.minusHours(1));
-        String code = createBgaParam(dept);
-        String mrn = patient.getHisMrn();
-        LocalDateTime time = MINUTE.plusSeconds(3).plusNanos(1_000);
-        LocalDateTime next = MINUTE.plusMinutes(1);
-        RawBgaRecord raw = createRawBgaRecord(mrn, 1, time, code, "7.1");
-        long id = query(patient, MINUTE, MINUTE, true).getRecord(0).getId();
-        assertThat(rawBgaRecordRepository.findById(raw.getId()).orElseThrow().getEffectiveTime())
-            .isEqualTo(time);
-        assertThat(patientBgaRecordRepository.findById(id).orElseThrow().getEffectiveTime())
-            .isEqualTo(MINUTE);
-        jdbc.update("""
-            UPDATE patient_bga_records SET reviewed_by = 'reviewer',
-                reviewed_by_account_name = '审核人', reviewed_at = ? WHERE id = ?
-            """, time, id);
-        List<String> reviewed = arterialRowsBefore(patient.getId(), next);
-        jdbc.update("UPDATE raw_bga_record_details SET param_value_str = '7.2' WHERE record_id = ?",
-            raw.getId());
-        query(patient, MINUTE, MINUTE, true);
-        assertThat(arterialRowsBefore(patient.getId(), next)).isEqualTo(reviewed);
-
-        // 带秒历史行也占用整分钟。设备重传即使 ID 更大，也不能替换来源或触发页面补录。
-        jdbc.update("""
-            UPDATE patient_bga_records SET effective_time = ?, recorded_by = NULL,
-                recorded_by_account_name = NULL, recorded_at = NULL WHERE id = ?
-            """, time, id);
-        List<String> history = arterialRowsBefore(patient.getId(), next);
-        createRawBgaRecord(mrn, 1, MINUTE.plusSeconds(58), code, "7.3");
-        RawBgaRecord other = createRawBgaRecord(mrn, 2, time, code, "7.4");
-        RawBgaRecord later = createRawBgaRecord(mrn, 1, next.plusSeconds(59), code, "7.5");
-        query(patient, MINUTE, next, true);
-        assertThat(arterialRowsBefore(patient.getId(), next)).isEqualTo(history);
-        assertThat(patientBgaRecordRepository
-            .findByPidAndIsDeletedFalseOrderByEffectiveTime(patient.getId()))
-            .extracting(PatientBgaRecord::getRawRecordId)
-            .containsExactlyInAnyOrder(raw.getId(), other.getId(), later.getId());
-    }
-
-    @Test
-    void emptyOrInvalidDeviceReportsLeaveMinuteFreeForFirstValidValue() {
-        setCurrentUser();
-        String dept = initDepartment("device-empty");
-        PatientRecord patient = initPatient(dept, "device-empty", MINUTE.minusHours(1));
-        String code = createBgaParam(dept);
-        String mrn = patient.getHisMrn();
-        rawBgaRecordRepository.save(RawBgaRecord.builder()
-            .mrnBednum(mrn).bgaCategoryId(1).effectiveTime(MINUTE.plusSeconds(1)).build());
-        int second = 5;
-        for (String invalid : List.of(" ", "invalid", "NaN", "Infinity", "1e999")) {
-            createRawBgaRecord(mrn, 1, MINUTE.plusSeconds(second++), code, invalid);
-        }
-        assertThat(query(patient, MINUTE, MINUTE, true).getRecordCount()).isZero();
-        LocalDateTime next = MINUTE.plusMinutes(1);
-        assertThat(arterialRowsBefore(patient.getId(), next)).isEmpty();
-
-        RawBgaRecord valid = createRawBgaRecord(mrn, 1, next.minusNanos(1_000), code, "0");
-        GetPatientBgaRecordsResp response = query(patient, MINUTE, MINUTE, true);
-        assertThat(response.getRecordCount()).isOne();
-        long id = response.getRecord(0).getId();
-        assertThat(patientBgaRecordDetailRepository.findByRecordIdAndIsDeletedFalse(id))
-            .extracting(PatientBgaRecordDetail::getParamValueStr).containsExactly("0");
-        List<String> before = arterialRowsBefore(patient.getId(), next);
-        jdbc.update("DELETE FROM raw_bga_record_details WHERE record_id = ?", valid.getId());
-        query(patient, MINUTE, MINUTE, true);
-        assertThat(arterialRowsBefore(patient.getId(), next)).isEqualTo(before);
-    }
-
-    @Test
-    void deviceInsertLosingDatabaseConflictReloadsWinnerWithoutAddingDetails(
-        @Autowired PlatformTransactionManager transactions
-    ) throws Exception {
-        setCurrentUser();
-        String dept = initDepartment("device-race");
-        PatientRecord patient = initPatient(dept, "device-race", MINUTE.minusHours(1));
-        String code = createBgaParam(dept);
-        createRawBgaRecord(patient.getHisMrn(), 1, MINUTE.plusSeconds(30), code, "7.2");
-        try (ExecutorService pool = new DelegatingSecurityContextExecutorService(
-            Executors.newSingleThreadExecutor())) {
-            Future<GetPatientBgaRecordsResp> pending = new TransactionTemplate(transactions)
-                .execute(status -> {
-                    // 模拟未持有 Engine 患者锁的写入。同步预读时看不到这条未提交的记录。
-                    int holder = jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class);
-                    jdbc.update("""
-                        INSERT INTO patient_bga_records (
-                            pid, dept_id, bga_category_id, effective_time, modified_at, is_deleted
-                        ) VALUES (?, ?, 1, ?, ?, false)
-                        """, patient.getId(), dept, MINUTE, MINUTE);
-                    Future<GetPatientBgaRecordsResp> sync = pool.submit(() ->
-                        query(patient, MINUTE, MINUTE, true));
-                    await().atMost(10, TimeUnit.SECONDS).until(() -> jdbc.queryForObject("""
-                        SELECT EXISTS (
-                            SELECT 1 FROM pg_stat_activity
-                            WHERE datname = current_database() AND wait_event_type = 'Lock'
-                              AND query LIKE '%INSERT INTO patient_bga_records%'
-                              AND ? = ANY(pg_blocking_pids(pid))
-                        )
-                        """, Boolean.class, holder));
-                    return sync;
-                });
-            GetPatientBgaRecordsResp result = pending.get(10, TimeUnit.SECONDS);
-            assertThat(result.getRecordCount()).isOne();
-            long id = result.getRecord(0).getId();
-            PatientBgaRecord winner = patientBgaRecordRepository.findById(id).orElseThrow();
-            assertThat(winner.getRawRecordId()).isNull();
-            assertThat(winner.getRecordedBy()).isNull();
-            assertThat(patientBgaRecordDetailRepository.findByRecordIdAndIsDeletedFalse(id))
-                .isEmpty();
-        }
-    }
-
-    @Test
-    void deviceDetailFailureRollsBackAllInsertedMinutes() {
-        setCurrentUser();
-        String dept = initDepartment("device-rollback");
-        PatientRecord patient = initPatient(dept, "device-rollback", MINUTE.minusHours(1));
-        String code = createBgaParam(dept);
-        LocalDateTime next = MINUTE.plusMinutes(1);
-        createRawBgaRecord(patient.getHisMrn(), 1, MINUTE, code, "7.1");
-        createRawBgaRecord(patient.getHisMrn(), 1, next, code, "7.123456");
-        jdbc.execute("""
-            ALTER TABLE patient_bga_record_details ADD CONSTRAINT bga_device_reject_value
-            CHECK (param_value_str <> '7.123456') NOT VALID
-            """);
-        try {
-            assertThatThrownBy(() -> query(patient, MINUTE, next, true))
-                .isInstanceOf(DataAccessException.class);
-            assertThat(arterialRowsBefore(patient.getId(), next.plusMinutes(1))).isEmpty();
-            assertThat(jdbc.queryForObject("""
-                SELECT count(*) FROM patient_bga_record_details WHERE monitoring_param_code = ?
-                """, Long.class, code)).isZero();
-        } finally {
-            jdbc.execute("""
-                ALTER TABLE patient_bga_record_details DROP CONSTRAINT bga_device_reject_value
-                """);
-        }
-        assertThat(query(patient, MINUTE, next, true).getRecordCount()).isEqualTo(2);
-    }
-
-    @Test
-    void deviceSyncKeepsExistingLisMinuteAndWithdrawsOnlyMissingDeviceMinute() {
-        setCurrentUser();
-        String dept = initDepartment("device-after-lis");
-        PatientRecord patient = initPatient(dept, "device-after-lis", MINUTE.minusHours(1));
-        String code = createBgaParam(dept, "ph", "PH");
-        saveBgaCategoryMapping(dept, 1, "GAS");
-        lisReport(patient, MINUTE.plusSeconds(2), "7.4");
-        long lisId = query(patient, MINUTE, MINUTE, true).getRecord(0).getId();
-        LocalDateTime next = MINUTE.plusMinutes(1);
-        List<String> original = arterialRowsBefore(patient.getId(), next);
-
-        saveBgaCategoryMapping(dept, 1, "");
-        createRawBgaRecord(patient.getHisMrn(), 1, MINUTE.plusSeconds(58), code, "7.5");
-        RawBgaRecord raw = createRawBgaRecord(patient.getHisMrn(), 1, next, code, "7.6");
-        long deviceId = query(patient, MINUTE, next, true).getRecord(0).getId();
-        assertThat(arterialRowsBefore(patient.getId(), next)).isEqualTo(original);
-        jdbc.update("UPDATE raw_bga_records SET effective_time = ? WHERE id = ?",
-            next.plusMinutes(1), raw.getId());
-        assertThat(query(patient, MINUTE, next, true).getRecordList())
-            .extracting(PatientBgaRecordPB::getId).containsExactly(lisId);
-        assertThat(arterialRowsBefore(patient.getId(), next)).isEqualTo(original);
-        assertThat(patientBgaRecordRepository.findById(deviceId).orElseThrow().getIsDeleted())
-            .isTrue();
-        assertThat(patientBgaRecordDetailRepository.findByRecordIdAndIsDeletedFalse(deviceId))
-            .isEmpty();
     }
 
     @Test
@@ -818,168 +554,6 @@ public class BgaServiceTests extends TestsBase {
     }
 
     @Test
-    void bedSyncIntersectsStayAndRequestedMinutesAndChoosesOneWholeDeviceRecord() {
-        setCurrentUser();
-        String dept = initDepartment("minute-bed");
-        PatientRecord patient = initPatient(dept, "minute-bed", MINUTE.minusHours(1));
-        String ph = createBgaParam(dept, "ph", null);
-        String po2 = createBgaParam(dept, "po2", null);
-        String bed = Long.toString(810_000L + patient.getId());
-        LocalDateTime next = MINUTE.plusMinutes(1);
-        LocalDateTime last = next.plusMinutes(1);
-        LocalDateTime bedEnd = last.plusSeconds(27).plusNanos(5_000);
-        addPastBed(patient, "00" + bed, bedEnd);
-        // 选定时段之外的住床记录不得导入，起点整分可用。有效项较多者胜过较大 ID。
-        createRawBgaRecord(bed, 1, MINUTE.minusNanos(1_000), ph, "6.0");
-        RawBgaRecord complete = createRawBgaRecord(bed, 1, MINUTE, ph, "7.1");
-        rawBgaRecordDetailRepository.save(RawBgaRecordDetail.builder()
-            .recordId(complete.getId()).monitoringParamCode(po2).paramValueStr("89.0").build());
-        createRawBgaRecord(bed, 1, MINUTE.plusSeconds(55), ph, "7.2");
-        // 同一有效项数取最大 ID，住床结束时刻可取，晚一微秒就应排除。
-        createRawBgaRecord(bed, 1, next.plusSeconds(55), ph, "7.3");
-        RawBgaRecord winner = createRawBgaRecord(bed, 1, next.plusSeconds(12), ph, "7.4");
-        RawBgaRecord boundary = createRawBgaRecord(bed, 1, bedEnd, ph, "7.5");
-        createRawBgaRecord(bed, 1, bedEnd.plusNanos(1_000), ph, "7.6");
-
-        query(patient, MINUTE.plusSeconds(12), last, true);
-        List<PatientBgaRecord> saved = patientBgaRecordRepository
-            .findByPidAndIsDeletedFalseOrderByEffectiveTime(patient.getId());
-        assertThat(saved).extracting(PatientBgaRecord::getEffectiveTime)
-            .containsExactly(MINUTE, next, last);
-        assertThat(saved).extracting(PatientBgaRecord::getRawRecordId)
-            .containsExactly(complete.getId(), winner.getId(), boundary.getId());
-        assertThat(patientBgaRecordDetailRepository
-            .findByRecordIdAndIsDeletedFalse(saved.getFirst().getId()))
-            .extracting(PatientBgaRecordDetail::getParamValueStr)
-            .containsExactlyInAnyOrder("7.1", "89.0");
-    }
-
-    @Test
-    void deviceSyncSkipsBothPatientsWhenAnMrnAlsoMatchesAnotherPatientsBed() {
-        setCurrentUser();
-        String dept = initDepartment("device-identity");
-        String code = createBgaParam(dept);
-        PatientRecord owner = initPatient(dept, "mrn-owner", MINUTE.minusHours(1));
-        String mrn = Long.toString(940_000L + owner.getId());
-        owner.setHisMrn(mrn);
-        patientRecordRepository.save(owner);
-        LocalDateTime next = MINUTE.plusMinutes(1);
-        LocalDateTime after = next.plusMinutes(1);
-        RawBgaRecord first = createRawBgaRecord(mrn, 1, MINUTE.plusSeconds(5), code, "7.1");
-        long id = query(owner, MINUTE, MINUTE, true).getRecord(0).getId();
-        jdbc.update("""
-            UPDATE patient_bga_records SET recorded_by = NULL, recorded_by_account_name = NULL,
-                recorded_at = NULL, reviewed_by = 'reviewer', reviewed_by_account_name = '审核人',
-                reviewed_at = ? WHERE id = ?
-            """, MINUTE, id);
-        List<String> original = arterialRowsBefore(owner.getId(), next);
-
-        // 补齐另一患者的住床史后，首分钟应保护已有记录，下一分钟连空位也不能导入。
-        PatientRecord occupant = initPatient(dept, "bed-occupant", MINUTE.minusHours(1));
-        LocalDateTime switchTime = next.plusSeconds(30).plusNanos(1_000);
-        addPastBed(occupant, "00" + mrn, switchTime);
-        createRawBgaRecord(mrn, 1, switchTime, code, "7.2");
-        RawBgaRecord clear = createRawBgaRecord(mrn, 1, after.plusSeconds(5), code, "7.3");
-        GetPatientBgaRecordsResp byBed = query(occupant, MINUTE, after, true);
-        GetPatientBgaRecordsResp byMrn = query(owner, MINUTE, after, true);
-        assertThat(byBed.getSyncWarningList()).anyMatch(text -> text.contains("人工核对"));
-        assertThat(byMrn.getSyncWarningList()).anyMatch(text -> text.contains("人工核对"));
-        assertThat(byBed.getRecordList()).isEmpty();
-        assertThat(arterialRowsBefore(occupant.getId(), after.plusMinutes(1))).isEmpty();
-        assertThat(arterialRowsBefore(owner.getId(), next)).isEqualTo(original);
-        assertThat(patientBgaRecordRepository
-            .findByPidAndIsDeletedFalseOrderByEffectiveTime(owner.getId()))
-            .extracting(PatientBgaRecord::getRawRecordId)
-            .containsExactly(first.getId(), clear.getId());
-    }
-
-    @Test
-    void currentBedConflictSkipsOnlyTheAmbiguousReportAcrossDepartments() {
-        setCurrentUser();
-        String dept = initDepartment("device-current");
-        String otherDept = initDepartment("device-other");
-        String code = createBgaParam(dept);
-        PatientRecord owner = initPatient(dept, "mrn-current", MINUTE.minusHours(1));
-        String mrn = "96" + owner.getId();
-        owner.setHisMrn(mrn);
-        patientRecordRepository.save(owner);
-        LocalDateTime handover = MINUTE.plusSeconds(20).plusNanos(1_000);
-        PatientRecord occupant = initPatient(otherDept, "current-bed", handover);
-        occupant.setHisBedNumber("device-his-bed");
-        patientRecordRepository.save(occupant);
-        jdbc.update("""
-            INSERT INTO bed_configs (department_id, his_bed_number, device_bed_number,
-                display_bed_number, bed_type, is_deleted)
-            VALUES (?, ?, 'device', ?, ?, false)
-            """, otherDept, occupant.getHisBedNumber(), "0" + mrn, PatientEnums.BED_TYPE_FIXED);
-
-        // 同一分钟的两份报告只差一微秒。较晚的一份虽有更大 ID，但归属不明。
-        RawBgaRecord clear = createRawBgaRecord(mrn, 1, handover.minusNanos(1_000), code, "7.1");
-        createRawBgaRecord(mrn, 1, handover, code, "7.2");
-        GetPatientBgaRecordsResp byMrn = query(owner, MINUTE, MINUTE, true);
-        GetPatientBgaRecordsResp byBed = query(occupant, MINUTE, MINUTE, true);
-        assertThat(byBed.getRecordCount()).isZero();
-        assertThat(byMrn.getRecordCount()).isOne();
-        assertThat(patientBgaRecordRepository.findById(byMrn.getRecord(0).getId())
-            .orElseThrow().getRawRecordId()).isEqualTo(clear.getId());
-        for (GetPatientBgaRecordsResp result : List.of(byMrn, byBed)) {
-            assertThat(result.getSyncWarningList()).singleElement().asString()
-                .contains("人工核对", "动脉血").doesNotContain(occupant.getHisMrn());
-        }
-    }
-
-    @Test
-    void readmissionGapAndInactiveBedsDoNotCauseFalseConflicts() {
-        setCurrentUser();
-        String dept = initDepartment("device-gap");
-        String code = createBgaParam(dept);
-        PatientRecord owner = initPatient(dept, "mrn-gap", MINUTE.minusHours(1));
-        String mrn = "097" + owner.getId();
-        owner.setHisMrn(mrn);
-        patientRecordRepository.save(owner);
-        PatientRecord occupant = initPatient(dept, "gap-bed", MINUTE.minusHours(1));
-        occupant.setHisBedNumber("inactive-bed");
-        patientRecordRepository.save(occupant);
-        jdbc.update("""
-            INSERT INTO bed_configs (department_id, his_bed_number, device_bed_number,
-                display_bed_number, bed_type, is_deleted)
-            VALUES (?, ?, 'device', ?, ?, true)
-            """, dept, occupant.getHisBedNumber(), mrn, PatientEnums.BED_TYPE_FIXED);
-        jdbc.update("""
-            INSERT INTO patient_bed_history
-                (patient_id, display_bed_number, switch_time, switch_type)
-            VALUES (?, ?, ?, ?), (?, ?, ?, ?)
-            """, occupant.getId(), mrn.substring(1), MINUTE,
-            PatientEnums.SWITCH_TYPE_READMISSION_DISCHARGE,
-            occupant.getId(), mrn, MINUTE.plusMinutes(1),
-            PatientEnums.SWITCH_TYPE_READMISSION_ADMIT);
-        // 设备标识自身的前导零不能丢。出科间隔和已删除的当前床位均不可用。
-        createRawBgaRecord(mrn, 1, MINUTE.minusSeconds(1), code, "7.1");
-        createRawBgaRecord(mrn, 1, MINUTE.plusSeconds(1), code, "7.2");
-        createRawBgaRecord(mrn, 1, MINUTE.plusMinutes(1).plusSeconds(1), code, "7.3");
-        GetPatientBgaRecordsResp result = query(
-            owner, MINUTE.minusMinutes(1), MINUTE.plusMinutes(1), true);
-        assertThat(result.getSyncWarningList()).isEmpty();
-        assertThat(result.getRecordCount()).isEqualTo(3);
-    }
-
-    @Test
-    void deviceSyncAcceptsOnePatientMatchingBothMrnAndBed() {
-        setCurrentUser();
-        String dept = initDepartment("device-own-bed");
-        String code = createBgaParam(dept);
-        PatientRecord patient = initPatient(dept, "own-bed", MINUTE.minusHours(1));
-        String mrn = Long.toString(950_000L + patient.getId());
-        patient.setHisMrn(mrn);
-        patientRecordRepository.save(patient);
-        addPastBed(patient, "0" + mrn, MINUTE.plusMinutes(1));
-        createRawBgaRecord(mrn, 1, MINUTE.plusSeconds(10), code, "7.1");
-        GetPatientBgaRecordsResp result = query(patient, MINUTE, MINUTE, true);
-        assertThat(result.getSyncWarningList()).isEmpty();
-        assertThat(result.getRecordCount()).isOne();
-    }
-
-    @Test
     void syncProtectsAllHistoricalConflictRowsButImportsOtherCategoriesAndMinutes()
         throws IOException {
         setCurrentUser();
@@ -996,7 +570,10 @@ public class BgaServiceTests extends TestsBase {
         lisReport(patient, MINUTE.plusSeconds(10), "7.0");
         lisReport(patient, next.minusNanos(1_000), "7.1");
         lisReport(patient, next.plusSeconds(9), "7.2");
-        createRawBgaRecord(patient.getHisMrn(), 2, MINUTE.plusSeconds(4), code, "7.3");
+        saveBgaCategoryMapping(dept, 2, "GAS2");
+        String reportId = "category2-" + UUID.randomUUID();
+        createLisItem(patient.getHisPatientId(), reportId, "GAS2", MINUTE.plusSeconds(4));
+        createLisResult(reportId, "PH", "7.3", MINUTE.plusSeconds(4));
 
         GetPatientBgaRecordsResp result = query(patient, MINUTE, next, true);
         assertThat(result.getSyncWarningList()).hasSize(173).doesNotHaveDuplicates()
@@ -1429,29 +1006,33 @@ public class BgaServiceTests extends TestsBase {
         assertThat(resp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
     }
 
-    private void addPastBed(PatientRecord patient, String bedNumber, LocalDateTime end) {
+    // 只用于验证原始表即使有匹配数据，也不会参与患者同步。
+    private void createRawBgaRecord(
+        String mrn, int category, LocalDateTime time, String code, String text
+    ) {
         jdbc.update("""
-            INSERT INTO patient_bed_history
-                (patient_id, display_bed_number, switch_time, switch_type)
-            VALUES (?, ?, ?, ?)
-            """, patient.getId(), bedNumber, end, PatientEnums.SWITCH_TYPE_NORMAL);
+            WITH raw AS (
+                INSERT INTO raw_bga_records (mrn_bednum, bga_category_id, effective_time)
+                VALUES (?, ?, ?) RETURNING id
+            )
+            INSERT INTO raw_bga_record_details (record_id, monitoring_param_code, param_value_str)
+            SELECT id, ?, ? FROM raw
+            """, mrn, category, time, code, text);
     }
 
-    private RawBgaRecord createRawBgaRecord(
-        String mrnBednum, Integer bgaCategoryId, LocalDateTime effectiveTime,
-        String paramCode, String paramValueStr
-    ) {
-        RawBgaRecord rawRecord = rawBgaRecordRepository.save(RawBgaRecord.builder()
-            .mrnBednum(mrnBednum)
-            .bgaCategoryId(bgaCategoryId)
-            .effectiveTime(effectiveTime)
-            .build());
-        rawBgaRecordDetailRepository.save(RawBgaRecordDetail.builder()
-            .recordId(rawRecord.getId())
-            .monitoringParamCode(paramCode)
-            .paramValueStr(paramValueStr)
-            .build());
-        return rawRecord;
+    // 模拟升级前已导入且签名的设备血气，保留秒值以验证同分钟就地替换。
+    private long historicalDevice(PatientRecord patient, LocalDateTime time, String code) {
+        long id = jdbc.queryForObject("""
+            INSERT INTO patient_bga_records (pid, dept_id, bga_category_id, effective_time,
+                raw_record_id, recorded_by, reviewed_by, reviewed_at, modified_at, is_deleted)
+            VALUES (?, ?, 1, ?, 10001, 'author', 'reviewer', ?, ?, false) RETURNING id
+            """, Long.class, patient.getId(), patient.getDeptId(), time, time, time);
+        jdbc.update("""
+            INSERT INTO patient_bga_record_details (record_id, monitoring_param_code,
+                param_value, param_value_str, modified_at, is_deleted)
+            VALUES (?, ?, '', '0', ?, false)
+            """, id, code, time);
+        return id;
     }
 
     private void createLisItem(
@@ -1493,8 +1074,6 @@ public class BgaServiceTests extends TestsBase {
     private final BgaParamRepository bgaParamRepository;
     private final PatientBgaRecordRepository patientBgaRecordRepository;
     private final PatientBgaRecordDetailRepository patientBgaRecordDetailRepository;
-    private final RawBgaRecordRepository rawBgaRecordRepository;
-    private final RawBgaRecordDetailRepository rawBgaRecordDetailRepository;
     private final PatientLisItemRepository patientLisItemRepository;
     private final PatientLisResultRepository patientLisResultRepository;
     private final PatientRecordRepository patientRecordRepository;

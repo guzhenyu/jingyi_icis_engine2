@@ -5490,6 +5490,7 @@ bga {
     }
 }
 lis {
+    voided_status: "已作废"
     param {
         param {
             param_code: "lis_TBIL"

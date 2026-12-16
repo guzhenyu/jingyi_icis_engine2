@@ -14334,6 +14334,7 @@ bga {
     bga_param_code: "bga_pao2/fio2"
 }
 lis {
+    voided_status: "已作废"
     param {
         param {
             param_code: "lis_LAC"

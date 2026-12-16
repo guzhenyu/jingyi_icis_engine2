@@ -47,6 +47,7 @@ class ConfigPbtxtTests {
                 TextFormat.getParser().merge(new InputStreamReader(input, StandardCharsets.UTF_8), builder);
             }
 
+            assertThat(builder.getLis().getVoidedStatusList()).as(path).containsExactly("已作废");
             PatientEnumsPB patientEnums = builder.getPatient().getEnumsV2();
             assertThat(patientEnums.getDischargeTypeTransferName()).isEqualTo("转出");
             assertThat(patientEnums.getDischargeTypeDeadName()).isEqualTo("死亡");
@@ -236,6 +237,10 @@ class ConfigPbtxtTests {
 
         assertThat(builder.getStatusCodeMsgList()).contains("ok", "患者不存在");
         assertThat(builder.getStatusCodeMsgCount()).isEqualTo(StatusCode.LAST_CODE_VALUE);
+        assertThat(builder.getStatusCodeMsg(StatusCode.LIS_VOIDED_STATUS_CHANGED_VALUE))
+            .contains("重新加载");
+        assertThat(builder.getStatusCodeMsg(StatusCode.LIS_VOIDED_STATUS_INVALID_VALUE))
+            .contains("报告作废状态配置异常");
         assertThat(builder.getStatusCodeMsg(StatusCode.ACCOUNT_DEPARTMENT_DUPLICATE_VALUE))
             .isEqualTo("账号科室不能重复");
         assertThat(StatusCode.ACCOUNT_NOT_FOUND_VALUE).isEqualTo(3);

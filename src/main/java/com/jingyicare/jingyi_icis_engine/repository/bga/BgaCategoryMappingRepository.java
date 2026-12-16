@@ -1,9 +1,11 @@
-package com.jingyicare.jingyi_icis_engine.repository.monitorings;
+package com.jingyicare.jingyi_icis_engine.repository.bga;
 
 import java.util.List;
 import java.util.Optional;
+
 import org.springframework.data.jpa.repository.JpaRepository;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.BgaCategoryMapping;
+
+import com.jingyicare.jingyi_icis_engine.entity.bga.BgaCategoryMapping;
 
 public interface BgaCategoryMappingRepository extends JpaRepository<BgaCategoryMapping, Long> {
     List<BgaCategoryMapping> findAll();

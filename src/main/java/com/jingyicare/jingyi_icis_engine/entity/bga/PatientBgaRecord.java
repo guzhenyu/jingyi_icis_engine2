@@ -1,4 +1,4 @@
-package com.jingyicare.jingyi_icis_engine.entity.monitorings;
+package com.jingyicare.jingyi_icis_engine.entity.bga;
 
 import java.time.LocalDateTime;
 

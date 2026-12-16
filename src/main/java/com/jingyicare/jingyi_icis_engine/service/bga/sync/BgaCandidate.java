@@ -5,22 +5,21 @@ import java.util.List;
 
 import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaMinute;
 
-/** 保留报告的原始时间用于排序与首次录入。只有检测键采用分钟精度。 */
+/** 一次检测的完整结果。只有 LIS 候选携带项目编码，观察记录没有单一上游报告 ID。 */
 public record BgaCandidate(
-    BgaMinute key, String lisItemCode, Long rawRecordId, LocalDateTime recordedAt,
-    List<Detail> details
+    BgaMinute key, String lisItemCode, LocalDateTime recordedAt, List<Detail> details
 ) {
     public record Detail(String monitoringParamCode, String paramValue, String paramValueStr) {}
 
-    // 同一分钟保留整份报告。设备同数选大 ID，LIS 同数选较晚报告。
+    public boolean fromMonitoring() {
+        return lisItemCode == null;
+    }
+
+    // 同一分钟保留有效参数最多的整份 LIS 报告。完全同刻按查询的报告 ID 升序取后一份。
     static BgaCandidate prefer(BgaCandidate left, BgaCandidate right) {
         if (right.details.size() != left.details.size()) {
             return right.details.size() > left.details.size() ? right : left;
         }
-        if (right.rawRecordId != null && left.rawRecordId != null) {
-            return right.rawRecordId > left.rawRecordId ? right : left;
-        }
-        // LIS 查询已按报告时间、报告 ID 升序排列，时间完全相同时取后一份。
         return right.recordedAt.isBefore(left.recordedAt) ? left : right;
     }
 }

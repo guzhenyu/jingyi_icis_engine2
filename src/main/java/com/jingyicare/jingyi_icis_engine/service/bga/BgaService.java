@@ -9,7 +9,7 @@ import org.springframework.stereotype.Service;
 
 import lombok.RequiredArgsConstructor;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecord;
+import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecord;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddPatientBgaRecordReq;
@@ -68,22 +68,17 @@ public class BgaService {
         String dept = patient.getDeptId();
         LocalDateTime now = TimeUtils.getNowUtc();
         List<PatientBgaRecord> rows = reader.pageRecords(pid, start, end);
-        BgaMinute.Index minutes = BgaMinute.index(rows);
-        Set<BgaMinute> skipped = minutes.conflicts();
+        Set<BgaMinute> conflicts = BgaMinute.conflicts(rows);
+        Set<BgaMinute> skipped = conflicts;
         GetPatientBgaRecordsResp.Builder result = GetPatientBgaRecordsResp.newBuilder();
         List<LocalDateTime> synced = List.of();
         if (sync) {
-            BgaSyncService.Plan plan = synchronizer.plan(patient, start, end, rows, minutes, now);
-            BgaRecordWriter.SyncResult outcome = writer.applySync(patient, plan, account, now);
-            skipped = outcome.skipped();
-            synced = outcome.changed();
-            if (outcome.reload()) rows = reader.pageRecords(pid, start, end);
-            if (plan.warning() != null) result.addSyncWarning(plan.warning());
-            result.addAllSyncWarning(plan.ambiguousMinutes().stream()
-                .map(key -> minuteLabel(key) + "设备报告按住院号和床号匹配到不同患者，"
-                    + "已跳过该报告，请人工核对")
-                .sorted().toList());
-            result.addAllSyncWarning(minutes.conflicts().stream()
+            BgaSyncService.Plan plan = synchronizer.plan(patient, start, end, rows, conflicts, now);
+            if (plan.error() != null) return result.setRt(plan.error()).build();
+            skipped = plan.protectedMinutes();
+            synced = writer.applySync(patient, plan, account, now);
+            if (!synced.isEmpty()) rows = reader.pageRecords(pid, start, end);
+            result.addAllSyncWarning(conflicts.stream()
                 .map(key -> minuteLabel(key) + "有多条历史记录，已跳过该分钟并保留全部记录")
                 .sorted().toList());
         }

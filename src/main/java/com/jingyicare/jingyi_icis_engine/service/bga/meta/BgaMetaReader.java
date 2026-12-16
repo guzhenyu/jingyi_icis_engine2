@@ -12,16 +12,16 @@ import org.springframework.stereotype.Service;
 
 import lombok.extern.slf4j.Slf4j;
 
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.BgaCategoryMapping;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.BgaParam;
+import com.jingyicare.jingyi_icis_engine.entity.bga.BgaCategoryMapping;
+import com.jingyicare.jingyi_icis_engine.entity.bga.BgaParam;
 import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.BgaParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.EnumValue;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.BgaCategoryMappingRepository;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.BgaParamRepository;
+import com.jingyicare.jingyi_icis_engine.repository.bga.BgaCategoryMappingRepository;
+import com.jingyicare.jingyi_icis_engine.repository.bga.BgaParamRepository;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
@@ -100,30 +100,10 @@ public class BgaMetaReader {
         return params.findByDeptIdAndIsDeletedFalseOrderByDisplayOrder(deptId);
     }
 
-    public boolean hasLisMapping(String deptId) {
-        return !lisItemCodes(deptId).isEmpty() && !lisResultMappings(deptId).isEmpty();
-    }
-
     public Map<Integer, String> lisItemCodes(String deptId) {
         List<BgaCategoryMapping> rows =
             mappings.findByDeptIdAndIsDeletedFalseOrderByBgaCategoryId(deptId);
         return activeItemCodes(preferredMappings(rows));
-    }
-
-    // 旧同步需区分从未配置与只剩软删除记录，不能用已删除的项目编码取数。
-    public LegacyMappings legacyMappings(String deptId) {
-        Map<Integer, BgaCategoryMapping> rows =
-            preferredMappings(mappings.findByDeptIdOrderByBgaCategoryId(deptId));
-        Set<Integer> retired = rows.values().stream()
-            .filter(BgaCategoryMapping::getIsDeleted)
-            .map(BgaCategoryMapping::getBgaCategoryId).collect(Collectors.toSet());
-        return new LegacyMappings(activeItemCodes(rows), retired);
-    }
-
-    public record LegacyMappings(Map<Integer, String> lisItems, Set<Integer> retired) {
-        public boolean usesDevice(int categoryId) {
-            return !retired.contains(categoryId) && !lisItems.containsKey(categoryId);
-        }
     }
 
     private Map<Integer, String> activeItemCodes(Map<Integer, BgaCategoryMapping> rows) {

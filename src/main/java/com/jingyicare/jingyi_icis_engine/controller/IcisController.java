@@ -1447,6 +1447,18 @@ public class IcisController {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.deleteExternalLisParam(deleteExternalLisParamReqJson)));
     }
 
+    @PostMapping("/lis/getvoidedstatus")
+    public ResponseEntity<String> getLisVoidedStatus(@RequestBody String request) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(
+            webApiService.getLisVoidedStatus(request)));
+    }
+
+    @PostMapping("/lis/savevoidedstatus")
+    public ResponseEntity<String> saveLisVoidedStatus(@RequestBody String request) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(
+            webApiService.saveLisVoidedStatus(request)));
+    }
+
     @PostMapping("/lis/getlisparams")
     public ResponseEntity<String> getLisParams(@RequestBody String getLisParamsReqJson) {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.getLisParams(getLisParamsReqJson)));

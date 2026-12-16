@@ -4,6 +4,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -19,6 +20,7 @@ import com.jingyicare.jingyi_icis_engine.entity.settings.DeptSystemSettingsId;
 import com.jingyicare.jingyi_icis_engine.entity.settings.SystemSettings;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaSyncSourcePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisLis.LisConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.DeptMonitoringSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderConfigPB;
@@ -72,6 +74,8 @@ public class SettingsStore {
     public static final int GET_NURSING_ORDER_SETTINGS =
         SystemSettingFunctionId.GET_NURSING_ORDER_SETTINGS_VALUE;
     public static final int GET_BGA_SYNC_SOURCE = SystemSettingFunctionId.GET_BGA_SYNC_SOURCE_VALUE;
+    public static final int GET_LIS_VOIDED_STATUS =
+        SystemSettingFunctionId.GET_LIS_VOIDED_STATUS_VALUE;
 
     public SettingsStore(
         DeptSystemSettingsRepository deptSettingsRepo,
@@ -285,18 +289,74 @@ public class SettingsStore {
             ProtoUtils::encodeDeptArchiveSettings);
     }
 
+    /** 血气和血培养共用。仅缺行时读取主配置，旧文件未配置时保留原有作废规则。 */
+    public List<String> getLisVoidedStatuses() {
+        LisConfigPB saved = getLisVoidedStatusPB();
+        List<String> values = saved == null
+            ? protoConfig.getConfig().getLis().getVoidedStatusList()
+            : saved.getVoidedStatusList();
+        if (saved == null && values.isEmpty()) return List.of("已作废");
+        try {
+            return normalizeLisVoidedStatuses(values);
+        } catch (IllegalArgumentException e) {
+            throw new DecodeException(null, GET_LIS_VOIDED_STATUS);
+        }
+    }
+
+    static List<String> normalizeLisVoidedStatuses(List<String> values) {
+        if (values.isEmpty()) throw new IllegalArgumentException("请至少保留一个报告作废状态");
+        Set<String> result = new LinkedHashSet<>();
+        for (String value : values) {
+            String status = value.strip();
+            if (status.isEmpty()) throw new IllegalArgumentException("报告作废状态不能为空");
+            if (status.codePointCount(0, status.length()) > 255) {
+                throw new IllegalArgumentException("每个报告作废状态最多 255 个字符");
+            }
+            if (status.codePoints().anyMatch(c -> Character.isISOControl(c)
+                || Character.getType(c) == Character.SURROGATE)) {
+                throw new IllegalArgumentException("报告作废状态包含无效字符");
+            }
+            result.add(status);
+        }
+        return List.copyOf(result);
+    }
+
+    LisConfigPB getLisVoidedStatusPB() {
+        SystemSettings row = systemSettingsRepo.findById(GET_LIS_VOIDED_STATUS).orElse(null);
+        if (row == null) return null;
+        LisConfigPB value = ProtoUtils.decodeLisVoidedStatus(row.getSettingsPb());
+        if (value == null || value.getVoidedStatusCount() == 0 || value.getParamCount() != 0) {
+            throw new DecodeException(null, GET_LIS_VOIDED_STATUS);
+        }
+        return value;
+    }
+
+    public void saveLisVoidedStatusPB(LisConfigPB settings, String modifiedBy) {
+        if (settings.getVoidedStatusCount() == 0 || settings.getParamCount() != 0) {
+            throw new IllegalArgumentException("全院作废状态设置必须仅包含作废状态");
+        }
+        saveSystemSettings(SystemSettingFunctionId.GET_LIS_VOIDED_STATUS,
+            ProtoUtils.encodeLisVoidedStatus(settings), modifiedBy);
+    }
+
     public String getLogoB64() {
         SystemSettings entity = systemSettingsRepo.findById(GET_APP_LOGO).orElse(null);
         return entity == null ? null : entity.getSettingsPb();
     }
 
     public void saveLogoB64(String logoB64, String modifiedBy) {
-        LocalDateTime nowUtc = TimeUtils.getNowUtc();
-        SystemSettings entity = systemSettingsRepo.findById(GET_APP_LOGO).orElse(null);
-        if (entity == null) entity = SystemSettings.builder().functionId(GET_APP_LOGO).build();
-        entity.setFunctionName(SystemSettingFunctionId.GET_APP_LOGO.name());
-        entity.setSettingsPb(logoB64);
-        entity.setModifiedAt(nowUtc);
+        saveSystemSettings(SystemSettingFunctionId.GET_APP_LOGO, logoB64, modifiedBy);
+    }
+
+    private void saveSystemSettings(
+        SystemSettingFunctionId function, String encoded, String modifiedBy
+    ) {
+        int id = function.getNumber();
+        SystemSettings entity = systemSettingsRepo.findById(id)
+            .orElseGet(() -> SystemSettings.builder().functionId(id).build());
+        entity.setFunctionName(function.name());
+        entity.setSettingsPb(encoded);
+        entity.setModifiedAt(TimeUtils.getNowUtc());
         entity.setModifiedBy(modifiedBy);
         systemSettingsRepo.save(entity);
     }
