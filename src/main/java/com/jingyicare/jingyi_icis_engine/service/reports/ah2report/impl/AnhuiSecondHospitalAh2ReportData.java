@@ -44,6 +44,7 @@ import com.jingyicare.jingyi_icis_engine.repository.scores.*;
 import com.jingyicare.jingyi_icis_engine.repository.tubes.*;
 import com.jingyicare.jingyi_icis_engine.repository.users.AccountRepository;
 import com.jingyicare.jingyi_icis_engine.service.*;
+import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaReader;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
@@ -92,8 +93,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         @Autowired PatientShiftRecordRepository psrRepo,
         @Autowired PatientScoreRepository psRepo,
         @Autowired VTECapriniScoreRepository vteCapriniScoreRepo,
-        @Autowired PatientBgaRecordRepository pbgarRepo,
-        @Autowired PatientBgaRecordDetailRepository pbgardRepo,
+        @Autowired BgaReader bgaReader,
         @Autowired PatientNursingReportRepository pnrRepo,
         @Autowired PatientTubeRecordRepository ptrRepo,
         @Autowired PatientTubeStatusRecordRepository ptsrRepo,
@@ -130,8 +130,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         this.psrRepo = psrRepo;
         this.psRepo = psRepo;
         this.vteCapriniScoreRepo = vteCapriniScoreRepo;
-        this.pbgarRepo = pbgarRepo;
-        this.pbgardRepo = pbgardRepo;
+        this.bgaReader = bgaReader;
         this.pnrRepo = pnrRepo;
         this.ptrRepo = ptrRepo;
         this.ptsrRepo = ptsrRepo;
@@ -1135,22 +1134,19 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         Long pid, LocalDateTime startUtc, LocalDateTime endUtc,
         Map<LocalDateTime, PatientData> patientDataMap
     ) {
-        List<PatientBgaRecord> bgaRecords = pbgarRepo
-            .findByPidAndEffectiveTimeBetweenAndIsDeletedFalse(pid, startUtc.plusMinutes(1), endUtc);
-        List<Long> bgaIds = bgaRecords.stream().map(PatientBgaRecord::getId).toList();
-        Map<Long, List<PatientBgaRecordDetail>> bgaDetailsMap = pbgardRepo.findByRecordIdInAndIsDeletedFalse(bgaIds)
-            .stream().collect(Collectors.groupingBy(PatientBgaRecordDetail::getRecordId));
-
-        for (PatientBgaRecord bgaRecord : bgaRecords) {
+        BgaReader.Report report = bgaReader.readReportInclusive(
+            pid, startUtc.plusMinutes(1), endUtc);
+        for (PatientBgaRecord bgaRecord : report.records()) {
             if (bgaRecord.getEffectiveTime() == null) continue;
             LocalDateTime effectiveTime = bgaRecord.getEffectiveTime();
-            List<PatientBgaRecordDetail> details = bgaDetailsMap.get(bgaRecord.getId());
+            List<PatientBgaRecordDetail> details = report.detailsByRecord().get(bgaRecord.getId());
             if (details == null || details.isEmpty()) continue;
             PatientData patientData = patientDataMap.computeIfAbsent(
                 effectiveTime, k -> new PatientData(effectiveTime)
             );
             for (PatientBgaRecordDetail detail : details) {
-                if (StrUtils.isBlank(detail.getMonitoringParamCode()) || StrUtils.isBlank(detail.getParamValue())) continue;
+                if (StrUtils.isBlank(detail.getMonitoringParamCode())) continue;
+                // 数值 0 的 GenericValuePB 编码为空串，解码失败的值才跳过。
                 GenericValuePB value = ProtoUtils.decodeGenericValue(detail.getParamValue());
                 if (value == null) continue;
                 patientData.bgaKvMap.put(detail.getMonitoringParamCode(), value);
@@ -2192,8 +2188,7 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     private final PatientShiftRecordRepository psrRepo;
     private final PatientScoreRepository psRepo;
     private final VTECapriniScoreRepository vteCapriniScoreRepo;
-    private final PatientBgaRecordRepository pbgarRepo;
-    private final PatientBgaRecordDetailRepository pbgardRepo;
+    private final BgaReader bgaReader;
     private final PatientNursingReportRepository pnrRepo;
     private final PatientTubeRecordRepository ptrRepo;
     private final PatientTubeStatusRecordRepository ptsrRepo;

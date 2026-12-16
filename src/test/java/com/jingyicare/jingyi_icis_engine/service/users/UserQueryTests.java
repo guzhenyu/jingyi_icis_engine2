@@ -254,7 +254,13 @@ class UserQueryTests extends TestsBase {
     }
 
     @Test
+    @Transactional
     void accountConfigurationIncludesInheritedRolePermission() {
+        // 单独运行时不依赖其他用例提前初始化权限字典，测试后随事务回滚。
+        jdbcTemplate.update("""
+            INSERT INTO rbac_permissions(id, name) VALUES (?, '账号配置测试权限')
+            ON CONFLICT (id) DO NOTHING
+            """, Consts.PERM_ID_CONFIG_ACCOUNT);
         jdbcTemplate.update("""
             INSERT INTO rbac_roles_permissions(role_id, permission_id) VALUES (?, ?)
             """, CHILD_ROLE, Consts.PERM_ID_CONFIG_ACCOUNT);

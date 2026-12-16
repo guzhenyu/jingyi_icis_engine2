@@ -226,6 +226,19 @@ public class ProtoUtils {
         return Base64.getEncoder().encodeToString(settings.toByteArray());
     }
 
+    public static BgaSyncSourcePB decodeBgaSyncSource(String data) {
+        try {
+            return BgaSyncSourcePB.parseFrom(Base64.getDecoder().decode(data));
+        } catch (Exception e) {
+            log.error("解析科室血气同步来源失败", e);
+            return null;
+        }
+    }
+
+    public static String encodeBgaSyncSource(BgaSyncSourcePB source) {
+        return Base64.getEncoder().encodeToString(source.toByteArray());
+    }
+
     static public JfkTemplatePB decodeJfkTemplate(String base64) {
         try {
             return JfkTemplatePB.parseFrom(Base64.getDecoder().decode(base64));
@@ -652,7 +665,7 @@ public class ProtoUtils {
         fields.add(DailyBalancePB.getDescriptor().findFieldByNumber(6));
 
         // PatientBgaRecordPB
-        //     .bga_result = 9
+        //     .reviewed_by = 9
         fields.add(PatientBgaRecordPB.getDescriptor().findFieldByNumber(9));
 
         // DoctorScoreFactorPB

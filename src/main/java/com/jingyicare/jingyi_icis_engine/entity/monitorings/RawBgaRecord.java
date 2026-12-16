@@ -1,9 +1,10 @@
 package com.jingyicare.jingyi_icis_engine.entity.monitorings;
 
-import jakarta.persistence.*;
-import lombok.*;
-
 import java.time.LocalDateTime;
+
+import jakarta.persistence.*;
+
+import lombok.*;
 
 @Data
 @NoArgsConstructor

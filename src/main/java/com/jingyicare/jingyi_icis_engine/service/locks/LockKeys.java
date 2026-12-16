@@ -173,7 +173,12 @@ public final class LockKeys {
 
     public static String bgaParam(String deptId) {
         StrUtils.requireNonBlank(deptId, "deptId");
-        return "bga_params:" + deptId;
+        return truncateResourceKey("bga_params:" + deptId);
+    }
+
+    public static String bgaSyncSource(String deptId) {
+        return truncateResourceKey(deptSystemSettings(
+            deptId, SystemSettingFunctionId.GET_BGA_SYNC_SOURCE_VALUE));
     }
 
     // 同一患者的单项写入和批量观察记录变更共用此锁。

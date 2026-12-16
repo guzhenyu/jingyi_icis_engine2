@@ -7,6 +7,13 @@ import org.springframework.jdbc.core.JdbcTemplate;
 public final class PatientRecordJdbc {
     private PatientRecordJdbc() {}
 
+    // 同步预读科室以确定配置锁。取齐业务锁后复查患者行，避免校验中途转科或出科。
+    public static String findDepartment(JdbcTemplate jdbc, long pid, boolean forShare) {
+        String sql = "SELECT COALESCE(dept_id, '') FROM patient_records WHERE id = ?";
+        if (forShare) sql += " FOR SHARE";
+        return jdbc.query(sql, rs -> rs.next() ? rs.getString(1) : null, pid);
+    }
+
     // 预读和锁后复查共用查询；只在旧档匹配且待入科档唯一时才计划删档。
     public static List<Long> findReadmissionCandidates(
         JdbcTemplate jdbcTemplate, String deptId, String hisMrn, int pendingStatus, long lastPid

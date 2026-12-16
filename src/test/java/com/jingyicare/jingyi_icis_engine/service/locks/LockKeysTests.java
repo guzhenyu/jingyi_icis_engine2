@@ -108,6 +108,13 @@ class LockKeysTests {
         assertThat(LockKeys.bgaParam("icu")).isEqualTo("bga_params:icu")
             .isNotEqualTo(LockKeys.bgaParam("other-icu"))
             .isNotEqualTo(LockKeys.department("icu"));
+        assertThat(LockKeys.bgaSyncSource("icu")).isEqualTo(LockKeys.deptSystemSettings("icu", 16))
+            .isNotEqualTo(LockKeys.bgaSyncSource("other-icu"))
+            .isNotEqualTo(LockKeys.bgaParam("icu"));
+        String key = LockKeys.bgaSyncSource("科".repeat(255));
+        assertThat(key.codePointCount(0, key.length())).isEqualTo(255);
+        String paramKey = LockKeys.bgaParam("科".repeat(255));
+        assertThat(paramKey.codePointCount(0, paramKey.length())).isEqualTo(255);
     }
 
     @ParameterizedTest
@@ -115,6 +122,7 @@ class LockKeysTests {
     @ValueSource(strings = {" ", "\t\n"})
     void shouldRejectMissingBgaDepartment(String invalid) {
         assertThatIllegalArgumentException().isThrownBy(() -> LockKeys.bgaParam(invalid));
+        assertThatIllegalArgumentException().isThrownBy(() -> LockKeys.bgaSyncSource(invalid));
     }
 
     @Test

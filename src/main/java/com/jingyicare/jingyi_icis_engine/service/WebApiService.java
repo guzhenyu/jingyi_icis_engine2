@@ -14,14 +14,17 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSettings.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 
-import com.jingyicare.jingyi_icis_engine.service.checklists.*;
+import com.jingyicare.jingyi_icis_engine.service.bga.BgaMetaService;
+import com.jingyicare.jingyi_icis_engine.service.bga.BgaService;
+import com.jingyicare.jingyi_icis_engine.service.bga.meta.BgaSourceService;
 import com.jingyicare.jingyi_icis_engine.service.ca.CaService;
+import com.jingyicare.jingyi_icis_engine.service.checklists.*;
 import com.jingyicare.jingyi_icis_engine.service.debug.*;
 import com.jingyicare.jingyi_icis_engine.service.doctors.*;
 import com.jingyicare.jingyi_icis_engine.service.exturls.*;
 import com.jingyicare.jingyi_icis_engine.service.lis.*;
 import com.jingyicare.jingyi_icis_engine.service.metrics.PrometheusMetricService;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.*;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
@@ -79,6 +82,8 @@ public class WebApiService {
         @Autowired MedicationRateService medicationRates,
         @Autowired OrderMetaService orderMetaService,
         @Autowired PatientMonitoringService patientMonitoringService,
+        @Autowired BgaMetaService bgaMetaService,
+        @Autowired BgaSourceService bgaSourceService,
         @Autowired BgaService bgaService,
         @Autowired LisMetaService lisMetaService,
         @Autowired PatientLisService patientLisService,
@@ -130,6 +135,8 @@ public class WebApiService {
         this.medicationRates = medicationRates;
         this.orderMetaService = orderMetaService;
         this.patientMonitoringService = patientMonitoringService;
+        this.bgaMetaService = bgaMetaService;
+        this.bgaSourceService = bgaSourceService;
         this.bgaService = bgaService;
         this.lisMetaService = lisMetaService;
         this.patientLisService = patientLisService;
@@ -1747,32 +1754,42 @@ public class WebApiService {
         return resp;
     }
 
+    public GetBgaSyncSourceResp getBgaSyncSource(String request) {
+        GetBgaSyncSourceResp resp = bgaSourceService.getBgaSyncSource(request);
+        return metricService.recordApiMetrics(resp, GetBgaSyncSourceResp::getRt);
+    }
+
+    public GenericResp saveBgaSyncSource(String request) {
+        GenericResp resp = bgaSourceService.saveBgaSyncSource(request);
+        return metricService.recordApiMetrics(resp, GenericResp::getRt);
+    }
+
     public GetBgaParamsResp getBgaParams(String getBgaParamsReqJson) {
-        GetBgaParamsResp resp = bgaService.getBgaParams(getBgaParamsReqJson);
+        GetBgaParamsResp resp = bgaMetaService.getBgaParams(getBgaParamsReqJson);
         resp = metricService.recordApiMetrics(resp, GetBgaParamsResp::getRt);
         return resp;
     }
 
     public GenericResp saveBgaParam(String saveBgaParamReqJson) {
-        GenericResp resp = bgaService.saveBgaParam(saveBgaParamReqJson);
+        GenericResp resp = bgaMetaService.saveBgaParam(saveBgaParamReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
 
     public GetBgaCategoryResp getBgaCategory(String getBgaCategoryReqJson) {
-        GetBgaCategoryResp resp = bgaService.getBgaCategory(getBgaCategoryReqJson);
+        GetBgaCategoryResp resp = bgaMetaService.getBgaCategory(getBgaCategoryReqJson);
         resp = metricService.recordApiMetrics(resp, GetBgaCategoryResp::getRt);
         return resp;
     }
 
     public GenericResp saveBgaCategory(String saveBgaCategoryReqJson) {
-        GenericResp resp = bgaService.saveBgaCategory(saveBgaCategoryReqJson);
+        GenericResp resp = bgaMetaService.saveBgaCategory(saveBgaCategoryReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
 
     public GenericResp reorderBgaParams(String reorderBgaParamsReqJson) {
-        GenericResp resp = bgaService.reorderBgaParams(reorderBgaParamsReqJson);
+        GenericResp resp = bgaMetaService.reorderBgaParams(reorderBgaParamsReqJson);
         resp = metricService.recordApiMetrics(resp, GenericResp::getRt);
         return resp;
     }
@@ -2322,7 +2339,9 @@ public class WebApiService {
     private final MedicationRateService medicationRates;
     private final OrderMetaService orderMetaService;
     private PatientMonitoringService patientMonitoringService;
-    private BgaService bgaService;
+    private final BgaMetaService bgaMetaService;
+    private final BgaSourceService bgaSourceService;
+    private final BgaService bgaService;
     private LisMetaService lisMetaService;
     private PatientLisService patientLisService;
     private ScoreService scoreService;

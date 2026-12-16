@@ -20,7 +20,7 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
 
 import com.jingyicare.jingyi_icis_engine.entity.doctors.*;
 import com.jingyicare.jingyi_icis_engine.service.*;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.BgaService;
+import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.ObservationRecordReader;
 import com.jingyicare.jingyi_icis_engine.service.scores.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
@@ -764,7 +764,7 @@ public class ApacheIIScorer {
     public ApacheIIScorer(
         @Autowired ConfigProtoService protoService,
         @Autowired ObservationRecordReader observationReader,
-        @Autowired BgaService bgaService,
+        @Autowired BgaReader bgaReader,
         @Autowired ScoreService scoreService
     ) {
         this.protoService = protoService;
@@ -777,7 +777,7 @@ public class ApacheIIScorer {
             .collect(Collectors.toMap(FactorScoreRulePB::getCode, Function.identity()));
 
         this.observationReader = observationReader;
-        this.bgaService = bgaService;
+        this.bgaReader = bgaReader;
         this.scoreService = scoreService;
     }
 
@@ -868,7 +868,7 @@ public class ApacheIIScorer {
                   (factorCode.equals("pao2") ? "bga_pao2" :
                   (factorCode.equals("ph") ? "bga_ph" : "bga_hco3-")
                 ));
-            origValuePair = bgaService.fetchArterialBgaRecords(
+            origValuePair = bgaReader.fetchArterialBgaRecords(
                 pid, deptId, bgaCode, evalStartUtc, evalEndUtc
             );
         } else if (factorCode.equals("sodium") ||
@@ -945,7 +945,7 @@ public class ApacheIIScorer {
 
     private final ConfigProtoService protoService;
     private final ObservationRecordReader observationReader;
-    private final BgaService bgaService;
+    private final BgaReader bgaReader;
     private final ScoreService scoreService;
 
     private List<String> statusCodeMsgList;

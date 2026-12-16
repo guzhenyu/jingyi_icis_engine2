@@ -31,9 +31,8 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.EnumValue;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.BgaParamRepository;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientBgaRecordDetailRepository;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientBgaRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
@@ -51,8 +50,7 @@ import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 public class PatientBgaRecordsDataSourceHandler extends AbstractJfkDataSourceHandler {
     public PatientBgaRecordsDataSourceHandler(
         JfkDataSourceSupport support,
-        PatientBgaRecordRepository recordRepo,
-        PatientBgaRecordDetailRepository detailRepo,
+        BgaReader bgaReader,
         BgaParamRepository bgaParamRepo,
         DeptMonMetaReader deptMonMetaReader,
         ConfigProtoService configProtoService,
@@ -61,8 +59,7 @@ public class PatientBgaRecordsDataSourceHandler extends AbstractJfkDataSourceHan
         ResourceLoader resourceLoader
     ) {
         super(support);
-        this.recordRepo = recordRepo;
-        this.detailRepo = detailRepo;
+        this.bgaReader = bgaReader;
         this.bgaParamRepo = bgaParamRepo;
         this.deptMonMetaReader = deptMonMetaReader;
         this.configProtoService = configProtoService;
@@ -100,10 +97,10 @@ public class PatientBgaRecordsDataSourceHandler extends AbstractJfkDataSourceHan
 
         StatsDayWindow window = windowResult.getSecond().dayWindow();
         String deptId = windowResult.getSecond().patient().getDeptId();
-        List<PatientBgaRecord> records = recordRepo
-            .findByPidAndEffectiveTimeGreaterThanEqualAndEffectiveTimeLessThanAndIsDeletedFalseOrderByEffectiveTimeAsc(
-                pid, window.monitoringStartUtc(), window.monitoringEndUtc());
-        Map<Long, List<PatientBgaRecordDetail>> detailsByRecordId = findDetails(records);
+        BgaReader.Report report = bgaReader.readReport(
+            pid, window.monitoringStartUtc(), window.monitoringEndUtc());
+        List<PatientBgaRecord> records = report.records();
+        Map<Long, List<PatientBgaRecordDetail>> detailsByRecordId = report.detailsByRecord();
         Map<String, MonitoringParamPB> paramMap = deptMonMetaReader.getMonitoringParams(deptId);
         Map<String, Integer> bgaParamOrder = bgaParamOrder(deptId);
         Map<Long, Account> accounts = signatureResolver.loadAccounts(
@@ -173,20 +170,6 @@ public class PatientBgaRecordsDataSourceHandler extends AbstractJfkDataSourceHan
         return result;
     }
 
-    private Map<Long, List<PatientBgaRecordDetail>> findDetails(List<PatientBgaRecord> records) {
-        List<Long> recordIds = records.stream()
-            .map(PatientBgaRecord::getId)
-            .filter(id -> id != null)
-            .toList();
-        if (recordIds.isEmpty()) return Map.of();
-        return detailRepo.findByRecordIdInAndIsDeletedFalse(recordIds).stream()
-            .collect(Collectors.groupingBy(
-                PatientBgaRecordDetail::getRecordId,
-                LinkedHashMap::new,
-                Collectors.toList()
-            ));
-    }
-
     private Map<String, Integer> bgaParamOrder(String deptId) {
         return bgaParamRepo.findByDeptIdAndIsDeletedFalseOrderByDisplayOrder(deptId).stream()
             .filter(param -> !StrUtils.isBlank(param.getMonitoringParamCode()))
@@ -245,9 +228,7 @@ public class PatientBgaRecordsDataSourceHandler extends AbstractJfkDataSourceHan
         if (!StrUtils.isBlank(detail.getParamValueStr())) {
             return detail.getParamValueStr();
         }
-        if (StrUtils.isBlank(detail.getParamValue())) {
-            return "";
-        }
+        // 默认数值 0 的 PB 编码是空串，缺失或损坏的值由解码器识别。
         GenericValuePB value = ProtoUtils.decodeGenericValue(detail.getParamValue());
         if (value == null) {
             return "";
@@ -388,8 +369,7 @@ public class PatientBgaRecordsDataSourceHandler extends AbstractJfkDataSourceHan
     private static final double DEFAULT_FONT_SIZE = 8d;
     private static final DateTimeFormatter DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd H:mm");
 
-    private final PatientBgaRecordRepository recordRepo;
-    private final PatientBgaRecordDetailRepository detailRepo;
+    private final BgaReader bgaReader;
     private final BgaParamRepository bgaParamRepo;
     private final DeptMonMetaReader deptMonMetaReader;
     private final ConfigProtoService configProtoService;

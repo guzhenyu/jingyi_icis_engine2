@@ -1,7 +1,11 @@
 package com.jingyicare.jingyi_icis_engine.entity.monitorings;
 
 import java.time.LocalDateTime;
+
 import jakarta.persistence.*;
+
+import org.hibernate.annotations.ColumnDefault;
+
 import lombok.*;
 
 @Data
@@ -46,6 +50,12 @@ public class PatientBgaRecord {
 
     @Column(name = "raw_record_id")
     private Long rawRecordId;
+
+    // 观察记录由多个参数聚合，没有可写入 raw_record_id 的单一来源 ID。
+    @Builder.Default
+    @ColumnDefault("false")
+    @Column(name = "from_monitoring", nullable = false)
+    private Boolean fromMonitoring = false;
 
     @Column(name = "is_deleted", nullable = false)
     private Boolean isDeleted;

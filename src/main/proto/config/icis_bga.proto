@@ -52,6 +52,13 @@ message RawBgaRecordPB {
     repeated RawBgaRecordDetailsPB details = 4; // 血气分析原始数据
 }
 
+// 科室血气同步来源，存入 dept_system_settings，function_id = 16。
+message BgaSyncSourcePB {
+    // 未指定来源与显式选择观察记录必须可区分。
+    optional bool from_lis = 1; // true 取 LIS，false 取 patient_monitoring_records
+    int32 category_id = 2; // 仅观察记录需要指定血气类别，LIS 使用科室项目映射
+}
+
 message BgaConfigPB {
     BgaEnums enums = 1;
     repeated string bga_param_code = 2;

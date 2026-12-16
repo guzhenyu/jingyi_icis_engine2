@@ -4350,6 +4350,25 @@ message GetBgaParamsResp {
     repeated BgaParamPB param = 2; // 监测参数列表
 }
 
+// /api/bga/getbgasyncsource
+message GetBgaSyncSourceReq {
+    string dept_id = 1;
+}
+
+message GetBgaSyncSourceResp {
+    shared.ReturnCode rt = 1;
+    // 未保存时，有有效映射则返回 LIS，缺少映射时不设置 source。
+    config.BgaSyncSourcePB source = 2;
+    bool configured = 3; // 仅科室已显式保存时为 true
+    bool lis_mapping_ready = 4; // 科室同时具备有效项目和结果映射，可先保存 LIS 后补齐映射
+}
+
+// /api/bga/savebgasyncsource，返回 shared.GenericResp
+message SaveBgaSyncSourceReq {
+    string dept_id = 1;
+    config.BgaSyncSourcePB source = 2;
+}
+
 /*
  * /api/bga/savebgaparam
  * input: SaveBgaParamReq
@@ -4410,6 +4429,8 @@ message GetPatientBgaRecordsReq {
 message GetPatientBgaRecordsResp {
     shared.ReturnCode rt = 1;
     repeated config.PatientBgaRecordPB record = 2; // 病人血气记录列表
+    repeated string sync_warning = 3; // 本次同步保留的历史冲突提示
+    map<int64, string> review_version = 4; // 主记录 ID 对应的页面所见版本，包含活动明细
 }
 
 /*
@@ -4449,6 +4470,7 @@ message DeletePatientBgaRecordReq {
 message ReviewPatientBgaRecordsReq {
     repeated int64 id = 1; // 病人血气记录ID列表
     string review_time_iso8601 = 2; // 审核时间 (ISO 8601 UTC)
+    map<int64, string> expected_version = 3; // 选中记录的原页面版本，按主记录 ID 提交
 }
 
 /******************************************************************************

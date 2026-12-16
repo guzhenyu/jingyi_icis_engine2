@@ -29,8 +29,6 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientBgaRecordDetailRepository;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientBgaRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.nursingrecords.NursingRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patientshifts.PatientShiftRecordRepository;
@@ -39,6 +37,7 @@ import com.jingyicare.jingyi_icis_engine.repository.scores.PatientScoreRepositor
 import com.jingyicare.jingyi_icis_engine.repository.tubes.*;
 import com.jingyicare.jingyi_icis_engine.repository.users.AccountRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaReader;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
@@ -87,8 +86,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         @Autowired MedicationOrderGroupRepository medOrderGroupRepo,
         @Autowired AdministrationReader administrationReader,
         @Autowired MedicationIntakeService medMonitoringService,
-        @Autowired PatientBgaRecordRepository pbgarRepo,
-        @Autowired PatientBgaRecordDetailRepository pbgardRepo,
+        @Autowired BgaReader bgaReader,
         @Autowired SettingsStore settingsStore,
         @Autowired MedicationOrderRules medicationOrderRules,
         @Autowired PatientSettingsRepository patientSettingsRepository
@@ -115,8 +113,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         this.medOrderGroupRepo = medOrderGroupRepo;
         this.administrationReader = administrationReader;
         this.medMonitoringService = medMonitoringService;
-        this.pbgarRepo = pbgarRepo;
-        this.pbgardRepo = pbgardRepo;
+        this.bgaReader = bgaReader;
         this.settingsStore = settingsStore;
         this.medicationOrderRules = medicationOrderRules;
         this.patientSettingsRepository = patientSettingsRepository;
@@ -417,39 +414,20 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     private void collectBgaRows(
         Map<LocalDateTime, MinuteBucket> buckets, Long pid, LocalDateTime startUtc, LocalDateTime endUtc
     ) {
-        List<PatientBgaRecord> bgaRecords = pbgarRepo
-            .findByPidAndEffectiveTimeGreaterThanEqualAndEffectiveTimeLessThanAndIsDeletedFalseOrderByEffectiveTimeAsc(
-                pid, startUtc, endUtc
-            );
-        if (bgaRecords == null || bgaRecords.isEmpty()) return;
-
-        List<Long> bgaIds = bgaRecords.stream()
-            .map(PatientBgaRecord::getId)
-            .filter(Objects::nonNull)
-            .toList();
-        if (bgaIds.isEmpty()) return;
-
-        Map<Long, List<PatientBgaRecordDetail>> bgaDetailsMap = pbgardRepo.findByRecordIdInAndIsDeletedFalse(bgaIds)
-            .stream()
-            .sorted(Comparator.comparing(PatientBgaRecordDetail::getId, Comparator.nullsLast(Long::compareTo)))
-            .collect(Collectors.groupingBy(PatientBgaRecordDetail::getRecordId));
-
-        for (PatientBgaRecord bgaRecord : bgaRecords) {
+        BgaReader.Report report = bgaReader.readReport(pid, startUtc, endUtc);
+        for (PatientBgaRecord bgaRecord : report.records()) {
             if (bgaRecord.getEffectiveTime() == null) continue;
-            List<PatientBgaRecordDetail> details = bgaDetailsMap.get(bgaRecord.getId());
+            List<PatientBgaRecordDetail> details = report.detailsByRecord().get(bgaRecord.getId());
             if (details == null || details.isEmpty()) continue;
-            MinuteBucket bucket = buckets.computeIfAbsent(truncateToMinute(bgaRecord.getEffectiveTime()), MinuteBucket::new);
+            MinuteBucket bucket = buckets.computeIfAbsent(
+                truncateToMinute(bgaRecord.getEffectiveTime()), MinuteBucket::new);
             for (PatientBgaRecordDetail detail : details) {
-                if (detail == null ||
-                    StrUtils.isBlank(detail.getMonitoringParamCode()) ||
-                    StrUtils.isBlank(detail.getParamValue())
-                ) {
-                    continue;
-                }
+                if (detail == null || StrUtils.isBlank(detail.getMonitoringParamCode())) continue;
+                // 数值 0 的 GenericValuePB 编码为空串，解码失败的值才跳过。
                 GenericValuePB value = ProtoUtils.decodeGenericValue(detail.getParamValue());
                 if (value == null) continue;
-                bucket.bgaValuesByCode.computeIfAbsent(detail.getMonitoringParamCode(), k -> new ArrayList<>())
-                    .add(value);
+                bucket.bgaValuesByCode.computeIfAbsent(
+                    detail.getMonitoringParamCode(), k -> new ArrayList<>()).add(value);
             }
         }
     }
@@ -1687,8 +1665,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     private final MedicationOrderGroupRepository medOrderGroupRepo;
     private final AdministrationReader administrationReader;
     private final MedicationIntakeService medMonitoringService;
-    private final PatientBgaRecordRepository pbgarRepo;
-    private final PatientBgaRecordDetailRepository pbgardRepo;
+    private final BgaReader bgaReader;
     private final SettingsStore settingsStore;
     private final MedicationOrderRules medicationOrderRules;
     private final PatientSettingsRepository patientSettingsRepository;

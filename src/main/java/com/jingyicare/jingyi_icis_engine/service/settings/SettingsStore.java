@@ -18,6 +18,7 @@ import com.jingyicare.jingyi_icis_engine.entity.settings.DeptSystemSettings;
 import com.jingyicare.jingyi_icis_engine.entity.settings.DeptSystemSettingsId;
 import com.jingyicare.jingyi_icis_engine.entity.settings.SystemSettings;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaSyncSourcePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.DeptMonitoringSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderConfigPB;
@@ -70,6 +71,7 @@ public class SettingsStore {
     public static final int GET_ARCHIVE_CONFIG = SystemSettingFunctionId.GET_ARCHIVE_CONFIG_VALUE;
     public static final int GET_NURSING_ORDER_SETTINGS =
         SystemSettingFunctionId.GET_NURSING_ORDER_SETTINGS_VALUE;
+    public static final int GET_BGA_SYNC_SOURCE = SystemSettingFunctionId.GET_BGA_SYNC_SOURCE_VALUE;
 
     public SettingsStore(
         DeptSystemSettingsRepository deptSettingsRepo,
@@ -199,6 +201,32 @@ public class SettingsStore {
     ) {
         saveDeptSettings(deptId, GET_NURSING_ORDER_SETTINGS, settings, modifiedBy,
             ProtoUtils::encodeNursingOrderSettings);
+    }
+
+    /** 仅返回科室已保存的来源。缺行返回 null，由血气模块根据活动映射推断默认值。 */
+    public BgaSyncSourcePB getBgaSyncSourcePB(String deptId) {
+        BgaSyncSourcePB source = getDeptSettings(
+            deptId, GET_BGA_SYNC_SOURCE, ProtoUtils::decodeBgaSyncSource);
+        if (source != null && !validBgaSource(source)) {
+            throw new DecodeException(deptId, GET_BGA_SYNC_SOURCE);
+        }
+        return source;
+    }
+
+    /** 调用方持有科室来源锁，并校验观察模式所选类别在当前字典中有效。 */
+    public void saveBgaSyncSourcePB(String deptId, BgaSyncSourcePB source, String modifiedBy) {
+        if (!validBgaSource(source)) {
+            throw new IllegalArgumentException("血气来源未指定或观察记录缺少类别");
+        }
+        BgaSyncSourcePB saved = source.getFromLis()
+            ? source.toBuilder().clearCategoryId().build() : source;
+        saveDeptSettings(deptId, GET_BGA_SYNC_SOURCE, saved, modifiedBy,
+            ProtoUtils::encodeBgaSyncSource);
+    }
+
+    private static boolean validBgaSource(BgaSyncSourcePB source) {
+        return source != null && source.hasFromLis()
+            && (source.getFromLis() || source.getCategoryId() > 0);
     }
 
     public DeptMonitoringSettingsPB getDeptMonitoringSettingsPB(String deptId) {

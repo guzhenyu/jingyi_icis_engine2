@@ -41,10 +41,9 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TypeEnumPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.BgaParamRepository;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientBgaRecordDetailRepository;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientBgaRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.users.AccountRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaReader;
 import com.jingyicare.jingyi_icis_engine.service.ca.CaSignatureImageService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
@@ -77,22 +76,24 @@ public class PatientBgaRecordsDataSourceHandlerTests {
         LocalDateTime monStartUtc = LocalDateTime.of(2026, 4, 15, 23, 0);
         LocalDateTime monEndUtc = LocalDateTime.of(2026, 4, 16, 23, 0);
         PatientBgaRecord record = record(101L, 9, "备用血气", LocalDateTime.of(2026, 4, 16, 0, 20));
-        when(ctx.recordRepo
-            .findByPidAndEffectiveTimeGreaterThanEqualAndEffectiveTimeLessThanAndIsDeletedFalseOrderByEffectiveTimeAsc(
-                10001L, monStartUtc, monEndUtc))
-            .thenReturn(List.of(record));
-        when(ctx.detailRepo.findByRecordIdInAndIsDeletedFalse(List.of(101L))).thenReturn(List.of(
+        List<PatientBgaRecordDetail> details = List.of(
             detail(10L, 101L, "bga_ph", "7.35", ""),
             detail(11L, 101L, "bga_po2", "", encodedIntValue(86)),
-            detail(12L, 101L, "missing", "ignored", "")
-        ));
+            detail(12L, 101L, "missing", "ignored", ""),
+            detail(13L, 101L, "bga_lac", "", encodedIntValue(0)),
+            detail(14L, 101L, "bga_bad", "", "!")
+        );
+        when(ctx.reader.readReport(10001L, monStartUtc, monEndUtc))
+            .thenReturn(new BgaReader.Report(List.of(record), Map.of(101L, details)));
         when(ctx.bgaParamRepo.findByDeptIdAndIsDeletedFalseOrderByDisplayOrder("patient-dept")).thenReturn(List.of(
             bgaParam("bga_po2", 1),
             bgaParam("bga_ph", 2)
         ));
         when(ctx.deptMonMetaReader.getMonitoringParams("patient-dept")).thenReturn(Map.of(
             "bga_ph", param("bga_ph", "pH", valueMeta(TypeEnumPB.STRING)),
-            "bga_po2", param("bga_po2", "氧分压", valueMeta(TypeEnumPB.INT32))
+            "bga_po2", param("bga_po2", "氧分压", valueMeta(TypeEnumPB.INT32)),
+            "bga_lac", param("bga_lac", "乳酸", valueMeta(TypeEnumPB.INT32)),
+            "bga_bad", param("bga_bad", "损坏", valueMeta(TypeEnumPB.INT32))
         ));
         when(ctx.accountRepo.findByIdInAndIsDeletedFalse(any())).thenReturn(List.of(
             account(101L, "张护士", SIGNATURE_PNG),
@@ -105,13 +106,12 @@ public class PatientBgaRecordsDataSourceHandlerTests {
         Map<String, List<List<String>>> output = toOutputMap(result.getSecond());
         assertThat(output.get("date_str")).containsExactly(List.of("2026-04-16 8:20"));
         assertThat(output.get("category_name")).containsExactly(List.of("备用血气"));
-        assertThat(output.get("bga_details")).containsExactly(List.of("氧分压: 86; pH: 7.35"));
+        assertThat(output.get("bga_details"))
+            .containsExactly(List.of("氧分压: 86; pH: 7.35; 乳酸: 0"));
         assertThat(output.get("recorded_by")).containsExactly(List.of(SIGNATURE_PNG));
         assertThat(output.get("reviewed_by")).containsExactly(List.of(SIGNATURE_PNG));
 
-        verify(ctx.recordRepo)
-            .findByPidAndEffectiveTimeGreaterThanEqualAndEffectiveTimeLessThanAndIsDeletedFalseOrderByEffectiveTimeAsc(
-                10001L, monStartUtc, monEndUtc);
+        verify(ctx.reader).readReport(10001L, monStartUtc, monEndUtc);
 
         verifyNoInteractions(ctx.ca);
         when(ctx.ca.getPng(102L)).thenReturn(
@@ -140,10 +140,8 @@ public class PatientBgaRecordsDataSourceHandlerTests {
                 .effectiveTime(LocalDateTime.of(2026, 4, 1, 0, 0))
                 .isDeleted(false)
                 .build()));
-        when(ctx.recordRepo
-            .findByPidAndEffectiveTimeGreaterThanEqualAndEffectiveTimeLessThanAndIsDeletedFalseOrderByEffectiveTimeAsc(
-                eq(10001L), any(LocalDateTime.class), any(LocalDateTime.class)))
-            .thenReturn(List.of());
+        when(ctx.reader.readReport(eq(10001L), any(LocalDateTime.class), any(LocalDateTime.class)))
+            .thenReturn(new BgaReader.Report(List.of(), Map.of()));
         when(ctx.bgaParamRepo.findByDeptIdAndIsDeletedFalseOrderByDisplayOrder("patient-dept")).thenReturn(List.of());
         when(ctx.deptMonMetaReader.getMonitoringParams("patient-dept")).thenReturn(Map.of());
 
@@ -288,8 +286,7 @@ public class PatientBgaRecordsDataSourceHandlerTests {
         private final JfkDataSourceSupport support = mock(JfkDataSourceSupport.class);
         private final PatientReader patientReader = mock(PatientReader.class);
         private final StatsDayConfigReader statsDayConfigReader = mock(StatsDayConfigReader.class);
-        private final PatientBgaRecordRepository recordRepo = mock(PatientBgaRecordRepository.class);
-        private final PatientBgaRecordDetailRepository detailRepo = mock(PatientBgaRecordDetailRepository.class);
+        private final BgaReader reader = mock(BgaReader.class);
         private final BgaParamRepository bgaParamRepo = mock(BgaParamRepository.class);
         private final DeptMonMetaReader deptMonMetaReader = mock(DeptMonMetaReader.class);
         private final ConfigProtoService configProtoService = mock(ConfigProtoService.class);
@@ -327,8 +324,7 @@ public class PatientBgaRecordsDataSourceHandlerTests {
         private PatientBgaRecordsDataSourceHandler handler() {
             return new PatientBgaRecordsDataSourceHandler(
                 support,
-                recordRepo,
-                detailRepo,
+                reader,
                 bgaParamRepo,
                 deptMonMetaReader,
                 configProtoService,

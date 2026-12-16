@@ -21,6 +21,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 
 import com.jingyicare.jingyi_icis_engine.entity.settings.SystemSettings;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaSyncSourcePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.DeptMonitoringSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingRecord.NursingRecordSettingsPB;
@@ -65,6 +66,62 @@ class SettingsStoreTests extends TestsBase {
                     LockKeys.systemSettings(SettingsStore.GET_APP_LOGO));
             }
         }
+    }
+
+    @Test
+    void distinguishesMissingSourceFromExplicitObservationAndLisByDepartment() {
+        int function = SettingsStore.GET_BGA_SYNC_SOURCE;
+        assertThat(function).isEqualTo(16);
+        assertThat(store.getBgaSyncSourcePB(DEPT)).isNull();
+        assertThat(store.hasDeptSettings(DEPT, function)).isFalse();
+        BgaSyncSourcePB observation = BgaSyncSourcePB.newBuilder()
+            .setFromLis(false).setCategoryId(2).build();
+        List<String> keys = List.of(LockKeys.bgaSyncSource(DEPT));
+        lockExecutor.execute(keys, () -> {
+            store.saveBgaSyncSourcePB(DEPT, observation, "first-user");
+            return null;
+        });
+        assertThat(store.getBgaSyncSourcePB(DEPT)).isEqualTo(observation);
+        assertThat(store.getBgaSyncSourcePB(OTHER_DEPT)).isNull();
+
+        lockExecutor.execute(keys, () -> {
+            store.saveBgaSyncSourcePB(DEPT, observation.toBuilder().setFromLis(true).build(),
+                "second-user");
+            return null;
+        });
+        assertThat(store.getBgaSyncSourcePB(DEPT))
+            .isEqualTo(BgaSyncSourcePB.newBuilder().setFromLis(true).build());
+        assertThat(jdbcTemplate.queryForObject("""
+            SELECT modified_by FROM dept_system_settings WHERE dept_id = ? AND function_id = ?
+            """, String.class, DEPT, function)).isEqualTo("second-user");
+    }
+
+    @Test
+    void rejectsIncompleteSettingsAndNeverDefaultsCorruptedSource() {
+        BgaSyncSourcePB missingFlag = BgaSyncSourcePB.newBuilder().setCategoryId(1).build();
+        BgaSyncSourcePB missingCategory = BgaSyncSourcePB.newBuilder().setFromLis(false).build();
+        for (BgaSyncSourcePB invalid : List.of(missingFlag, missingCategory)) {
+            assertThatThrownBy(() -> lockExecutor.execute(List.of(LockKeys.bgaSyncSource(DEPT)),
+                () -> {
+                    store.saveBgaSyncSourcePB(DEPT, invalid, "first-user");
+                    return null;
+                })).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThat(departmentSettingCount()).isZero();
+        jdbcTemplate.update("""
+            INSERT INTO dept_system_settings
+                (dept_id, function_id, settings_pb, modified_at, modified_by)
+            VALUES (?, ?, ?, ?, ?)
+            """, DEPT, SettingsStore.GET_BGA_SYNC_SOURCE,
+            ProtoUtils.encodeBgaSyncSource(missingFlag), LocalDateTime.now(), "previous-user");
+        assertThatThrownBy(() -> store.getBgaSyncSourcePB(DEPT))
+            .isInstanceOf(SettingsStore.DecodeException.class);
+        jdbcTemplate.update("""
+            UPDATE dept_system_settings SET settings_pb = 'broken!'
+            WHERE dept_id = ? AND function_id = ?
+            """, DEPT, SettingsStore.GET_BGA_SYNC_SOURCE);
+        assertThatThrownBy(() -> store.getBgaSyncSourcePB(DEPT))
+            .isInstanceOf(SettingsStore.DecodeException.class);
     }
 
     @Test

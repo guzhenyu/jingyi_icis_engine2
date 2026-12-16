@@ -1367,6 +1367,16 @@ public class IcisController {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.deleteVtePaduaScore(deleteVtePaduaScoreReqJson)));
     }
 
+    @PostMapping("/bga/getbgasyncsource")
+    public ResponseEntity<String> getBgaSyncSource(@RequestBody String request) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.getBgaSyncSource(request)));
+    }
+
+    @PostMapping("/bga/savebgasyncsource")
+    public ResponseEntity<String> saveBgaSyncSource(@RequestBody String request) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.saveBgaSyncSource(request)));
+    }
+
     @PostMapping("/bga/getbgaparams")
     public ResponseEntity<String> getBgaParams(@RequestBody String getBgaParamsReqJson) {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.getBgaParams(getBgaParamsReqJson)));

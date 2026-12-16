@@ -1,5 +1,6 @@
 syntax = "proto3";
 
+import "config/icis_bga.proto";
 import "config/icis_lis.proto";
 import "config/icis_monitoring.proto";
 import "config/icis_nursing_record.proto";
@@ -8,7 +9,7 @@ import "config/orders/icis_medication.proto";
 
 package com.jingyicare.jingyi_icis_engine.proto.config;
 
-// next id: 29
+// next id: 32
 // lma = last_modified_at
 // sa = snapshot_at
 message PatientSnapshotPB {
@@ -59,6 +60,11 @@ message PatientSnapshotPB {
     repeated PatientLisItemPB lis_items = 26;
     string lis_item_lma_iso8601 = 27;
     string lis_item_sa_iso8601 = 28;  // 刷新成功但没有符合条件的报告时也设置。
+
+    // 已落库血气按检测分钟归入监测统计日 [start, end)，保留原值和原文。
+    repeated PatientBgaRecordPB bga_records = 29;
+    string bga_record_lma_iso8601 = 30;
+    string bga_record_sa_iso8601 = 31;  // 空日刷新成功也设置。
 }
 
 // next id: 12

@@ -1,0 +1,109 @@
+package com.jingyicare.jingyi_icis_engine.service.bga.records;
+
+import java.time.LocalDateTime;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import org.springframework.stereotype.Service;
+
+import lombok.RequiredArgsConstructor;
+
+import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecord;
+import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecordDetail;
+import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.PatientBgaRecordPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TimedGenericValuePB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
+import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientBgaQueries;
+import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientBgaRecordDetailRepository;
+import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientBgaRecordRepository;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
+import com.jingyicare.jingyi_icis_engine.utils.Pair;
+
+/** 仅读已保存的主记录和明细，沿用调用方的事务。同步和补录由页面入口组织。 */
+@Service
+@RequiredArgsConstructor
+public class BgaReader {
+    /** 页面入口传入从起始分钟到结束分钟最后一微秒的闭区间。 */
+    public List<PatientBgaRecord> pageRecords(
+        long pid, LocalDateTime start, LocalDateTime end
+    ) {
+        return records.findByPidAndEffectiveTimeBetweenAndIsDeletedFalse(pid, start, end);
+    }
+
+    /** 同分钟的历史记录逐条展示，明细始终按主记录 ID 关联。 */
+    public List<PatientBgaRecordPB> toPage(String deptId, List<PatientBgaRecord> page) {
+        if (page.isEmpty()) return List.of();
+        Map<Long, List<PatientBgaRecordDetail>> byRecord = detailsByRecord(page);
+        Set<String> codes = byRecord.values().stream().flatMap(List::stream)
+            .map(PatientBgaRecordDetail::getMonitoringParamCode).collect(Collectors.toSet());
+        Map<String, MonitoringParamPB> params = metadata.getMonitoringParams(deptId, codes);
+        return page.stream()
+            .sorted(Comparator.comparing(PatientBgaRecord::getEffectiveTime).reversed()
+                .thenComparing(PatientBgaRecord::getId))
+            .map(record -> BgaMapper.toPatientBgaRecordPB(record,
+                byRecord.getOrDefault(record.getId(), List.of()), params, config.getZoneId()))
+            .toList();
+    }
+
+    public Map<Long, List<PatientBgaRecordDetail>> detailsByRecord(List<PatientBgaRecord> page) {
+        if (page.isEmpty()) return Map.of();
+        List<Long> ids = page.stream().map(PatientBgaRecord::getId).toList();
+        Map<Long, List<PatientBgaRecordDetail>> byRecord = details
+            .findByRecordIdInAndIsDeletedFalse(ids).stream()
+            .collect(Collectors.groupingBy(PatientBgaRecordDetail::getRecordId));
+        byRecord.values().forEach(group ->
+            group.sort(Comparator.comparing(PatientBgaRecordDetail::getId)));
+        return byRecord;
+    }
+
+    /** 评分只取动脉血，沿用精确的左闭右开窗口及保存时的原文。 */
+    public Pair<ValueMetaPB, List<TimedGenericValuePB>> fetchArterialBgaRecords(
+        Long pid, String deptId, String bgaCode, LocalDateTime start, LocalDateTime end
+    ) {
+        MonitoringParamPB param = metadata.getMonitoringParam(deptId, bgaCode);
+        if (param == null) return null;
+        List<TimedGenericValuePB> values = queries.arterial(pid, bgaCode, start, end,
+            rs -> BgaMapper.toTimedGenericValues(rs, config.getZoneId()));
+        return new Pair<>(param.getValueMeta(), values);
+    }
+
+    /** 报表仍需账号解析签名。主表与明细来自同一条 SQL，保留原始时间与原值。 */
+    public record Report(
+        List<PatientBgaRecord> records,
+        Map<Long, List<PatientBgaRecordDetail>> detailsByRecord
+    ) {}
+
+    /** 休宁护理单、紧凑报表按各自的左闭右开时间窗读取。 */
+    public Report readReport(long pid, LocalDateTime start, LocalDateTime end) {
+        return queries.report(pid, start, end, false, BgaMapper::toReport);
+    }
+
+    /** 安徽二院护理单由调用方传入班次起点加一分钟后的闭区间。 */
+    public Report readReportInclusive(long pid, LocalDateTime start, LocalDateTime end) {
+        return queries.report(pid, start, end, true, BgaMapper::toReport);
+    }
+
+    /** 每个监测日使用独立的半开窗口，空日也返回空列表，重叠窗口各自保留结果。 */
+    public Map<StatsDayWindow, List<PatientBgaRecordPB>> readSnapshots(
+        long pid, List<StatsDayWindow> windows
+    ) {
+        if (windows.isEmpty()) return Map.of();
+        List<StatsDayWindow> days = windows.stream().distinct().toList();
+        return queries.snapshot(pid,
+            days.stream().map(StatsDayWindow::monitoringStartUtc).toList(),
+            days.stream().map(StatsDayWindow::monitoringEndUtc).toList(),
+            rs -> BgaMapper.toDailyRecords(rs, days));
+    }
+
+    private final Config config;
+    private final DeptMonMetaReader metadata;
+    private final PatientBgaRecordRepository records;
+    private final PatientBgaRecordDetailRepository details;
+    private final PatientBgaQueries queries;
+}

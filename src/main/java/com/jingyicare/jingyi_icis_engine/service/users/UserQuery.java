@@ -135,9 +135,14 @@ public class UserQuery {
 
     public boolean canCurrentUserAccessDept(String deptId) {
         if (StrUtils.isBlank(deptId)) return false;
-        CurrentAccount account = getCurrentAccount();
-        return account != null && (ADMIN_ACCOUNT_ID.equals(account.rbacAcctId())
-            || accountBelongsToDept(account.rbacAcctId(), deptId));
+        return canAccessDept(getCurrentAccount(), deptId);
+    }
+
+    // 已经为审计取得登录账号时，复用同一账号校验科室归属。
+    public boolean canAccessDept(CurrentAccount account, String deptId) {
+        if (account == null || StrUtils.isBlank(deptId)) return false;
+        return ADMIN_ACCOUNT_ID.equals(account.rbacAcctId())
+            || accountBelongsToDept(account.rbacAcctId(), deptId);
     }
 
     public boolean accountBelongsToDept(String accountId, String deptId) {

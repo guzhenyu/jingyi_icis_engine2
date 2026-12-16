@@ -3434,6 +3434,7 @@ CREATE TABLE patient_bga_records (
 
     effective_time TIMESTAMP NOT NULL, -- 检测时间
     raw_record_id BIGINT, -- 原始记录ID，关联到raw_bga_records.id
+    from_monitoring BOOLEAN NOT NULL DEFAULT FALSE, -- 是否由患者观察记录同步生成
 
     is_deleted BOOLEAN NOT NULL DEFAULT false, -- 是否已删除
     deleted_by VARCHAR(255), -- 删除人账号
@@ -3462,8 +3463,9 @@ COMMENT ON COLUMN patient_bga_records.recorded_by IS '记录人账号';
 COMMENT ON COLUMN patient_bga_records.recorded_by_account_name IS '记录人姓名';
 COMMENT ON COLUMN patient_bga_records.recorded_at IS '记录时间';
 
-COMMENT ON COLUMN patient_bga_records.effective_time IS '检测时间';
+COMMENT ON COLUMN patient_bga_records.effective_time IS '血气检测分钟，保留历史记录原有秒值';
 COMMENT ON COLUMN patient_bga_records.raw_record_id IS '原始记录ID，关联到raw_bga_records.id';
+COMMENT ON COLUMN patient_bga_records.from_monitoring IS '是否由患者观察记录同步生成';
 
 COMMENT ON COLUMN patient_bga_records.is_deleted IS '是否已删除';
 COMMENT ON COLUMN patient_bga_records.deleted_by IS '删除人账号';
