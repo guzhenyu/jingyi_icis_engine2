@@ -72,6 +72,19 @@ public final class PatientBgaRecordJdbc {
             """, rs -> rs.next() ? rs.getLong(1) : null, recordId);
     }
 
+    // 同时核对记录归属和患者当前科室。转科后不能按历史记录的旧科室放行参数。
+    public static String findEditDepartment(
+        JdbcTemplate jdbc, long recordId, long pid, boolean forShare
+    ) {
+        String sql = """
+            SELECT p.dept_id FROM patient_bga_records r
+            JOIN patient_records p ON p.id = r.pid
+            WHERE r.id = ? AND r.pid = ? AND NOT r.is_deleted
+            """;
+        if (forShare) sql += " FOR SHARE OF p";
+        return jdbc.query(sql, rs -> rs.next() ? rs.getString(1) : null, recordId, pid);
+    }
+
     // 先轻量预读。拿齐各患者业务锁后按 ID 顺序锁定活动行，复查归属直到本批提交。
     public static Map<Long, Long> findActiveOwners(
         JdbcTemplate jdbc, List<Long> ids, boolean forUpdate

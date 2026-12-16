@@ -24,8 +24,15 @@ public interface SnapshotModule {
 
     Kind kind();
 
-    /** 一次读取同一患者多个统计日时，可绑定本次共享的只读数据。 */
-    default SnapshotModule forBatch(long pid, String deptId, List<StatsDayWindow> windows) {
+    /** 身份不匹配时传入空消息并强刷，禁止模块读取其他患者的缓存。 */
+    record Day(Context context, PatientSnapshotPB saved, boolean refreshAll) {
+        public StatsDayWindow window() {
+            return context.window();
+        }
+    }
+
+    /** 同一患者的非空批次。模块可根据缓存状态只预取本次缺失的日期。 */
+    default SnapshotModule forBatch(List<Day> days) {
         return this;
     }
 

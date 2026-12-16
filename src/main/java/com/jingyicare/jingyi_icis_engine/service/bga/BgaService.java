@@ -126,8 +126,13 @@ public class BgaService {
         PatientBgaRecordPB input = req.getRecord();
         if (input.getPid() <= 0) return response(StatusCode.PATIENT_NOT_FOUND);
         LocalDateTime time = BgaMinute.parse(input.getEffectiveTimeIso8601());
-        StatusCode result = locks.byId(input.getId(),
-            pid -> writer.update(input, pid, time, account), null);
+        StatusCode result = locks.edit(input.getId(), input.getPid(), input.getBgaResultCount() > 0,
+            () -> writer.update(input, time, account), null);
+        if (result == StatusCode.UNEXPECTED_BGA_PARAM_CODE) {
+            return ReturnCodeUtils.genericResponse(ReturnCodeUtils.getReturnCode(
+                config.getConfig().getText().getStatusCodeMsgList(), result,
+                "包含当前科室不可编辑的血气参数，本次未保存。请重新加载页面后核对"));
+        }
         if (result != null) return response(result);
         if (patients.findById(input.getPid()).isEmpty()) {
             return response(StatusCode.PATIENT_NOT_FOUND);

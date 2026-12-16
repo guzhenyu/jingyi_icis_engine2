@@ -238,11 +238,6 @@ public class SnapshotService {
                 if (!valid) row.setSnapshotAt(null);
                 for (Kind kind : kinds) {
                     SnapshotModule module = modules.get(kind);
-                    // 血气阶段 3 只标记变更。阶段 5 注册刷新模块后由模块维护本字段。
-                    if (kind == Kind.BGA_RECORD && module == null) {
-                        builder.setBgaRecordLmaIso8601(modifiedIso);
-                        continue;
-                    }
                     String stamp = kind == Kind.MEDICATION_EXECUTION
                         ? TimeUtils.toIso8601StringWithNanos(modifiedAt, "UTC") : modifiedIso;
                     Objects.requireNonNull(module, "snapshot module").markModified(builder, stamp);
@@ -308,36 +303,46 @@ public class SnapshotService {
         List<LocalDate> dates = windows.stream().map(StatsDayWindow::dayMidnightUtc)
             .map(time -> TimeUtils.getLocalDateTimeFromUtc(time, zoneId).toLocalDate()).toList();
         Map<LocalDate, PatientSnapshot> existing = loadSnapshots(pid, dates);
-        List<SnapshotModule> patientModules = modules.values().stream()
-            .map(module -> module.forBatch(pid, deptId, windows)).toList();
-        List<PatientSnapshot> updates = new ArrayList<>();
-        List<PatientSnapshotPB> result = new ArrayList<>();
+        List<SnapshotModule.Day> days = new ArrayList<>();
         for (int i = 0; i < dates.size(); i++) {
             LocalDate date = dates.get(i);
             StatsDayWindow window = windows.get(i);
-            PatientSnapshot row = existing.getOrDefault(date, newSnapshot(pid, date));
+            PatientSnapshot row = existing.computeIfAbsent(date, key -> newSnapshot(pid, key));
             PatientSnapshotPB pb = ProtoUtils.decodePatientSnapshot(row.getPayload());
             boolean valid = matchesIdentity(pb, pid, date);
             boolean refreshAll = forceRefresh || row.getSnapshotAt() == null || !valid
                 || !matchesWindow(pb, window);
             // 身份正确时保留其他模块和未知字段；不复用错属患者或日期的内容。
-            PatientSnapshotPB.Builder builder = valid ? pb.toBuilder() : newPayload(pid, date);
             SnapshotModule.Context context = new SnapshotModule.Context(
                 pid, deptId, date, window, snapshotAt);
-            boolean refreshed = false;
+            days.add(new SnapshotModule.Day(context, valid ? pb : newPayload(pid, date).build(),
+                refreshAll));
+        }
+        List<SnapshotModule> patientModules = modules.values().stream()
+            .map(module -> module.forBatch(days)).toList();
+        List<PatientSnapshot> updates = new ArrayList<>();
+        List<PatientSnapshotPB> result = new ArrayList<>();
+        for (SnapshotModule.Day day : days) {
+            SnapshotModule.Context context = day.context();
+            PatientSnapshotPB.Builder builder = null;
             for (SnapshotModule module : patientModules) {
-                if (refreshAll || module.needsRefresh(context, pb)) {
+                if (day.refreshAll() || module.needsRefresh(context, day.saved())) {
+                    if (builder == null) builder = day.saved().toBuilder();
                     module.refresh(context, builder);
-                    refreshed = true;
                 }
             }
-            if (refreshed) {
-                updateWindow(builder.setPid(pid).setStatisticsDate(date.toString()), window);
-                row.setPayload(ProtoUtils.encodePatientSnapshot(builder.build()));
-                row.setSnapshotAt(snapshotAt);
-                updates.add(row);
+            if (builder == null) {
+                result.add(day.saved());
+                continue;
             }
-            result.add(builder.build());
+            LocalDate date = context.statisticsDate();
+            PatientSnapshot row = existing.get(date);
+            updateWindow(builder.setPid(pid).setStatisticsDate(date.toString()), day.window());
+            PatientSnapshotPB refreshed = builder.build();
+            row.setPayload(ProtoUtils.encodePatientSnapshot(refreshed));
+            row.setSnapshotAt(snapshotAt);
+            updates.add(row);
+            result.add(refreshed);
         }
         if (!updates.isEmpty()) snapshotRepo.saveAll(updates);
         return List.copyOf(result);

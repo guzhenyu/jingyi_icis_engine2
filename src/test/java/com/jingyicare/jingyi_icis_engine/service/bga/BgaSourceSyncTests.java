@@ -14,6 +14,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -33,6 +35,8 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaResultPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaSyncSourcePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.PatientBgaRecordPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TypeEnumPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
@@ -42,8 +46,10 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingService;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.testutils.ValueMetaTestUtils;
+import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
@@ -105,9 +111,10 @@ class BgaSourceSyncTests extends TestsBase {
         jdbc.update("DELETE FROM monitoring_params WHERE code IN (?, ?)", PH, LAC);
         jdbc.update("DELETE FROM dept_system_settings WHERE dept_id = ?", DEPT);
         jdbc.update("DELETE FROM rbac_departments WHERE dept_id = ?", DEPT);
-        jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?, ?, ?)",
+        jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?, ?, ?, ?)",
             LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid),
-            LockKeys.bgaParam(DEPT), LockKeys.bgaSyncSource(DEPT));
+            LockKeys.bgaParam(DEPT), LockKeys.bgaSyncSource(DEPT),
+            LockKeys.medicationOrderGroup(pid));
     }
 
     @Test
@@ -214,17 +221,151 @@ class BgaSourceSyncTests extends TestsBase {
     }
 
     @Test
+    void unchangedEditRetainsReviewSourceHistoryAndCachedRows() {
+        select(OBSERVATION);
+        observe(PH, TIME, single(7.4f), "07.400");
+        long id = onlyId(sync());
+        jdbc.update("UPDATE bga_params SET enabled = true WHERE dept_id = ?", DEPT);
+        jdbc.update("UPDATE patient_bga_records SET effective_time = ? WHERE id = ?",
+            TIME.plusSeconds(23), id);
+        review(request(TIME, false), id);
+        assertThat(snapshot().getBgaRecords(0).getReviewedAtIso8601()).isNotBlank();
+        List<String> before = state();
+
+        BgaResultPB same = BgaResultPB.newBuilder().setParamCode(PH)
+            .setValue(GenericValuePB.newBuilder().setFloatVal(7.4f)).build();
+        BgaResultPB absent = BgaResultPB.newBuilder().setParamCode(LAC).build();
+        update(id, StatusCode.OK);
+        update(id, StatusCode.OK, same, absent);
+        assertThat(state()).isEqualTo(before);
+
+        // 后续来源更正还能生效，已审核的历史行只在此时撤审。
+        observe(PH, TIME.plusSeconds(47), single(7.3f), "7.30");
+        GetPatientBgaRecordsResp corrected = sync();
+        assertThat(onlyId(corrected)).isEqualTo(id);
+        assertThat(corrected.getRecord(0).getBgaResult(0).getValue().getFloatVal())
+            .isEqualTo(7.3f);
+        assertImported(id, true);
+    }
+
+    @Test
+    void unchangedIncludedValueRetainsItsOriginalRowWhenAnotherValueIsAdded() {
+        select(OBSERVATION);
+        observe(LAC, TIME, single(0), "0.00");
+        long id = onlyId(sync());
+        jdbc.update("UPDATE bga_params SET enabled = true WHERE dept_id = ?", DEPT);
+        String before = lactateState(id);
+        BgaResultPB zero = BgaResultPB.newBuilder().setParamCode(LAC)
+            .setValue(GenericValuePB.getDefaultInstance()).build();
+        update(id, StatusCode.OK, zero, zero.toBuilder().setParamCode(PH).build());
+        assertThat(lactateState(id)).isEqualTo(before);
+        assertThat(request(TIME, false).getRecord(0).getBgaResultList())
+            .extracting(BgaResultPB::getParamCode).containsExactlyInAnyOrder(PH, LAC);
+    }
+
+    @Test
+    void hiddenChangesAndDuplicateCodesRejectTheWholeEditBeforeChangingSignedData() {
+        select(OBSERVATION);
+        observe(PH, TIME, single(7.4f), "7.40");
+        observe(LAC, TIME, single(0), "0.00");
+        GetPatientBgaRecordsResp page = sync();
+        long id = onlyId(page);
+        review(page, id);
+        assertThat(snapshot().getBgaRecords(0).getReviewedAtIso8601()).isNotBlank();
+        List<String> before = state();
+
+        BgaResultPB ph = BgaResultPB.newBuilder().setParamCode(PH)
+            .setValue(GenericValuePB.newBuilder().setFloatVal(7.5f)).build();
+        BgaResultPB lac = ph.toBuilder().setParamCode(LAC).build();
+        update(id, StatusCode.UNEXPECTED_BGA_PARAM_CODE, ph, lac);
+        assertThat(state()).isEqualTo(before);
+        update(id, StatusCode.UNEXPECTED_BGA_PARAM_CODE, ph, lac.toBuilder().clearValue().build());
+        assertThat(state()).isEqualTo(before);
+        update(id, StatusCode.INVALID_PARAM_VALUE, ph, ph.toBuilder().clearValue().build());
+        assertThat(state()).isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void editingAndClearingPhLeavesOmittedLactateUntouched(boolean damaged) {
+        select(OBSERVATION);
+        observe(PH, TIME, single(7.4f), "7.40");
+        String original = "0." + "0".repeat(253);
+        observe(LAC, TIME, single(0), original);
+        GetPatientBgaRecordsResp page = sync();
+        long id = onlyId(page);
+        if (damaged) {
+            // 模拟存量损坏明细，页面读不到，快照仍需保留 ID 和原文。
+            original = "𠮷".repeat(1024);
+            jdbc.update("""
+                UPDATE patient_bga_record_details SET param_value = '!', param_value_str = ?
+                WHERE record_id = ? AND monitoring_param_code = ?
+                """, original, id, LAC);
+            page = request(TIME, false);
+            assertThat(page.getRecord(0).getBgaResultList()).extracting(BgaResultPB::getParamCode)
+                .containsExactly(PH);
+        }
+        review(page, id);
+        BgaResultPB lac = snapshot().getBgaRecords(0).getBgaResultList().stream()
+            .filter(item -> item.getParamCode().equals(LAC)).findFirst().orElseThrow();
+        assertThat(lac.getValueStr()).isEqualTo(original);
+        assertThat(lac.hasValue()).isEqualTo(!damaged);
+        if (!damaged) assertThat(lac.getValue().getFloatVal()).isZero();
+        String before = lactateState(id);
+
+        BgaResultPB zero = BgaResultPB.newBuilder().setParamCode(PH)
+            .setValue(GenericValuePB.newBuilder().setFloatVal(0)).build();
+        update(id, StatusCode.OK, zero);
+        assertThat(lactateState(id)).isEqualTo(before);
+        PatientBgaRecord row = records.findById(id).orElseThrow();
+        assertThat(row.getFromMonitoring()).isFalse();
+        assertThat(row.getReviewedBy()).isNull();
+        assertThat(row.getReviewedByAccountName()).isNull();
+        assertThat(row.getReviewedAt()).isNull();
+        PatientBgaRecordPB edited = snapshot().getBgaRecords(0);
+        assertThat(edited.getReviewedAtIso8601()).isEmpty();
+        assertThat(edited.getBgaResultList()).hasSize(2).contains(lac);
+        assertThat(edited.getBgaResultList()).filteredOn(item -> item.getParamCode().equals(PH))
+            .singleElement().satisfies(item -> {
+                assertThat(item.hasValue()).isTrue();
+                assertThat(item.getValue().getFloatVal()).isZero();
+            });
+        List<String> manual = state();
+        assertThat(onlyId(sync())).isEqualTo(id);
+        assertThat(state()).isEqualTo(manual);
+
+        // 即使乳酸已启用，未提交的项也不能因清空另一项而丢失。
+        jdbc.update("UPDATE bga_params SET enabled = true WHERE dept_id = ?", DEPT);
+        update(id, StatusCode.OK, zero.toBuilder().clearValue().build());
+        assertThat(snapshot().getBgaRecords(0).getBgaResultList()).containsExactly(lac);
+        assertThat(lactateState(id)).isEqualTo(before);
+    }
+
+    private void update(long id, StatusCode expected, BgaResultPB... changes) {
+        PatientBgaRecordPB record = PatientBgaRecordPB.newBuilder()
+            .setId(id).setPid(pid).setBgaCategoryId(2)
+            .setEffectiveTimeIso8601(TimeUtils.toIso8601String(TIME, "UTC"))
+            .addAllBgaResult(List.of(changes)).build();
+        assertThat(service.updatePatientBgaRecord(ProtoUtils.protoToJson(
+            AddPatientBgaRecordReq.newBuilder().setRecord(record).build())).getRt().getCode())
+            .isEqualTo(expected.getNumber());
+    }
+
+    // 保留软删除行，删除重建同值也会导致行数或行版本变化。
+    private String lactateState(long id) {
+        return jdbc.queryForObject("""
+            SELECT jsonb_build_array(d.xmin::text, d)::text FROM patient_bga_record_details d
+            WHERE record_id = ? AND monitoring_param_code = ?
+            """, String.class, id, LAC);
+    }
+
+    @Test
     void protectedRowsOnlyGetMissingRecordersOnOrdinaryPageRead() {
         select(OBSERVATION);
         observe(PH, TIME, single(7.4f), "7.40");
-        GetPatientBgaRecordsResp first = sync();
-        long id = onlyId(first);
-        PatientBgaRecordPB edited = first.getRecord(0).toBuilder()
-            .setBgaResult(0, BgaResultPB.newBuilder().setParamCode(PH)
-                .setValue(GenericValuePB.newBuilder().setFloatVal(7.5f))).build();
-        assertThat(service.updatePatientBgaRecord(ProtoUtils.protoToJson(
-            AddPatientBgaRecordReq.newBuilder().setRecord(edited).build())).getRt().getCode())
-            .isEqualTo(StatusCode.OK_VALUE);
+        long id = onlyId(sync());
+        update(id, StatusCode.OK, BgaResultPB.newBuilder().setParamCode(PH)
+            .setValue(GenericValuePB.newBuilder().setFloatVal(7.5f)).build());
         assertThat(records.findById(id).orElseThrow().getFromMonitoring()).isFalse();
         // 其他类别的观察、当前类别的旧 LIS 和设备、以及请求外的同来源记录。
         jdbc.update("""
@@ -342,23 +483,35 @@ class BgaSourceSyncTests extends TestsBase {
         long id = onlyId(page);
         assertThat(page.getRecord(0).getBgaResult(0).getValue().getStrVal()).isEqualTo(original);
         review(page, id);
+        PatientBgaRecordPB signed = snapshot().getBgaRecords(0);
+        assertThat(signed.getReviewedAtIso8601()).isNotEmpty();
+        assertThat(signed.getBgaResult(0).getValueStr()).isEqualTo(original);
         List<String> before = state();
         assertThat(onlyId(sync())).isEqualTo(id);
         assertThat(state()).isEqualTo(before);
         String corrected = "𠮷".repeat(1023) + "正";
         jdbc.update("UPDATE patient_lis_results SET result_str = ? WHERE report_id = ?",
             corrected, REPORT);
+        // 上游变化本身不会触发血气同步。读快照也不会将新值和旧签名拼在一起。
+        assertThat(snapshot().getBgaRecords(0)).isEqualTo(signed);
         GetPatientBgaRecordsResp updated = sync();
         assertThat(onlyId(updated)).isEqualTo(id);
         assertThat(updated.getRecord(0).getReviewedAtIso8601()).isBlank();
         assertThat(updated.getRecord(0).getBgaResult(0).getValue().getStrVal())
             .isEqualTo(corrected);
+        PatientBgaRecordPB refreshed = snapshot().getBgaRecords(0);
+        assertThat(refreshed.getId()).isEqualTo(id);
+        assertThat(refreshed.getBgaResult(0).getValueStr()).isEqualTo(corrected);
+        assertThat(refreshed.getBgaResult(0).getValue().getStrVal()).isEqualTo(corrected);
+        assertThat(refreshed.getReviewedBy()).isEmpty();
+        assertThat(refreshed.getReviewedAtIso8601()).isEmpty();
         assertThat(jdbc.queryForObject("""
             SELECT param_value_str FROM patient_bga_record_details
             WHERE record_id = ? AND NOT is_deleted
             """, String.class, id)).isEqualTo(corrected);
         jdbc.update("UPDATE patient_lis_items SET status = '已作废' WHERE report_id = ?", REPORT);
         assertThat(sync().getRecordCount()).isZero();
+        assertThat(snapshot().getBgaRecordsList()).isEmpty();
         assertThat(records.findById(id).orElseThrow().getIsDeleted()).isTrue();
         assertThat(jdbc.queryForObject("""
             SELECT count(*) FROM patient_bga_record_details
@@ -473,6 +626,14 @@ class BgaSourceSyncTests extends TestsBase {
         return page.getRecord(0).getId();
     }
 
+    private PatientSnapshotPB snapshot() {
+        LocalDateTime local = TimeUtils.getLocalDateTimeFromUtc(TIME, config.getZoneId());
+        Pair<ReturnCode, List<PatientSnapshotPB>> result =
+            snapshots.get(pid, List.of(local.toLocalDate()), false);
+        assertThat(result.getFirst().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        return result.getSecond().getFirst();
+    }
+
     private String single(float value) {
         return ProtoUtils.encodeMonitoringValue(MonitoringValuePB.newBuilder()
             .setValue(GenericValuePB.newBuilder().setFloatVal(value)).build());
@@ -513,6 +674,7 @@ class BgaSourceSyncTests extends TestsBase {
     @Autowired private JdbcTemplate jdbc;
     @Autowired private Config config;
     @Autowired private BgaService service;
+    @Autowired private SnapshotService snapshots;
     @Autowired private BgaSourceService sources;
     @Autowired private SettingService settingService;
     @Autowired private LockExecutor locks;

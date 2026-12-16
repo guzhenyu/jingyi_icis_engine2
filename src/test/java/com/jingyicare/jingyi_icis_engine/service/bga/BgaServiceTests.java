@@ -275,7 +275,7 @@ public class BgaServiceTests extends TestsBase {
         setCurrentUser();
         String dept = initDepartment("manual-protection");
         PatientRecord patient = initPatient(dept, "manual", MINUTE.minusHours(1));
-        String code = createBgaParam(dept, "ph", "PH");
+        String code = createBgaParam(dept, "ph", "PH", true);
         long id = historicalDevice(patient, MINUTE.plusSeconds(10), code);
         String edit = manualInput(patient, id, 1, TimeUtils.toIso8601String(MINUTE, "UTC"),
             code, 7.3f);
@@ -445,7 +445,7 @@ public class BgaServiceTests extends TestsBase {
         setCurrentUser();
         String dept = initDepartment("minute-edit");
         PatientRecord patient = initPatient(dept, "minute-edit", MINUTE.minusHours(1));
-        String code = createBgaParam(dept, "ph", "PH");
+        String code = createBgaParam(dept, "ph", "PH", true);
         saveBgaCategoryMapping(dept, 1, "GAS");
         LocalDateTime time = MINUTE.plusSeconds(23).plusNanos(456_789_000);
         String report = lisReport(patient, time, "7.4");
@@ -946,10 +946,16 @@ public class BgaServiceTests extends TestsBase {
     }
 
     private String createBgaParam(String deptId) {
-        return createBgaParam(deptId, "default", null);
+        return createBgaParam(deptId, "default", null, true);
     }
 
     private String createBgaParam(String deptId, String scenario, String lisResultCode) {
+        return createBgaParam(deptId, scenario, lisResultCode, false);
+    }
+
+    private String createBgaParam(
+        String deptId, String scenario, String lisResultCode, boolean enabled
+    ) {
         String paramCode = "test_bga_param_" + scenario + "_"
             + UUID.randomUUID().toString().substring(0, 8);
         ValueMetaPB valueMeta = ValueMetaTestUtils.newValueMetaFloat(1, false);
@@ -966,7 +972,7 @@ public class BgaServiceTests extends TestsBase {
             .deptId(deptId)
             .monitoringParamCode(paramCode)
             .displayOrder(1)
-            .enabled(false)
+            .enabled(enabled)
             .lisResultCode(lisResultCode)
             .isDeleted(false)
             .modifiedBy("system")

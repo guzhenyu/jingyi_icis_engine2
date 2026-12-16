@@ -14,6 +14,7 @@ import com.jingyicare.jingyi_icis_engine.repository.bga.PatientBgaRecordJdbc;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordJdbc;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
+import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 
 /** 只凭请求中的记录 ID 定位患者。锁内重新读取归属，避免复用等待期间过期的实体。 */
 @Service
@@ -32,6 +33,19 @@ public class BgaRecordLocks {
 
     public <T> T add(long pid, Supplier<T> action) {
         return locks.execute(write(pid), action);
+    }
+
+    /** 修改明细与科室展示设置共用参数锁，单独移动时间或类别不占用科室锁。 */
+    public <T> T edit(long id, long pid, boolean editValues, Supplier<T> action, T missing) {
+        return locks.executePlannedIfPresent(() -> {
+            String dept = PatientBgaRecordJdbc.findEditDepartment(jdbc, id, pid, false);
+            return StrUtils.isBlank(dept) ? null : dept;
+        }, dept -> editValues
+            ? List.of(LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid),
+                LockKeys.bgaParam(dept))
+            : write(pid),
+            dept -> dept.equals(PatientBgaRecordJdbc.findEditDepartment(jdbc, id, pid, true)),
+            dept -> action.get(), missing);
     }
 
     public <T> T byId(long id, Function<Long, T> action, T missing) {

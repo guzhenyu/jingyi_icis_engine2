@@ -2,6 +2,7 @@ package com.jingyicare.jingyi_icis_engine.service.bga.records;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -25,6 +26,7 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaResultPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.PatientBgaRecordPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.repository.bga.PatientBgaRecordDetailRepository;
 import com.jingyicare.jingyi_icis_engine.repository.bga.PatientBgaRecordJdbc;
 import com.jingyicare.jingyi_icis_engine.repository.bga.PatientBgaRecordRepository;
@@ -40,6 +42,7 @@ import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule.Kind;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService.Change;
+import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
@@ -67,16 +70,20 @@ public class BgaRecordWriter {
         BgaRecordAudit.record(row, account, now);
         BgaRecordAudit.modify(row, account, now);
         long id = records.save(row).getId();
-        saveDetails(id, dept, input.getBgaResultList(), account, now);
+        Set<String> codes = input.getBgaResultList().stream().filter(BgaResultPB::hasValue)
+            .map(BgaResultPB::getParamCode).collect(Collectors.toSet());
+        saveDetails(id, monitoring.getMonitoringParams(dept, codes),
+            input.getBgaResultList(), account, now);
         invalidateValues(patient, List.of(time), now);
         return new Added(StatusCode.OK, id);
     }
 
     public StatusCode update(
-        PatientBgaRecordPB input, long pid, LocalDateTime time, CurrentAccount account
+        PatientBgaRecordPB input, LocalDateTime time, CurrentAccount account
     ) {
-        if (input.getPid() != pid) return StatusCode.PATIENT_BGA_RECORD_NOT_FOUND;
-        PatientRecord patient = patientForWrite(pid);
+        // edit 已在锁内按记录 ID、患者 ID 复查归属并固定患者当前科室。
+        long pid = input.getPid();
+        PatientRecord patient = patients.findById(pid).orElse(null);
         if (patient == null) return StatusCode.PATIENT_NOT_FOUND;
         if (time == null) return StatusCode.INVALID_TIME_FORMAT;
         long id = input.getId();
@@ -90,9 +97,44 @@ public class BgaRecordWriter {
         StatusCode status = validateTime(patient, time);
         if (status != StatusCode.OK) return status;
 
+        // 按参数编码做局部修改。漏传不等于清空，禁止根据客户端明细 ID 指定其他行。
+        Map<String, BgaResultPB> changes = new LinkedHashMap<>();
+        for (BgaResultPB result : input.getBgaResultList()) {
+            String code = result.getParamCode();
+            // 无 value 的编码表示清空。显式的 value {} 是有效的零。
+            boolean valid = result.hasValue()
+                ? validFloat(result.getValue()) : result.getValueStr().isEmpty();
+            if (StrUtils.isBlank(code) || !valid || changes.putIfAbsent(code, result) != null) {
+                return StatusCode.INVALID_PARAM_VALUE;
+            }
+        }
+        Set<String> codes = changes.keySet();
+        Map<String, MonitoringParamPB> params = meta.editableParams(patient.getDeptId(), codes);
+        if (!params.keySet().containsAll(codes)) return StatusCode.UNEXPECTED_BGA_PARAM_CODE;
+        // 字典可能已从其他类型变成浮点。页面无法回填的存量明细也不能被覆盖或清空。
+        List<PatientBgaRecordDetail> old = codes.isEmpty() ? List.of()
+            : details.findByRecordIdAndMonitoringParamCodeInAndIsDeletedFalse(id, codes);
+        List<PatientBgaRecordDetail> replaced = new ArrayList<>();
+        for (PatientBgaRecordDetail detail : old) {
+            GenericValuePB previous = ProtoUtils.decodeGenericValue(detail.getParamValue());
+            if (!validFloat(previous)) return StatusCode.UNEXPECTED_BGA_PARAM_CODE;
+            String code = detail.getMonitoringParamCode();
+            BgaResultPB next = changes.get(code);
+            if (next.hasValue() && previous.getFloatVal() == next.getValue().getFloatVal()) {
+                changes.remove(code);
+            } else {
+                replaced.add(detail);
+            }
+        }
+        // 清空只需删除已有行。原文格式、存量秒数的差异不算手工修改。
+        changes.values().removeIf(result -> !result.hasValue());
+        if (replaced.isEmpty() && changes.isEmpty()
+            && BgaMinute.of(row).equals(new BgaMinute(input.getBgaCategoryId(), time))) {
+            return StatusCode.OK;
+        }
+
         LocalDateTime now = TimeUtils.getNowUtc();
         LocalDateTime before = row.getEffectiveTime();
-        String dept = patient.getDeptId();
         row.setBgaCategoryId(input.getBgaCategoryId());
         row.setBgaCategoryName(categoryName(input));
         row.setEffectiveTime(time);
@@ -101,9 +143,12 @@ public class BgaRecordWriter {
         row.setFromMonitoring(false);
         BgaRecordAudit.modify(row, account, now);
 
-        // 先释放旧明细的活动唯一键，再写新值，仍在同一个事务内。
-        if (deleteDetails(id, account, now)) details.flush();
-        saveDetails(id, dept, input.getBgaResultList(), account, now);
+        if (!replaced.isEmpty()) {
+            replaced.forEach(detail -> BgaRecordAudit.delete(detail, account, now));
+            // 先释放本次修改项的活动唯一键，再写新值。显式清空项没有新行。
+            details.flush();
+        }
+        saveDetails(id, params, changes.values(), account, now);
         invalidateValues(patient, List.of(before, time), now);
         return StatusCode.OK;
     }
@@ -116,7 +161,8 @@ public class BgaRecordWriter {
         if (patient == null) return StatusCode.PATIENT_NOT_FOUND;
         LocalDateTime now = TimeUtils.getNowUtc();
         BgaRecordAudit.delete(row, account, now);
-        deleteDetails(id, account, now);
+        details.findByRecordIdAndIsDeletedFalse(id)
+            .forEach(detail -> BgaRecordAudit.delete(detail, account, now));
         invalidateValues(patient, List.of(row.getEffectiveTime()), now);
         return StatusCode.OK;
     }
@@ -267,24 +313,21 @@ public class BgaRecordWriter {
     }
 
     private void saveDetails(
-        long id, String dept, List<BgaResultPB> results, CurrentAccount account, LocalDateTime now
+        long id, Map<String, MonitoringParamPB> params, Collection<BgaResultPB> results,
+        CurrentAccount account, LocalDateTime now
     ) {
-        Set<String> codes = results.stream().filter(BgaResultPB::hasValue)
-            .map(BgaResultPB::getParamCode).collect(Collectors.toSet());
-        if (codes.isEmpty()) return;
-        Map<String, MonitoringParamPB> params = monitoring.getMonitoringParams(dept, codes);
         List<PatientBgaRecordDetail> additions = results.stream()
             .filter(item -> item.hasValue() && params.containsKey(item.getParamCode()))
             .map(item -> BgaMapper.toPatientBgaRecordDetailEntity(
                 id, item, params.get(item.getParamCode()), account.autoAcctId(), now))
             .toList();
-        details.saveAll(additions);
+        if (!additions.isEmpty()) details.saveAll(additions);
     }
 
-    private boolean deleteDetails(long id, CurrentAccount account, LocalDateTime now) {
-        List<PatientBgaRecordDetail> old = details.findByRecordIdAndIsDeletedFalse(id);
-        old.forEach(detail -> BgaRecordAudit.delete(detail, account, now));
-        return !old.isEmpty();
+    private static boolean validFloat(GenericValuePB value) {
+        return value != null && Float.isFinite(value.getFloatVal()) && !value.getBoolVal()
+            && value.getInt32Val() == 0 && value.getInt64Val() == 0
+            && value.getDoubleVal() == 0 && value.getStrVal().isEmpty();
     }
 
     private void setSource(PatientBgaRecord row, BgaCandidate next, CurrentAccount account) {

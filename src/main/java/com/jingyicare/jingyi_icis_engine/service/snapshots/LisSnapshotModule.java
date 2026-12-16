@@ -38,8 +38,9 @@ public final class LisSnapshotModule implements SnapshotModule {
     }
 
     @Override
-    public LisSnapshotModule forBatch(long pid, String deptId, List<StatsDayWindow> windows) {
-        return new LisSnapshotModule(reader, new Batch(pid, windows));
+    public LisSnapshotModule forBatch(List<Day> days) {
+        return new LisSnapshotModule(reader, new Batch(days.getFirst().context().pid(),
+            days.stream().map(Day::window).toList()));
     }
 
     @Override

@@ -45,7 +45,9 @@ class LisSnapshotModuleTests {
         Context first = context(START, END);
         Context second = context(END.minusHours(1), END.plusHours(23));
         Context later = context(END.plusDays(3), END.plusDays(4));
-        List<StatsDayWindow> days = List.of(second.window(), first.window(), later.window());
+        List<SnapshotModule.Day> days = List.of(second, first, later).stream()
+            .map(day -> new SnapshotModule.Day(day, PatientSnapshotPB.getDefaultInstance(), true))
+            .toList();
         PatientLisReader reader = mock(PatientLisReader.class);
         PatientLisItemPB overlap = item("A", END.minusMinutes(1)).addResults(result(1)).build();
         PatientLisItemPB cutoff = item("B", END).addResults(result(2)).build();
@@ -54,7 +56,7 @@ class LisSnapshotModuleTests {
             .thenReturn(List.of(overlap, cutoff, gap))
             .thenThrow(new IllegalStateException("模拟数据库读失败"));
         LisSnapshotModule module = new LisSnapshotModule(reader);
-        LisSnapshotModule batch = module.forBatch(1L, "dept", days);
+        LisSnapshotModule batch = module.forBatch(days);
         PatientSnapshotPB.Builder snapshot = PatientSnapshotPB.newBuilder();
         batch.refresh(first, snapshot);
         assertThat(snapshot.getLisItemsList()).containsExactly(overlap);
@@ -64,7 +66,7 @@ class LisSnapshotModuleTests {
         assertThat(snapshot.getLisItemsList()).isEmpty();
         assertThat(batch.needsRefresh(later, snapshot.build())).isFalse();
         PatientSnapshotPB old = snapshot.build();
-        assertThatThrownBy(() -> module.forBatch(1L, "dept", days).refresh(first, snapshot))
+        assertThatThrownBy(() -> module.forBatch(days).refresh(first, snapshot))
             .isInstanceOf(IllegalStateException.class);
         assertThat(snapshot.build()).isEqualTo(old);
     }

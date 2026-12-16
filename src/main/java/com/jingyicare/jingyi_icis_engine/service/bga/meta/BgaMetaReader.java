@@ -20,6 +20,7 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.BgaParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.EnumValue;
+import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TypeEnumPB;
 import com.jingyicare.jingyi_icis_engine.repository.bga.BgaCategoryMappingRepository;
 import com.jingyicare.jingyi_icis_engine.repository.bga.BgaParamRepository;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
@@ -85,7 +86,17 @@ public class BgaMetaReader {
         return result;
     }
 
-    // 启用标记只控制显示。观察同步与 LIS 均允许未启用但未删除的参数。
+    /** 与护士页数值输入框一致，只允许编辑已展示且字典可用的单值浮点参数。 */
+    public Map<String, MonitoringParamPB> editableParams(String deptId, Set<String> codes) {
+        if (codes.isEmpty()) return Map.of();
+        Set<String> enabled = params.findEnabledCodes(deptId, codes);
+        return monitoring.getMonitoringParams(deptId, enabled).entrySet().stream()
+            .filter(entry -> entry.getValue().getValueMeta().getValueType() == TypeEnumPB.FLOAT)
+            .filter(entry -> !entry.getValue().getValueMeta().getIsMultipleSelection())
+            .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    // 启用标记控制展示和手工编辑。观察同步与 LIS 均允许未启用但未删除的参数。
     public Set<String> observationParamCodes(String deptId) {
         return paramCodes(activeParams(deptId));
     }

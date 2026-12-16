@@ -40,9 +40,11 @@ public final class BalanceSnapshotModule implements SnapshotModule {
     }
 
     @Override
-    public BalanceSnapshotModule forBatch(long pid, String deptId, List<StatsDayWindow> windows) {
-        return new BalanceSnapshotModule(reader, candidates, pid,
-            candidates.codesByDay(pid, deptId, windows));
+    public BalanceSnapshotModule forBatch(List<Day> days) {
+        Context first = days.getFirst().context();
+        return new BalanceSnapshotModule(reader, candidates, first.pid(),
+            candidates.codesByDay(first.pid(), first.deptId(),
+                days.stream().map(Day::window).toList()));
     }
 
     private List<String> codes(Context context) {

@@ -4445,6 +4445,7 @@ message GetPatientBgaRecordsResp {
  * output: AddPatientBgaRecordResp
  */
 message AddPatientBgaRecordReq {
+    // 编辑时 bga_result 仅传改动项。省略参数保留原明细，只传 param_code 清空，value {} 表示零。
     config.PatientBgaRecordPB record = 2; // 血气记录
 }
 
