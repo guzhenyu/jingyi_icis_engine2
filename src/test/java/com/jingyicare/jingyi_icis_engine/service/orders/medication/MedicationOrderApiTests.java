@@ -81,11 +81,17 @@ public class MedicationOrderApiTests extends TestsBase {
         this.medExeRecRepo = medExeRecRepo;
         this.medExeActRepo = medExeActRepo;
         this.medTestUtils = new MedicationTestUtils(protoService.getConfig().getMedication(), freqRepo);
-        this.patientTestUtils = new PatientTestUtils();
 
         medTestUtils.initFreqRepo();
         initMedOrderGroupSettings();
         initRoutes();
+    }
+
+    // 编号只用来生成 HIS 样例。自增主键交给数据库，避免不同病例命中同一行。
+    private PatientRecord newPatient(long seed) {
+        PatientRecord patient = PatientTestUtils.newPatientRecord(seed, 1, deptId);
+        patient.setId(null);
+        return patient;
     }
 
     @Test
@@ -109,7 +115,7 @@ public class MedicationOrderApiTests extends TestsBase {
         // 病人
         final LocalDateTime admissionTime = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 9, 8, 0), ZONE_ID);
-        PatientRecord patient = patientTestUtils.newPatientRecord(301L, 1 /*admission_status_in_icu*/, deptId);
+        PatientRecord patient = newPatient(301L);
         patient.setHisAdmissionTime(admissionTime);
         patient.setAdmissionTime(admissionTime);
         patient = patientRepo.save(patient);
@@ -327,7 +333,7 @@ public class MedicationOrderApiTests extends TestsBase {
         // 病人
         final LocalDateTime admissionTime = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 9, 8, 0), ZONE_ID);
-        PatientRecord patient = patientTestUtils.newPatientRecord(302L, 1 /*admission_status_in_icu*/, deptId);
+        PatientRecord patient = newPatient(302L);
         patient.setHisAdmissionTime(admissionTime);
         patient.setAdmissionTime(admissionTime);
         patient = patientRepo.save(patient);
@@ -505,7 +511,7 @@ public class MedicationOrderApiTests extends TestsBase {
         // 病人
         final LocalDateTime admissionTime = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 9, 8, 0), ZONE_ID);
-        PatientRecord patient = patientTestUtils.newPatientRecord(303L, 1 /*admission_status_in_icu*/, deptId);
+        PatientRecord patient = newPatient(303L);
         patient.setHisAdmissionTime(admissionTime);
         patient.setAdmissionTime(admissionTime);
         patient = patientRepo.save(patient);
@@ -583,7 +589,7 @@ public class MedicationOrderApiTests extends TestsBase {
         // 病人
         final LocalDateTime admissionTime = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 9, 8, 0), ZONE_ID);
-        PatientRecord patient = patientTestUtils.newPatientRecord(304L, 1 /*admission_status_in_icu*/, deptId);
+        PatientRecord patient = newPatient(304L);
         patient.setHisAdmissionTime(admissionTime);
         patient.setAdmissionTime(admissionTime);
         patient = patientRepo.save(patient);
@@ -710,7 +716,7 @@ public class MedicationOrderApiTests extends TestsBase {
         // 病人
         final LocalDateTime admissionTime = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 9, 8, 0), ZONE_ID);
-        PatientRecord patient = patientTestUtils.newPatientRecord(305L, 1 /*admission_status_in_icu*/, deptId);
+        PatientRecord patient = newPatient(305L);
         patient.setHisAdmissionTime(admissionTime);
         patient.setAdmissionTime(admissionTime);
         patient = patientRepo.save(patient);
@@ -789,7 +795,7 @@ public class MedicationOrderApiTests extends TestsBase {
         // 病人
         final LocalDateTime admissionTime = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 9, 8, 0), ZONE_ID);
-        PatientRecord patient = patientTestUtils.newPatientRecord(306L, 1 /*admission_status_in_icu*/, deptId);
+        PatientRecord patient = newPatient(306L);
         patient.setHisAdmissionTime(admissionTime);
         patient.setAdmissionTime(admissionTime);
         patient = patientRepo.save(patient);
@@ -857,7 +863,7 @@ public class MedicationOrderApiTests extends TestsBase {
         // 病人
         final LocalDateTime admissionTime = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 9, 8, 0), ZONE_ID);
-        PatientRecord patient = patientTestUtils.newPatientRecord(307L, 1 /*admission_status_in_icu*/, deptId);
+        PatientRecord patient = newPatient(307L);
         patient.setHisAdmissionTime(admissionTime);
         patient.setAdmissionTime(admissionTime);
         patient = patientRepo.save(patient);
@@ -906,7 +912,7 @@ public class MedicationOrderApiTests extends TestsBase {
         // 病人
         final LocalDateTime admissionTime = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 9, 8, 0), ZONE_ID);
-        PatientRecord patient = patientTestUtils.newPatientRecord(308L, 1 /*admission_status_in_icu*/, deptId);
+        PatientRecord patient = newPatient(308L);
         patient.setHisAdmissionTime(admissionTime);
         patient.setAdmissionTime(admissionTime);
         patient = patientRepo.save(patient);
@@ -1023,7 +1029,7 @@ public class MedicationOrderApiTests extends TestsBase {
         // 病人
         final LocalDateTime admissionTime = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 9, 8, 0), ZONE_ID);
-        PatientRecord patient = patientTestUtils.newPatientRecord(309L, 1 /*admission_status_in_icu*/, deptId);
+        PatientRecord patient = newPatient(309L);
         patient.setHisAdmissionTime(admissionTime);
         patient.setAdmissionTime(admissionTime);
         patient = patientRepo.save(patient);
@@ -1106,7 +1112,7 @@ public class MedicationOrderApiTests extends TestsBase {
         // 病人
         final LocalDateTime admissionTime = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 9, 8, 0), ZONE_ID);
-        PatientRecord patient = patientTestUtils.newPatientRecord(313L, 1 /*admission_status_in_icu*/, deptId);
+        PatientRecord patient = newPatient(313L);
         patient.setHisAdmissionTime(admissionTime);
         patient.setAdmissionTime(admissionTime);
         patient = patientRepo.save(patient);
@@ -1256,7 +1262,7 @@ public class MedicationOrderApiTests extends TestsBase {
         // 病人
         final LocalDateTime admissionTime = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 9, 8, 0), ZONE_ID);
-        PatientRecord patient = patientTestUtils.newPatientRecord(314L, 1 /*admission_status_in_icu*/, deptId);
+        PatientRecord patient = newPatient(314L);
         patient.setHisAdmissionTime(admissionTime);
         patient.setAdmissionTime(admissionTime);
         patient = patientRepo.save(patient);
@@ -1362,7 +1368,7 @@ public class MedicationOrderApiTests extends TestsBase {
         // 病人
         final LocalDateTime admissionTime = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 9, 8, 0), ZONE_ID);
-        PatientRecord patient = patientTestUtils.newPatientRecord(315L, 1 /*admission_status_in_icu*/, deptId);
+        PatientRecord patient = newPatient(315L);
         patient.setHisAdmissionTime(admissionTime);
         patient.setAdmissionTime(admissionTime);
         patient = patientRepo.save(patient);
@@ -1476,7 +1482,7 @@ public class MedicationOrderApiTests extends TestsBase {
         // 病人
         final LocalDateTime admissionTime = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 9, 8, 0), ZONE_ID);
-        PatientRecord patient = patientTestUtils.newPatientRecord(316L, 1 /*admission_status_in_icu*/, deptId);
+        PatientRecord patient = newPatient(316L);
         patient.setHisAdmissionTime(admissionTime);
         patient.setAdmissionTime(admissionTime);
         patient = patientRepo.save(patient);
@@ -1596,7 +1602,7 @@ public class MedicationOrderApiTests extends TestsBase {
         // 病人
         final LocalDateTime admissionTime = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 9, 8, 0), ZONE_ID);
-        PatientRecord patient = patientTestUtils.newPatientRecord(317L, 1 /*admission_status_in_icu*/, deptId);
+        PatientRecord patient = newPatient(317L);
         patient.setHisAdmissionTime(admissionTime);
         patient.setAdmissionTime(admissionTime);
         patient = patientRepo.save(patient);
@@ -1698,7 +1704,7 @@ public class MedicationOrderApiTests extends TestsBase {
         // 病人
         final LocalDateTime admissionTime = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 9, 8, 0), ZONE_ID);
-        PatientRecord patient = patientTestUtils.newPatientRecord(310L, 1 /*admission_status_in_icu*/, deptId);
+        PatientRecord patient = newPatient(310L);
         patient.setHisAdmissionTime(admissionTime);
         patient.setAdmissionTime(admissionTime);
         patient = patientRepo.save(patient);
@@ -1781,7 +1787,7 @@ public class MedicationOrderApiTests extends TestsBase {
         // 病人
         final LocalDateTime admissionTime = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 9, 8, 0), ZONE_ID);
-        PatientRecord patient = patientTestUtils.newPatientRecord(311L, 1 /*admission_status_in_icu*/, deptId);
+        PatientRecord patient = newPatient(311L);
         patient.setHisAdmissionTime(admissionTime);
         patient.setAdmissionTime(admissionTime);
         patient = patientRepo.save(patient);
@@ -1862,7 +1868,7 @@ public class MedicationOrderApiTests extends TestsBase {
         // 病人
         final LocalDateTime admissionTime = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 9, 8, 0), ZONE_ID);
-        PatientRecord patient = patientTestUtils.newPatientRecord(312L, 1 /*admission_status_in_icu*/, deptId);
+        PatientRecord patient = newPatient(312L);
         patient.setHisAdmissionTime(admissionTime);
         patient.setAdmissionTime(admissionTime);
         patient = patientRepo.save(patient);
@@ -1970,7 +1976,7 @@ public class MedicationOrderApiTests extends TestsBase {
         // 病人
         final LocalDateTime admissionTime = TimeUtils.getUtcFromLocalDateTime(
             TimeUtils.getLocalTime(2024, 10, 9, 8, 0), ZONE_ID);
-        PatientRecord patient = patientTestUtils.newPatientRecord(318L, 1 /*admission_status_in_icu*/, deptId);
+        PatientRecord patient = newPatient(318L);
         patient.setHisAdmissionTime(admissionTime);
         patient.setAdmissionTime(admissionTime);
         patient = patientRepo.save(patient);
@@ -2019,7 +2025,7 @@ public class MedicationOrderApiTests extends TestsBase {
             settingsStore.getMedOrderGroupSettingsPB(deptId);
         LocalDateTime orderTime = LocalDateTime.of(2024, 9, 13, 9, 38);
         LocalDateTime planTime = orderTime.minusMinutes(1);
-        PatientRecord fixture = patientTestUtils.newPatientRecord(1319L, 1, deptId);
+        PatientRecord fixture = newPatient(1319L);
         fixture.setAdmissionTime(orderTime.minusHours(1));
         fixture.setDischargeTime(null);
         PatientRecord patient = patientRepo.save(fixture);
@@ -2199,5 +2205,4 @@ public class MedicationOrderApiTests extends TestsBase {
     private MedicationExecutionActionRepository medExeActRepo;
 
     private MedicationTestUtils medTestUtils;
-    private PatientTestUtils patientTestUtils;
 }

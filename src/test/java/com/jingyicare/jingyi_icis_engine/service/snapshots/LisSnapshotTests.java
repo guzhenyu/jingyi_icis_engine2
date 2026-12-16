@@ -136,6 +136,39 @@ class LisSnapshotTests extends TestsBase {
     }
 
     @Test
+    void collectionDayFindsLateApprovedResultsAndInvalidatesCachedSupplements() {
+        header(A, start.plusDays(3), start);
+        result(A, "K", start.plusDays(3));
+        header(B, null, null);
+        result(B, "Na", start);
+        result(B, "K", start.plusDays(1));
+        PatientSnapshotPB day = get(false, DAY).getFirst();
+        assertThat(day.getLisItemsCount()).isZero();
+        assertThat(day.getLisCollectionSupplementsList())
+            .extracting(PatientLisItemPB::getReportId).containsExactlyInAnyOrder(A, B);
+        assertThat(day.getLisCollectionSupplementsList()).allSatisfy(row ->
+            assertThat(row.getResultsCount()).isOne());
+        assertThat(queries(false, DAY)).containsExactly("版本");
+
+        // 旧缓存没有补集，不能把热命中的原 lis_items 当作已完整。
+        PatientSnapshotPB old = day.toBuilder().clearLisCollectionSupplements().build();
+        jdbc.update("UPDATE patient_snapshots SET payload = ? WHERE pid = ?",
+            ProtoUtils.encodePatientSnapshot(old), pid);
+        assertThat(queries(false, DAY)).containsExactly("版本", "正文");
+        assertThat(get(false, DAY).getFirst().getLisCollectionSupplementsCount()).isEqualTo(2);
+
+        jdbc.update("UPDATE patient_lis_items SET status = '已作废' WHERE report_id = ?", A);
+        jdbc.update("""
+            UPDATE patient_lis_results SET auth_time = ?
+            WHERE report_id = ? AND external_param_code = 'Na'
+            """, start.minusMinutes(1), B);
+        assertThat(get(false, DAY).getFirst().getLisCollectionSupplementsList())
+            .singleElement().satisfies(item -> assertThat(item.getStatus()).isEqualTo("已作废"));
+        jdbc.update("UPDATE patient_lis_results SET is_deleted = TRUE WHERE report_id = ?", A);
+        assertThat(get(false, DAY).getFirst().getLisCollectionSupplementsCount()).isZero();
+    }
+
+    @Test
     void detectsLateCommitEvenWhenOlderThanSnapshotAndOtherResultVersions() {
         header(A, start, null);
         result(A, "K", start);

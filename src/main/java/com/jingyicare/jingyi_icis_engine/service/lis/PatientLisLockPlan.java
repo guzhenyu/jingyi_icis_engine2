@@ -4,6 +4,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 import com.jingyicare.jingyi_icis_engine.repository.lis.PatientLisJdbc.ReportPatient;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
@@ -31,9 +32,9 @@ record PatientLisLockPlan(String hisPid, LocalDateTime reportTime, List<Long> pi
         return keys;
     }
 
-    List<Change> changes() {
-        if (reportTime == null) return List.of();
-        return pids.stream().map(pid -> new Change(pid, reportTime)).toList();
+    List<Change> changes(Set<LocalDateTime> times) {
+        return pids.stream()
+            .flatMap(pid -> times.stream().map(time -> new Change(pid, time))).toList();
     }
 
     static final class NoAssociatedPatient extends RuntimeException {}

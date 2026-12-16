@@ -78,7 +78,11 @@ public class PatientLisQueries {
         String sql = (versionsOnly ? VERSIONS : FULL) + """
              JOIN patient_records p ON p.his_patient_id = i.his_pid
              WHERE p.id = :pid AND i.his_pid !~ '^[[:space:]]*$'
-            """ + " AND " + REPORT_TIME + " >= :start AND " + REPORT_TIME + " < :end" + ORDER;
+               AND ((COALESCE(i.auth_time, i.collect_time) >= :start
+                     AND COALESCE(i.auth_time, i.collect_time) < :end)
+                    OR (COALESCE(i.collect_time, r.auth_time, i.auth_time) >= :start
+                        AND COALESCE(i.collect_time, r.auth_time, i.auth_time) < :end))
+            """ + ORDER;
         return jdbc.query(sql, Map.of("pid", pid, "start", start, "end", end), rows);
     }
 
@@ -102,11 +106,13 @@ public class PatientLisQueries {
          FROM patient_lis_items i
          JOIN patient_lis_results r ON r.report_id = i.report_id AND NOT r.is_deleted
         """;
-    private static final String COLUMNS = "SELECT i.*, r.id, r.modified_at";
+    // 同一查询同时取报告日和采集日的候选。版本投影也需要结果批准时刻以定位无采集时间的补集。
+    private static final String COLUMNS =
+        "SELECT i.*, r.id, r.modified_at, r.auth_time AS result_auth_time";
     private static final String VERSIONS = COLUMNS + JOIN;
     private static final String FULL = COLUMNS + """
         , r.external_param_code, r.external_param_name, r.unit, r.result_str,
-          r.auth_time AS result_auth_time, r.auth_doctor AS result_auth_doctor,
+          r.auth_doctor AS result_auth_doctor,
           r.notes, r.alarm_flag, r.danger_flag, r.normal_min_str, r.normal_max_str,
           r.danger_min_str, r.danger_max_str
         """ + JOIN;

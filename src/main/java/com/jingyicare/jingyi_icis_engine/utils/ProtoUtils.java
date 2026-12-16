@@ -700,6 +700,13 @@ public class ProtoUtils {
         fields.add(ApacheIIScorePB.getDescriptor().findFieldByNumber(7));
         fields.add(ApacheIIScorePB.getDescriptor().findFieldByNumber(11));
 
+        // 有评分记录时显式返回已知总分 0。缺项由 assessment 标识。
+        fields.add(SOFAScorePB.getDescriptor().findFieldByNumber(SOFAScorePB.SOFA_SCORE_FIELD_NUMBER));
+        fields.add(VTECapriniScorePB.getDescriptor()
+            .findFieldByNumber(VTECapriniScorePB.TOTAL_SCORE_FIELD_NUMBER));
+        fields.add(VTEPaduaScorePB.getDescriptor()
+            .findFieldByNumber(VTEPaduaScorePB.TOTAL_SCORE_FIELD_NUMBER));
+
         // 只读用户也要收到显式的 canEdit=false。
         fields.add(GetLisVoidedStatusResp.getDescriptor()
             .findFieldByNumber(GetLisVoidedStatusResp.CAN_EDIT_FIELD_NUMBER));

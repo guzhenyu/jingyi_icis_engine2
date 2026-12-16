@@ -1,0 +1,46 @@
+{
+  "pid": 1,
+  "scoredAtIso8601": "2025-10-11T08:10:00.000Z",
+  "evalStartIso8601": "2025-10-09T02:30:00Z",
+  "evalEndIso8601": "2025-10-11T08:10:00.123456Z",
+  "score": {
+    "onePointRiskFactor": [
+      {
+        "code": "age_70_or_older",
+        "value": {
+          "boolVal": true
+        }
+      }
+    ],
+    "preventionAssessment": [
+      {
+        "code": "prevention_anticoagulant_only_assess",
+        "value": {
+          "boolVal": false
+        }
+      },
+      {
+        "code": "prevention_unavailable_assess",
+        "value": {
+          "boolVal": true
+        }
+      }
+    ],
+    "preventionExecution": [
+      {
+        "code": "prevention_anticoagulant_only_exec",
+        "value": {
+          "boolVal": false
+        }
+      },
+      {
+        "code": "prevention_unavailable_exec",
+        "value": {
+          "boolVal": true
+        }
+      }
+    ]
+  },
+  "skipCode": [],
+  "calculateOnly": true
+}

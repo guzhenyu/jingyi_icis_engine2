@@ -1,63 +1,51 @@
 package com.jingyicare.jingyi_icis_engine.service.doctors;
 
-import java.time.*;
+import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.*;
-import java.util.stream.Collectors;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
-import lombok.*;
-import lombok.extern.slf4j.Slf4j;
+import lombok.AllArgsConstructor;
 
-import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
+import com.jingyicare.jingyi_icis_engine.entity.tubes.TubeType;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DiseaseItemDetailsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisDiagnosis.*;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.*;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingScore.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingScore.ScoreGroupMetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
-
-import com.jingyicare.jingyi_icis_engine.entity.doctors.*;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.*;
-import com.jingyicare.jingyi_icis_engine.entity.patients.*;
-import com.jingyicare.jingyi_icis_engine.entity.scores.*;
-import com.jingyicare.jingyi_icis_engine.entity.tubes.*;
-import com.jingyicare.jingyi_icis_engine.repository.doctors.*;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
-import com.jingyicare.jingyi_icis_engine.repository.scores.*;
-import com.jingyicare.jingyi_icis_engine.repository.tubes.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaValue;
+import com.jingyicare.jingyi_icis_engine.service.doctors.diagnosis.DiagnosisEvidenceReader;
+import com.jingyicare.jingyi_icis_engine.service.doctors.diagnosis.DiagnosisEvidenceReader.*;
+import com.jingyicare.jingyi_icis_engine.service.doctors.factors.VitalMeasurement;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
-import com.jingyicare.jingyi_icis_engine.service.scores.*;
+import com.jingyicare.jingyi_icis_engine.service.scores.ScoreMetaService;
 import com.jingyicare.jingyi_icis_engine.service.tubes.meta.TubeTypeReader;
-import com.jingyicare.jingyi_icis_engine.utils.*;
+import com.jingyicare.jingyi_icis_engine.utils.Pair;
+import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
+import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 
+/** 辅助诊断使用原有阈值及优先级，和医生评分的按组最差评分相互独立。 */
 @Service
-@Slf4j
 public class DoctorDataFetcher {
-    // 观察项
-    public static final String SYSTOLIC_PRESSURE_LE_100MMHG = "SYSTOLIC_PRESSURE_LE_100MMHG";
-    public static final String RESPIRATORY_RATE_GT_22 = "RESPIRATORY_RATE_GT_22";
-    public static final String FEVER_GT_38C = "FEVER_GT_38C";
-
-    // 评分
-    public static final String GCS_LT_13 = "GCS_LT_13";
-
-    // 管道
-    public static final String PICC_GT_48H = "PICC_GT_48H";
-    public static final String CATHETER_GT_48H = "CATHETER_GT_48H";
-
     public enum CompOp {
-        LE,  // 小于等于 (<=)
-        GE,  // 大于等于 (>=)
-        GT,  // 大于 (>)
-        LT,  // 小于 (<)
-        EQ   // 等于 (=)
+        LE, GE, GT, LT, EQ;
+
+        boolean matches(double value, double threshold) {
+            return switch (this) {
+                case LE -> value <= threshold;
+                case GE -> value >= threshold;
+                case GT -> value > threshold;
+                case LT -> value < threshold;
+                case EQ -> value == threshold;
+            };
+        }
     }
 
     @AllArgsConstructor
     public static class MonitoringItemConfig {
-        public List<String> monitoringCodes;  // ibp_s
+        public List<String> monitoringCodes;
         public boolean useMinValue;
         public float threshold;
         public CompOp op;
@@ -71,430 +59,201 @@ public class DoctorDataFetcher {
         public CompOp op;
     }
 
-    public DoctorDataFetcher(
-        @Autowired ConfigProtoService protoService,
-        @Autowired DeptMonMetaReader deptMonMetaReader,
-        @Autowired ScoreMetaService scoreMetaService,
-        @Autowired TubeTypeReader tubeTypeReader,
-        @Autowired PatientMonitoringRecordRepository patientMonRecRepo,
-        @Autowired PatientScoreRepository patientScoreRepo,
-        @Autowired PatientTubeRecordRepository patientTubeRecordRepo
-    ) {
-        this.ZONE_ID = protoService.getZoneId();
-
-        // 观察项
-        this.IBP_S_MONITORING_CODE = protoService.getConfig().getDiagnosis().getIbpSMonitoringCode();
-        this.NIBP_S_MONITORING_CODE = protoService.getConfig().getDiagnosis().getNibpSMonitoringCode();
-        this.RESPIRATORY_RATE_MONITORING_CODE = protoService.getConfig().getDiagnosis().getRespiratoryRateMonitoringCode();
-        this.TEMPERATURE_MONITORING_CODE = protoService.getConfig().getDiagnosis().getTemperatureMonitoringCode();
-        this.monitoringItemConfigs = Map.of(
+    public DoctorDataFetcher(ConfigProtoService proto, DeptMonMetaReader monitoring,
+        ScoreMetaService scores, TubeTypeReader tubes, DiagnosisEvidenceReader reader) {
+        this.zone = proto.getZoneId();
+        this.monitoring = monitoring;
+        this.scores = scores;
+        this.tubes = tubes;
+        this.reader = reader;
+        DiagnosisPB meta = proto.getConfig().getDiagnosis();
+        monitoringConfigs = Map.of(
             SYSTOLIC_PRESSURE_LE_100MMHG, new MonitoringItemConfig(
-                List.of(IBP_S_MONITORING_CODE, NIBP_S_MONITORING_CODE), true, 100.0f, CompOp.LE),
+                List.of(meta.getIbpSMonitoringCode(), meta.getNibpSMonitoringCode()),
+                true, 100, CompOp.LE),
             RESPIRATORY_RATE_GT_22, new MonitoringItemConfig(
-                List.of(RESPIRATORY_RATE_MONITORING_CODE), false, 22.0f, CompOp.GT),
+                List.of(meta.getRespiratoryRateMonitoringCode()), false, 22, CompOp.GT),
             FEVER_GT_38C, new MonitoringItemConfig(
-                List.of(TEMPERATURE_MONITORING_CODE), false, 38.0f, CompOp.GT)
-        );
-
-        // 评分项
-        this.GCS_SCORE_CODE = protoService.getConfig().getDiagnosis().getGcsScoreCode();
-        this.scoreItemConfigs = Map.of(
-            GCS_LT_13, new MonitoringItemConfig(List.of(GCS_SCORE_CODE), true, 13.0f, CompOp.LE)
-        );
-
-        // 管道
-        this.PICC_TUBE_TYPE = protoService.getConfig().getDiagnosis().getPiccTubeType();
-        this.CATHETER_TUBE_TYPE = protoService.getConfig().getDiagnosis().getCatheterTubeType();
-        this.tubeDurationConfigs = Map.of(
-            PICC_GT_48H, new TubeDurationConfig(PICC_TUBE_TYPE, false, 48 * 60, CompOp.GT),
-            CATHETER_GT_48H, new TubeDurationConfig(CATHETER_TUBE_TYPE, false, 48 * 60, CompOp.GT)
-        );
-
-        this.protoService = protoService;
-        this.deptMonMetaReader = deptMonMetaReader;
-        this.scoreMetaService = scoreMetaService;
-        this.tubeTypeReader = tubeTypeReader;
-        this.patientMonRecRepo = patientMonRecRepo;
-        this.patientScoreRepo = patientScoreRepo;
-        this.patientTubeRecordRepo = patientTubeRecordRepo;
+                List.of(meta.getTemperatureMonitoringCode()), false, 38, CompOp.GT));
+        // 旧诊断项名称写 LT，实际配置按 <= 13 判断，迁移中保持原比较方式。
+        scoreConfigs = Map.of(GCS_LT_13, new MonitoringItemConfig(
+            List.of(meta.getGcsScoreCode()), true, 13, CompOp.LE));
+        tubeConfigs = Map.of(
+            PICC_GT_48H, new TubeDurationConfig(meta.getPiccTubeType(), false, 48 * 60, CompOp.GT),
+            CATHETER_GT_48H,
+            new TubeDurationConfig(meta.getCatheterTubeType(), false, 48 * 60, CompOp.GT));
     }
 
-    public DiseaseItemPB fetchDiseaseItem(
-        Long pid, String deptId, String fetchCode, LocalDateTime queryStartUtc, LocalDateTime queryEndUtc
-    ) {
-        if (fetchCode.equals(SYSTOLIC_PRESSURE_LE_100MMHG) ||
-            fetchCode.equals(RESPIRATORY_RATE_GT_22) ||
-            fetchCode.equals(FEVER_GT_38C)
-        ) {
-            Pair<Boolean/*found*/, DiseaseItemDetailsPB> result = fetchMonitoringItem(
-                pid, deptId, fetchCode, queryStartUtc, queryEndUtc, monitoringItemConfigs.get(fetchCode));
-            if (result == null || !result.getFirst()) return null;
-            return result.getSecond().getItem();
+    Map<String, DiseaseItemPB> fetchItems(Long pid, String dept, Collection<String> codes,
+        LocalDateTime start, LocalDateTime end) {
+        if (codes.isEmpty()) return Map.of();
+        Facts facts = reader.read(pid, dept, start, end,
+            codes.stream().anyMatch(tubeConfigs::containsKey));
+        Map<String, DiseaseItemPB> result = new HashMap<>();
+        Set<String> monitorKeys = new HashSet<>();
+        for (String code : codes) {
+            if (monitoringConfigs.containsKey(code)) {
+                monitorKeys.addAll(monitoringConfigs.get(code).monitoringCodes);
+            }
         }
-
-        if (fetchCode.equals(GCS_LT_13)) {
-            Pair<Boolean/*found*/, DiseaseItemDetailsPB> result = fetchScoreItem(
-                pid, deptId, fetchCode, queryStartUtc, queryEndUtc, scoreItemConfigs.get(fetchCode));
-            if (result == null || !result.getFirst()) return null;
-            return result.getSecond().getItem();
+        Map<String, MonitoringParamPB> params = dictionary(dept, monitorKeys);
+        for (String code : codes) {
+            if (tubeConfigs.containsKey(code)) {
+                DiseaseItemPB tube = tubeItem(facts, code, tubeConfigs.get(code));
+                if (tube != null) result.put(code, tube);
+            } else {
+                Pair<Boolean, DiseaseItemDetailsPB> details = scoreConfigs.containsKey(code)
+                    ? scoreItem(facts, code, scoreConfigs.get(code))
+                    : monitoringItem(facts, code, monitoringConfigs.get(code), params);
+                if (details != null && details.getFirst())
+                    result.put(code, details.getSecond().getItem());
+            }
         }
-
-        if (fetchCode.equals(PICC_GT_48H) || fetchCode.equals(CATHETER_GT_48H)) {
-            return fetchTubeItem(pid, deptId, fetchCode, queryStartUtc, queryEndUtc, tubeDurationConfigs.get(fetchCode));
-        }
-
-        return null;
+        return result;
     }
 
-    public DiseaseItemDetailsPB fetchDiseaseItemDetails(
-        Long pid, String deptId, String fetchCode, LocalDateTime queryStartUtc, LocalDateTime queryEndUtc
-    ) {
-        if (fetchCode.equals(SYSTOLIC_PRESSURE_LE_100MMHG) ||
-            fetchCode.equals(RESPIRATORY_RATE_GT_22) ||
-            fetchCode.equals(FEVER_GT_38C)
-        ) {
-            Pair<Boolean/*found*/, DiseaseItemDetailsPB> result = fetchMonitoringItem(
-                pid, deptId, fetchCode, queryStartUtc, queryEndUtc, monitoringItemConfigs.get(fetchCode));
-            if (result == null) return null;
-            return result.getSecond();
-        }
-
-        if (fetchCode.equals(GCS_LT_13)) {
-            Pair<Boolean/*found*/, DiseaseItemDetailsPB> result = fetchScoreItem(
-                pid, deptId, fetchCode, queryStartUtc, queryEndUtc, scoreItemConfigs.get(fetchCode));
-            if (result == null) return null;
-            return result.getSecond();
-        }
-
-        return null;
+    public DiseaseItemPB fetchDiseaseItem(Long pid, String dept, String code,
+        LocalDateTime start, LocalDateTime end) {
+        return fetchItems(pid, dept, Set.of(code), start, end).get(code);
     }
 
-    public Pair<Boolean/*found*/, DiseaseItemDetailsPB> fetchMonitoringItem(
-        Long pid, String deptId, String fetchCode, LocalDateTime queryStartUtc, LocalDateTime queryEndUtc,
-        MonitoringItemConfig config
-    ) {
+    public DiseaseItemDetailsPB fetchDiseaseItemDetails(Long pid, String dept, String code,
+        LocalDateTime start, LocalDateTime end) {
+        Pair<Boolean, DiseaseItemDetailsPB> result = scoreConfigs.containsKey(code)
+            ? fetchScoreItem(pid, dept, code, start, end, scoreConfigs.get(code))
+            : fetchMonitoringItem(pid, dept, code, start, end, monitoringConfigs.get(code));
+        return result == null ? null : result.getSecond();
+    }
+
+    public Pair<Boolean, DiseaseItemDetailsPB> fetchMonitoringItem(Long pid, String dept,
+        String code, LocalDateTime start, LocalDateTime end, MonitoringItemConfig config) {
         if (config == null) return null;
-        LocalDateTime nowUtc = TimeUtils.getNowUtc();
-        queryEndUtc = queryEndUtc.isAfter(nowUtc) ? nowUtc : queryEndUtc;
+        return monitoringItem(reader.read(pid, dept, start, end, false), code, config,
+            dictionary(dept, Set.copyOf(config.monitoringCodes)));
+    }
 
-        // 获取监测参数元数据
-        Map<String, MonitoringParamPB> paramsByCode = deptMonMetaReader.getMonitoringParams(
-            deptId, Set.copyOf(config.monitoringCodes));
-        if (paramsByCode.isEmpty()) {
-            log.error("No monitoring param meta found for deptId: {}, codes: {}",
-                deptId, config.monitoringCodes);
-            return new Pair<>(false, null);
-        }
+    private Map<String, MonitoringParamPB> dictionary(String dept, Set<String> codes) {
+        return codes.isEmpty() ? Map.of() : monitoring.getMonitoringParams(dept, codes);
+    }
 
-        // 初始化返回值相关变量
-        float extremeValue = config.useMinValue ? 10000.0f : -1.0f; // 取最小值时初始化为大值，取最大值时初始化为小值
-        GenericValuePB genericValue = null;
-        ValueMetaPB valueMeta = null;
-        String source = null;
-        LocalDateTime effectiveTime = null;
-        List<TimedGenericValuePB> origValues = new ArrayList<>();
-
-        // 遍历监测代码（支持优先级）
-        for (String monitoringCode : config.monitoringCodes) {
-            MonitoringParamPB param = paramsByCode.get(monitoringCode);
+    private Pair<Boolean, DiseaseItemDetailsPB> monitoringItem(Facts facts, String code,
+        MonitoringItemConfig config, Map<String, MonitoringParamPB> dictionary) {
+        if (config == null) return null;
+        for (String source : config.monitoringCodes) {
+            MonitoringParamPB param = dictionary.get(source);
             if (param == null) continue;
-            ValueMetaPB meta = param.getValueMeta();
-
-            List<PatientMonitoringRecord> records = patientMonRecRepo
-                .findByPidAndParamCodeAndEffectiveTimeRange(
-                    pid, monitoringCode, queryStartUtc, queryEndUtc
-                ).stream()
-                .sorted(Comparator.comparing(PatientMonitoringRecord::getEffectiveTime))
-                .toList();
-
-            origValues = new ArrayList<>();
-            for (PatientMonitoringRecord record : records) {
-                MonitoringValuePB monValPb = ProtoUtils.decodeMonitoringValue(record.getParamValue());
-                if (monValPb == null) continue;
-
-                float rawValue = ValueMetaUtils.convertToFloat(monValPb.getValue(), meta);
-                if (rawValue <= 0) continue;
-
-                origValues.add(TimedGenericValuePB.newBuilder()
-                    .setValue(monValPb.getValue())
-                    .setValueStr(getValueStr(monValPb.getValue(), meta))
-                    .setRecordedAtIso8601(TimeUtils.toIso8601String(record.getEffectiveTime(), ZONE_ID))
-                    .build());
-
-                if (config.useMinValue) {
-                    if (rawValue < extremeValue) {
-                        extremeValue = rawValue;
-                        genericValue = monValPb.getValue();
-                        valueMeta = meta;
-                        source = monitoringCode;
-                        effectiveTime = record.getEffectiveTime();
-                    }
-                } else {
-                    if (rawValue > extremeValue) {
-                        extremeValue = rawValue;
-                        genericValue = monValPb.getValue();
-                        valueMeta = meta;
-                        source = monitoringCode;
-                        effectiveTime = record.getEffectiveTime();
-                    }
-                }
-            }
-
-            // 如果已经找到优先级更高的数据（例如有创数据），直接跳出
-            if (genericValue != null) break;
+            // 诊断仍按整段来源优先级选值，不混用有创和无创数据。
+            Pair<Boolean, DiseaseItemDetailsPB> result = choose(config, code, source,
+                param.getValueMeta(), facts.vitals().getOrDefault(source, List.of()), false);
+            if (result.getFirst()) return result;
         }
-
-        // 构建 DiseaseItemPB
-        if (genericValue == null) {
-            log.info("No monitoring data found for pid: {}, code: {}, time range: {} to {}",
-                    pid, fetchCode, queryStartUtc, queryEndUtc);
-            return new Pair<>(false, null);
-        }
-
-        final String origValueStr = getValueStr(genericValue, valueMeta);
-        final boolean qualified = switch (config.op) {
-            case LE -> extremeValue <= config.threshold;
-            case GE -> extremeValue >= config.threshold;
-            case GT -> extremeValue > config.threshold;
-            case LT -> extremeValue < config.threshold;
-            case EQ -> extremeValue == config.threshold;
-        };
-
-        DiseaseItemPB diseaseItemPb = DiseaseItemPB.newBuilder()
-            .setCode(fetchCode)
-            .setValue(GenericValuePB.newBuilder().setBoolVal(qualified).build())
-            .setOrigValueStr(origValueStr)
-            .setSource(source)
-            .setEffectiveTimeIso8601(TimeUtils.toIso8601String(effectiveTime, ZONE_ID))
-            .build();
-
-        return new Pair<>(true, DiseaseItemDetailsPB.newBuilder()
-            .setOrigValueMeta(valueMeta)
-            .addAllOrigValue(origValues)
-            .setItem(diseaseItemPb)
-            .build());
+        return new Pair<>(false, null);
     }
 
-    public Pair<Boolean/*found*/, DiseaseItemDetailsPB> fetchScoreItem(
-        Long pid, String deptId, String fetchCode, LocalDateTime queryStartUtc, LocalDateTime queryEndUtc,
-        MonitoringItemConfig config
-    ) {
-        if (config == null) return new Pair<>(false, null);
-        if (config.monitoringCodes.size() != 1) {
-            log.error("Invalid monitoring codes for score item: {}, {}", fetchCode, config.monitoringCodes);
-            return new Pair<>(false, null);
-        }
-        final String code = config.monitoringCodes.get(0);
-        LocalDateTime nowUtc = TimeUtils.getNowUtc();
-        queryEndUtc = queryEndUtc.isAfter(nowUtc) ? nowUtc : queryEndUtc;
-
-        // 获取监测参数元数据
-        ScoreGroupMetaPB scoreGroupMeta = scoreMetaService
-            .getConfiguredScoreGroupMeta(code);
-        if (scoreGroupMeta == null) {
-            log.error("No score group meta found for code: {}", code);
-            return new Pair<>(false, null);
-        }
-        ValueMetaPB valueMeta = scoreGroupMeta.getValueMeta();
-
-        // 初始化返回值相关变量
-        float extremeValue = config.useMinValue ? 10000.0f : -1.0f; // 取最小值时初始化为大值，取最大值时初始化为小值
-        GenericValuePB genericValue = null;
-        String source = null;
-        LocalDateTime effectiveTime = null;
-        List<TimedGenericValuePB> origValues = new ArrayList<>();
-
-        for (PatientScore record : patientScoreRepo
-            .findByPidAndScoreGroupCodeAndEffectiveTimeBetweenAndIsDeletedFalse(pid, code, queryStartUtc, queryEndUtc)
-            .stream().sorted(Comparator.comparing(PatientScore::getEffectiveTime)).toList()
-        ) {
-            ScoreGroupPB scoreGroupPb = ScoreMapper.toScoreGroupPB(record, ZONE_ID);
-            if (scoreGroupPb == null) continue;
-            GenericValuePB scoreGenericValue = scoreGroupPb.getGroupScore();
-
-            origValues.add(TimedGenericValuePB.newBuilder()
-                .setValue(scoreGenericValue)
-                .setValueStr(getValueStr(scoreGenericValue, valueMeta))
-                .setRecordedAtIso8601(TimeUtils.toIso8601String(record.getEffectiveTime(), ZONE_ID))
-                .build());
-
-            float rawValue = ValueMetaUtils.convertToFloat(scoreGenericValue, valueMeta);
-            if (rawValue <= 0) continue;
-
-            if (config.useMinValue) {
-                if (rawValue < extremeValue) {
-                    extremeValue = rawValue;
-                    genericValue = scoreGenericValue;
-                    source = code;
-                    effectiveTime = record.getEffectiveTime();
-                }
-            } else {
-                if (rawValue > extremeValue) {
-                    extremeValue = rawValue;
-                    genericValue = scoreGenericValue;
-                    source = code;
-                    effectiveTime = record.getEffectiveTime();
-                }
-            }
-        }
-
-        // 构建 DiseaseItemPB
-        if (genericValue == null) {
-            log.info("No monitoring data found for pid: {}, code: {}, time range: {} to {}",
-                    pid, fetchCode, queryStartUtc, queryEndUtc);
-            return new Pair<>(false, DiseaseItemDetailsPB.newBuilder()
-                .setOrigValueMeta(valueMeta)
-                .addAllOrigValue(origValues)
-                .build());
-        }
-
-        final String origValueStr = getValueStr(genericValue, valueMeta);
-        final boolean qualified = switch (config.op) {
-            case LE -> extremeValue <= config.threshold;
-            case GE -> extremeValue >= config.threshold;
-            case GT -> extremeValue > config.threshold;
-            case LT -> extremeValue < config.threshold;
-            case EQ -> extremeValue == config.threshold;
-        };
-
-        DiseaseItemPB diseaseItemPb = DiseaseItemPB.newBuilder()
-            .setCode(fetchCode)
-            .setValue(GenericValuePB.newBuilder().setBoolVal(qualified).build())
-            .setOrigValueStr(origValueStr)
-            .setSource(source)
-            .setEffectiveTimeIso8601(TimeUtils.toIso8601String(effectiveTime, ZONE_ID))
-            .build();
-
-        return new Pair<>(true, DiseaseItemDetailsPB.newBuilder()
-            .setOrigValueMeta(valueMeta)
-            .addAllOrigValue(origValues)
-            .setItem(diseaseItemPb)
-            .build());
-    }
-
-    public DiseaseItemPB fetchTubeItem(
-        Long pid, String deptId, String fetchCode, LocalDateTime queryStartUtc, LocalDateTime queryEndUtc,
-        TubeDurationConfig config
-    ) {
+    public Pair<Boolean, DiseaseItemDetailsPB> fetchScoreItem(Long pid, String dept, String code,
+        LocalDateTime start, LocalDateTime end, MonitoringItemConfig config) {
         if (config == null) return null;
-        List<TubeType> tubeTypes = tubeTypeReader.findTubeTypes(deptId, config.tubeType);
-        if (tubeTypes.size() != 1) {
-            log.error("Invalid tube types for tube item: {}, {}", fetchCode, tubeTypes);
-            return null;
-        }
-        final Integer tubeTypeId = tubeTypes.get(0).getId();
-        LocalDateTime nowUtc = TimeUtils.getNowUtc();
-        queryEndUtc = queryEndUtc.isAfter(nowUtc) ? nowUtc : queryEndUtc;
+        return scoreItem(reader.read(pid, dept, start, end, false), code, config);
+    }
 
-        // 查找插管记录，按照管道类型过滤
-        List<Long> rootRecordIds = patientTubeRecordRepo
-            .findByPidAndDateRange(pid, queryStartUtc, queryEndUtc)
-            .stream()
-            .filter(record -> record.getTubeTypeId() == tubeTypeId)
-            .map(PatientTubeRecord::getRootTubeRecordId)
-            .collect(Collectors.toSet())
-            .stream()
-            .toList();
+    private Pair<Boolean, DiseaseItemDetailsPB> scoreItem(Facts facts, String code,
+        MonitoringItemConfig config) {
+        if (config.monitoringCodes.size() != 1) return new Pair<>(false, null);
+        String source = config.monitoringCodes.getFirst();
+        ScoreGroupMetaPB meta = scores.getConfiguredScoreGroupMeta(source);
+        if (meta == null) return new Pair<>(false, null);
+        return choose(config, code, source, meta.getValueMeta(),
+            facts.scores().getOrDefault(source, List.of()), true);
+    }
 
-        // 根据 rootId 分组
-        Map<Long, List<PatientTubeRecord>> rootRecordMap = patientTubeRecordRepo
-            .findByRootTubeRecordIdInAndIsDeletedFalse(rootRecordIds)
-            .stream()
-            .collect(Collectors.groupingBy(PatientTubeRecord::getRootTubeRecordId));
-        
-        // 统计各分组的累计插管时常，终止时间为 queryEndUtc或removedAt，取最小值
-        String source = null;
-        LocalDateTime effectiveTime = null;
-        Integer extremeDurationMinutes = config.useMinValue ? 1000000 : -1;
-        Integer totalMinutes = 0;
-        for (List<PatientTubeRecord> records : rootRecordMap.values()) {
-            int durationMinutes = 0;
-            LocalDateTime insertedAt = null;
-            LocalDateTime removedAt = null;
-            for (PatientTubeRecord record : records) {
-                insertedAt = record.getInsertedAt();
-                if (record.getRemovedAt() == null || record.getRemovedAt().isAfter(queryEndUtc)) {
-                    removedAt = queryEndUtc;
-                } else {
-                    removedAt = record.getRemovedAt();
-                }
-                durationMinutes += Duration.between(insertedAt, removedAt).toMinutes();
-            }
-            if (config.useMinValue) {
-                if (durationMinutes < extremeDurationMinutes) {
-                    extremeDurationMinutes = durationMinutes;
-                    source = config.tubeType;
-                    effectiveTime = insertedAt;
-                }
-            } else {
-                if (durationMinutes > extremeDurationMinutes) {
-                    extremeDurationMinutes = durationMinutes;
-                    source = config.tubeType;
-                    effectiveTime = insertedAt;
-                }
-            }
-            totalMinutes += durationMinutes;
-        }
-
-        // 构建 DiseaseItemPB
-        if (source == null) {
-            log.info("No tube data found for pid: {}, code: {}, time range: {} to {}",
-                    pid, fetchCode, queryStartUtc, queryEndUtc);
-            return null;
-        }
-
-        final int totalHours = totalMinutes / 60;
-        final String origValueStr = String.format("%d小时", totalHours);
-        final boolean qualified = switch (config.op) {
-            case LE -> totalMinutes <= config.durationMinutes;
-            case GE -> totalMinutes >= config.durationMinutes;
-            case GT -> totalMinutes > config.durationMinutes;
-            case LT -> totalMinutes < config.durationMinutes;
-            case EQ -> totalMinutes == config.durationMinutes;
+    private Pair<Boolean, DiseaseItemDetailsPB> choose(MonitoringItemConfig config, String code,
+        String source, ValueMetaPB original, List<Point> facts, boolean nursingScore) {
+        VitalMeasurement measurement = switch (code) {
+            case SYSTOLIC_PRESSURE_LE_100MMHG -> VitalMeasurement.PRESSURE;
+            case RESPIRATORY_RATE_GT_22 -> VitalMeasurement.RESPIRATORY_RATE;
+            case FEVER_GT_38C -> VitalMeasurement.TEMPERATURE;
+            default -> VitalMeasurement.CUSTOM;
         };
-        return DiseaseItemPB.newBuilder()
-            .setCode(fetchCode)
-            .setValue(GenericValuePB.newBuilder().setBoolVal(qualified).build())
-            .setOrigValueStr(origValueStr)
-            .setSource(source)
-            .setEffectiveTimeIso8601(TimeUtils.toIso8601String(effectiveTime, ZONE_ID))
-            .build();
+        ValueMetaPB meta = measurement.displayMeta(original);
+        DiseaseItemDetailsPB.Builder result = DiseaseItemDetailsPB.newBuilder()
+            .setOrigValueMeta(meta);
+        Float extreme = null;
+        for (Point fact : facts) {
+            GenericValuePB value = nursingScore ? fact.value()
+                : measurement.value(fact.value(), fact.unit(), original);
+            if (!BgaValue.matches(value, meta)) continue;
+            Float number = ValueMetaUtils.convertToFloatObj(value, meta);
+            if (number == null || !Float.isFinite(number) || (!nursingScore && number <= 0))
+                continue;
+            String text = ValueMetaUtils.extractAndFormatParamValue(value, meta)
+                + meta.getUnit();
+            String time = TimeUtils.toIso8601String(fact.time(), zone);
+            result.addOrigValue(TimedGenericValuePB.newBuilder().setValue(value)
+                .setValueStr(text).setRecordedAtIso8601(time));
+            if (number <= 0
+                || extreme != null && (config.useMinValue ? number >= extreme : number <= extreme))
+                continue;
+            extreme = number;
+            result.setItem(
+                item(code, source, config.op.matches(number, config.threshold), text, time));
+        }
+        return new Pair<>(result.hasItem(), result.build());
     }
 
-    private String getValueStr(GenericValuePB genericValue, ValueMetaPB valueMeta) {
-        if (genericValue == null || valueMeta == null) return "";
-        return ValueMetaUtils.extractAndFormatParamValue(genericValue, valueMeta) + valueMeta.getUnit();
+    public DiseaseItemPB fetchTubeItem(Long pid, String dept, String code, LocalDateTime start,
+        LocalDateTime end, TubeDurationConfig config) {
+        if (config == null) return null;
+        return tubeItem(reader.read(pid, dept, start, end, true), code, config);
     }
 
-    private final String ZONE_ID;
-    private final String IBP_S_MONITORING_CODE;
-    private final String NIBP_S_MONITORING_CODE;
-    private final String RESPIRATORY_RATE_MONITORING_CODE;
-    private final String TEMPERATURE_MONITORING_CODE;
-    private final String GCS_SCORE_CODE;
-    private final String PICC_TUBE_TYPE;
-    private final String CATHETER_TUBE_TYPE;
-    private final Map<String, MonitoringItemConfig> monitoringItemConfigs;
-    private final Map<String, MonitoringItemConfig> scoreItemConfigs;
-    private final Map<String, TubeDurationConfig> tubeDurationConfigs;
+    private DiseaseItemPB tubeItem(Facts facts, String code, TubeDurationConfig config) {
+        List<TubeType> types = tubes.findTubeTypes(facts.dept(), config.tubeType);
+        if (types.size() != 1) return null;
+        int typeId = types.getFirst().getId();
+        Set<Long> roots = new HashSet<>();
+        for (Segment segment : facts.tubes()) {
+            if (segment.type() == typeId && (segment.end() == null ||
+                !segment.end().isBefore(facts.from()))) roots.add(segment.root());
+        }
+        Map<Long, Long> minutes = new TreeMap<>();
+        Map<Long, LocalDateTime> last = new HashMap<>();
+        for (Segment segment : facts.tubes()) {
+            if (!roots.contains(segment.root())) continue;
+            LocalDateTime until = segment.end() == null || segment.end().isAfter(facts.until())
+                ? facts.until()
+                : segment.end();
+            if (!segment.start().isBefore(until)) continue;
+            minutes.merge(segment.root(), Duration.between(segment.start(), until).toMinutes(),
+                Long::sum);
+            last.merge(segment.root(), segment.start(), (a, b) -> a.isAfter(b) ? a : b);
+        }
+        if (minutes.isEmpty()) return null;
+        Comparator<Long> duration = Comparator.comparingLong(minutes::get);
+        long chosen = Collections.min(minutes.keySet(),
+            config.useMinValue ? duration : duration.reversed());
+        long total = minutes.values().stream().mapToLong(Long::longValue).sum();
+        return item(code, config.tubeType, config.op.matches(total, config.durationMinutes),
+            (total / 60) + "小时", TimeUtils.toIso8601String(last.get(chosen), zone));
+    }
 
-    private final ConfigProtoService protoService;
-    private final DeptMonMetaReader deptMonMetaReader;
-    private final ScoreMetaService scoreMetaService;
-    private final TubeTypeReader tubeTypeReader;
-    private final PatientMonitoringRecordRepository patientMonRecRepo;
-    private final PatientScoreRepository patientScoreRepo;
-    private final PatientTubeRecordRepository patientTubeRecordRepo;
+    private DiseaseItemPB item(String code, String source, boolean flag, String text, String time) {
+        return DiseaseItemPB.newBuilder().setCode(code).setSource(source)
+            .setValue(GenericValuePB.newBuilder().setBoolVal(flag)).setOrigValueStr(text)
+            .setEffectiveTimeIso8601(time).build();
+    }
+
+    public static final String SYSTOLIC_PRESSURE_LE_100MMHG = "SYSTOLIC_PRESSURE_LE_100MMHG";
+    public static final String RESPIRATORY_RATE_GT_22 = "RESPIRATORY_RATE_GT_22";
+    public static final String FEVER_GT_38C = "FEVER_GT_38C";
+    public static final String GCS_LT_13 = "GCS_LT_13";
+    public static final String PICC_GT_48H = "PICC_GT_48H";
+    public static final String CATHETER_GT_48H = "CATHETER_GT_48H";
+    private final String zone;
+    private final DiagnosisEvidenceReader reader;
+    private final DeptMonMetaReader monitoring;
+    private final ScoreMetaService scores;
+    private final TubeTypeReader tubes;
+    private final Map<String, MonitoringItemConfig> monitoringConfigs;
+    private final Map<String, MonitoringItemConfig> scoreConfigs;
+    private final Map<String, TubeDurationConfig> tubeConfigs;
 }
-
-/*
-items {  // todo: 新增血气表；血气参数(device_data => 单独的血气表 => 从血气表中取出)  时间范围内最高值
-    code: "LACTATE_GE_2MMOL_L"
-    name: "血乳酸>=2mmol/L"
-    description: "血乳酸浓度大于等于2mmol/L"
-    value_meta {
-        value_type: BOOL
-    }
-    auto_calculated: true
-}
-*/

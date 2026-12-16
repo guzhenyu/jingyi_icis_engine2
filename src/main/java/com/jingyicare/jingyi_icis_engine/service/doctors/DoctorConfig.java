@@ -1,60 +1,80 @@
 package com.jingyicare.jingyi_icis_engine.service.doctors;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import lombok.*;
 import lombok.extern.slf4j.Slf4j;
 
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisDiagnosis.*;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisDoctorScore.*;
-
-import com.jingyicare.jingyi_icis_engine.entity.doctors.*;
-import com.jingyicare.jingyi_icis_engine.repository.doctors.*;
+import com.jingyicare.jingyi_icis_engine.entity.doctors.DiseaseMeta;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisDiagnosis.DiagnosisPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisDiagnosis.DiseaseMetaPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisDoctorScore.ApacheIIScoreMetaPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisDoctorScore.DoctorScoreFactorMetaPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisDoctorScore.DoctorScoreFactorPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisDoctorScore.DoctorScorePB;
+import com.jingyicare.jingyi_icis_engine.repository.doctors.DiseaseMetaRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
-import com.jingyicare.jingyi_icis_engine.utils.*;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
+import com.jingyicare.jingyi_icis_engine.utils.LogUtils;
+import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 
 @Service
 @Slf4j
 public class DoctorConfig {
     public DoctorConfig(
         @Autowired ConfigurableApplicationContext context,
+        @Autowired LockExecutor locks,
         @Autowired ConfigProtoService protoService,
         @Autowired DiseaseMetaRepository diseaseMetaRepo
     ) {
+        this.locks = locks;
         this.context = context;
-        this.diagnosisPb  = protoService.getConfig().getDiagnosis();
+        this.diagnosisPb = protoService.getConfig().getDiagnosis();
         this.doctorScorePb = protoService.getConfig().getDoctorScore();
         this.diseaseMetaRepo = diseaseMetaRepo;
     }
 
-    @Transactional
     public void initialize() {
+        locks.execute(List.of(LockKeys.doctorDiseaseMeta()), () -> {
+            initializeLocked();
+            return null;
+        });
+    }
+
+    private void initializeLocked() {
         // 初始化诊断疾病表
         Set<String> existingCodes = new HashSet<>();
         for (DiseaseMeta diseaseMeta : diseaseMetaRepo.findAll()) {
             existingCodes.add(diseaseMeta.getCode());
         }
 
+        List<DiseaseMeta> additions = new ArrayList<>();
         for (DiseaseMetaPB diseaseMetaPb : diagnosisPb.getDiseaseMetaList()) {
-            if (existingCodes.contains(diseaseMetaPb.getCode())) {
+            if (!existingCodes.add(diseaseMetaPb.getCode())) {
                 continue; // 如果疾病编码已存在，则跳过
             }
             DiseaseMeta diseaseMeta = new DiseaseMeta();
             diseaseMeta.setCode(diseaseMetaPb.getCode());
             diseaseMeta.setName(diseaseMetaPb.getName());
             diseaseMeta.setDescription(diseaseMetaPb.getDescription());
-            diseaseMeta.setDiseaseMetaPbtxt(ProtoUtils.encodeDiseaseMeta(diseaseMetaPb)); // 序列化并base64
-            diseaseMetaRepo.save(diseaseMeta);
-            log.info("Initialized DiseaseMeta: {}, {}", diseaseMeta.getCode(), diseaseMeta.getName());
+            diseaseMeta.setDiseaseMetaPbtxt(ProtoUtils.encodeDiseaseMeta(diseaseMetaPb));
+            additions.add(diseaseMeta);
+            log.info("初始化诊断疾病元数据 {} {}", diseaseMeta.getCode(), diseaseMeta.getName());
         }
+        if (!additions.isEmpty()) diseaseMetaRepo.saveAll(additions);
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public void checkIntegrity() {
         // 检查诊断疾病表完整性(数据库中的疾病编码是否在配置文件中存在)
         Set<String> existingCodes = new HashSet<>();
@@ -70,23 +90,22 @@ public class DoctorConfig {
         }
 
         // 检查apache评分配置是否完整一致
-        CheckApacheIIMeta();
+        checkApacheIIMeta();
     }
 
-    @Transactional
     public void refresh() {
         // 刷新逻辑
     }
 
     // 检查apache评分编码是否存在重复，评分项和系数项是否一一对应
-    private void CheckApacheIIMeta() {
+    private void checkApacheIIMeta() {
         ApacheIIScoreMetaPB apacheMetaPb = doctorScorePb.getApacheIiMeta();
         Map<String, String> metaToFactorMap = new HashMap<>();
 
         // aps
         for (DoctorScoreFactorMetaPB factorMeta : apacheMetaPb.getApsParamList()) {
             if (metaToFactorMap.put(factorMeta.getCode(), "aps_param") != null) {
-                log.error("Duplicate DoctorScoreFactorMetaPB code found in aps_param: {}", factorMeta.getCode());
+                log.error("aps_param 存在重复评分编码 {}", factorMeta.getCode());
                 LogUtils.flushAndQuit(context);
             }
         }
@@ -94,7 +113,7 @@ public class DoctorConfig {
         // chc
         for (DoctorScoreFactorMetaPB factorMeta : apacheMetaPb.getChcParamList()) {
             if (metaToFactorMap.put(factorMeta.getCode(), "chc_param") != null) {
-                log.error("Duplicate DoctorScoreFactorMetaPB code found in chc_param: {}", factorMeta.getCode());
+                log.error("chc_param 存在重复评分编码 {}", factorMeta.getCode());
                 LogUtils.flushAndQuit(context);
             }
         }
@@ -169,11 +188,11 @@ public class DoctorConfig {
 
         for (DoctorScoreFactorPB factor : factorList) {
             if (!metaCodes.contains(factor.getCode())) {
-                log.error("FactorPB code '{}' in category '{}' does not match any FactorMetaPB code", factor.getCode(), category);
+                log.error("评分编码 {} 在分组 {} 中无对应元数据", factor.getCode(), category);
                 LogUtils.flushAndQuit(context);
             }
             if (metaToFactorMap.put(factor.getCode(), category) != null) {
-                log.error("FactorPB code '{}' in category '{}' is already mapped to another category", factor.getCode(), category);
+                log.error("评分编码 {} 在分组 {} 中与其他分组重复", factor.getCode(), category);
                 LogUtils.flushAndQuit(context);
             }
         }
@@ -183,4 +202,5 @@ public class DoctorConfig {
     private final DiagnosisPB diagnosisPb;
     private final DoctorScorePB doctorScorePb;
     private final DiseaseMetaRepository diseaseMetaRepo;
+    private final LockExecutor locks;
 }

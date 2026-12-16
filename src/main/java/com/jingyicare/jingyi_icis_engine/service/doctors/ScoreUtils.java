@@ -1,113 +1,40 @@
 package com.jingyicare.jingyi_icis_engine.service.doctors;
 
-import java.time.LocalDateTime;
-import java.util.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisDoctorScore.FactorScoreRangePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisDoctorScore.FactorScoreRulePB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
+import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
+import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 
-import lombok.*;
-import lombok.extern.slf4j.Slf4j;
-
-import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisDoctorScore.*;
-import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
-import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
-
-import com.jingyicare.jingyi_icis_engine.utils.*;
-
-@Slf4j
-public class ScoreUtils {
-    @AllArgsConstructor
-    public static class ScorerInfo {
-        public Long pid;
-        public String deptId;
-        public LocalDateTime scoreTime;
-        public String scoredBy;
-        public String scoredByAccountName;
-        public LocalDateTime evalStartAt;
-        public LocalDateTime evalEndAt;
-        public LocalDateTime modifiedAt;
-        public String modifiedBy;
-        public Boolean isDeleted;
-        public String deletedBy;
-        public String deletedByAccountName;
-        public LocalDateTime deletedAt;
-    }
+/** 候选择值和正式计分共用区间定义。规则缺口和重叠都不能被解释为正常值。 */
+public final class ScoreUtils {
+    private ScoreUtils() {}
 
     public static int calcFactorScore(
-        String code, GenericValuePB value, ValueMetaPB valueMeta, FactorScoreRulePB factorScoreRule
+        String code, GenericValuePB value, ValueMetaPB type, FactorScoreRulePB rule
     ) {
-        Float numericVal = ValueMetaUtils.convertToFloatObj(value, valueMeta);
-        if (numericVal == null) {
-            log.error("Value for code {} is null, value {}", code, value);
-            return 0;
-        }
-
-        // 遍历该 rule 内所有区间，找到第一个匹配的分数并返回
-        for (FactorScoreRangePB range : factorScoreRule.getRangeList()) {
-            if (isValueInRange(numericVal, range)) {
-                return range.getScore();
-            }
-        }
-
-        // 如果没有任何区间匹配，可自定义返回默认值
-        return 0;
+        Float numeric = ValueMetaUtils.convertToFloatObj(value, type);
+        if (numeric == null) throw new IllegalArgumentException("请核对评分参数类型 " + code);
+        return points(code, numeric, rule);
     }
 
-    public static boolean isValueInRange(Float numericVal, FactorScoreRangePB range) {
-        // 下界检查
-        if (!range.getIsLowerUnbounded()) {
-            if (range.getIncludeLowerBound()) {
-                // [lower_bound, ...
-                if (numericVal < range.getLowerBound()) {
-                    return false;
-                }
-            } else {
-                // (lower_bound, ...
-                if (numericVal <= range.getLowerBound()) {
-                    return false;
-                }
-            }
+    public static int points(String code, float value, FactorScoreRulePB rule) {
+        if (!Float.isFinite(value)) throw new IllegalArgumentException("请核对评分值 " + code);
+        Integer points = null;
+        for (FactorScoreRangePB range : rule.getRangeList()) {
+            if (!includes(value, range)) continue;
+            if (points != null) throw new IllegalArgumentException("评分区间重叠，请核对 " + code);
+            points = range.getScore();
         }
-
-        // 上界检查
-        if (!range.getIsUpperUnbounded()) {
-            if (range.getIncludeUpperBound()) {
-                // ..., upper_bound]
-                if (numericVal > range.getUpperBound()) {
-                    return false;
-                }
-            } else {
-                // ..., upper_bound)
-                if (numericVal >= range.getUpperBound()) {
-                    return false;
-                }
-            }
-        }
-
-        // 如果都通过检查，表示 numericVal 在此区间内
-        return true;
+        if (points == null) throw new IllegalArgumentException("未匹配到评分区间，请核对 " + code);
+        return points;
     }
 
-    public static Pair<ReturnCode, Integer> countScoreFactors(
-        List<DoctorScoreFactorMetaPB> metas,
-        List<DoctorScoreFactorPB> factors,
-        StatusCode unexpectedFactorStatusCode,
-        List<String> statusCodeMsgList
-    ) {
-        int cnt = 0;
-        for (DoctorScoreFactorPB factor : factors) {
-            String code = factor.getCode();
-            DoctorScoreFactorMetaPB factorMeta = metas.stream()
-                .filter(meta -> meta.getCode().equals(code))
-                .findFirst()
-                .orElse(null);
-            if (factorMeta == null) {
-                log.error("No ValueMetaPB found for Caprini code: {}", code);
-                return new Pair<>(ReturnCodeUtils.getReturnCode(statusCodeMsgList, unexpectedFactorStatusCode, code), null);
-            }
-            if (ValueMetaUtils.convertToBool(factor.getValue(), factorMeta.getValueMeta())) {
-                cnt++;
-            }
-        }
-        return new Pair<>(ReturnCodeUtils.getReturnCode(statusCodeMsgList, StatusCode.OK), cnt);
+    private static boolean includes(float value, FactorScoreRangePB range) {
+        boolean above = range.getIsLowerUnbounded() || value > range.getLowerBound()
+            || (range.getIncludeLowerBound() && value == range.getLowerBound());
+        boolean below = range.getIsUpperUnbounded() || value < range.getUpperBound()
+            || (range.getIncludeUpperBound() && value == range.getUpperBound());
+        return above && below;
     }
 }

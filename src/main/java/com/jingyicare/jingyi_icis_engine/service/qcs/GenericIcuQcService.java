@@ -11,7 +11,6 @@ import org.springframework.transaction.annotation.Transactional;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
-import com.jingyicare.jingyi_icis_engine.entity.doctors.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.*;
 import com.jingyicare.jingyi_icis_engine.entity.scores.*;
 import com.jingyicare.jingyi_icis_engine.entity.users.*;
@@ -19,11 +18,13 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSepticShock.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
-import com.jingyicare.jingyi_icis_engine.repository.doctors.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.*;
 import com.jingyicare.jingyi_icis_engine.repository.scores.*;
 import com.jingyicare.jingyi_icis_engine.repository.users.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreQcReader;
+import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreQcReader.ApacheScore;
+import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreQcReader.VteExecution;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientService;
@@ -48,9 +49,7 @@ public class GenericIcuQcService {
         @Autowired AccountRepository accountRepo,
         @Autowired RbacRoleRepository roleRepo,
         @Autowired BedMetaReader bedMetaReader,
-        @Autowired ApacheIIScoreRepository apacheRepo,
-        @Autowired VTECapriniScoreRepository vteCapriniRepo,
-        @Autowired VTEPaduaScoreRepository vtePaduaRepo,
+        @Autowired DoctorScoreQcReader doctorScores,
         @Autowired PatientScoreRepository patientScoreRepo
     ) {
         this.zoneId = protoService.getConfig().getZoneId();
@@ -66,9 +65,7 @@ public class GenericIcuQcService {
         this.accountRepo = accountRepo;
         this.roleRepo = roleRepo;
         this.bedMetaReader = bedMetaReader;
-        this.apacheRepo = apacheRepo;
-        this.vteCapriniRepo = vteCapriniRepo;
-        this.vtePaduaRepo = vtePaduaRepo;
+        this.doctorScores = doctorScores;
         this.patientScoreRepo = patientScoreRepo;
     }
 
@@ -105,13 +102,42 @@ public class GenericIcuQcService {
             .filter(code -> !StrUtils.isBlank(code))
             .collect(Collectors.toSet());
         List<PeriodSegment> monthSegments = splitByLocalMonth(queryStartUtc, queryEndUtc);
-        Map<String, List<PatientRecord>> patientsByDept = loadPatientsByDept(
-            deptScope.deptIds, queryStartUtc, queryEndUtc);
-        List<PatientRecord> allPatients = patientsByDept.values().stream()
-            .flatMap(Collection::stream)
-            .sorted(Comparator.comparing(PatientRecord::getAdmissionTime, Comparator.nullsLast(Comparator.naturalOrder())))
-            .toList();
+        boolean needsApache = shouldCalculate(requestedCodes,
+            Consts.ICU_4_APACHE2_OVER15_ADMISSION_RATE) || shouldCalculate(requestedCodes,
+            Consts.ICU_11_STANDARDIZED_MORTALITY_RATIO);
+        boolean needsVte = shouldCalculate(requestedCodes, Consts.ICU_7_DVT_PREVENTION_RATE);
 
+        // 患者查询使用出科时间 > 起点。医生评分包含出科时刻，预取时按数据库精度多取一微秒。
+        LocalDateTime lookupStart = needsApache || needsVte
+            ? queryStartUtc.minusNanos(1_000) : queryStartUtc;
+        Map<String, List<PatientRecord>> patientsByDept = loadPatientsByDept(
+            deptScope.deptIds, lookupStart, queryEndUtc);
+        List<PatientRecord> scorePatients = patientsByDept.values().stream()
+            .flatMap(Collection::stream)
+            .sorted(Comparator.comparing(PatientRecord::getAdmissionTime,
+                Comparator.nullsLast(Comparator.naturalOrder())))
+            .toList();
+        // 其余质控指标继续使用原有的患者范围，避免组合查询时改变分母。
+        List<PatientRecord> allPatients = scorePatients;
+        if (needsApache || needsVte) {
+            patientsByDept.values().forEach(rows -> rows.removeIf(
+                patient -> dischargedBy(patient, queryStartUtc)));
+            allPatients = scorePatients.stream()
+                .filter(patient -> !dischargedBy(patient, queryStartUtc)).toList();
+        }
+
+        // 月度与汇总共用批量查询，各指标在自己的统计时段中选取证据。
+        Map<Long, List<ApacheScore>> apache;
+        Map<Long, List<VteExecution>> vte;
+        try {
+            List<Long> ids = needsApache || needsVte ? pids(scorePatients) : List.of();
+            apache = needsApache ? doctorScores.apacheScores(ids) : Map.of();
+            vte = needsVte ? doctorScores.vteExecutions(ids) : Map.of();
+        } catch (DoctorScoreQcReader.InvalidData e) {
+            log.error("读取质控所需的医生评分失败", e);
+            return GetGenericIcuQcResp.newBuilder().setRt(ReturnCodeUtils.getReturnCode(
+                statusMsgList, StatusCode.INTERNAL_EXCEPTION, e.getMessage())).build();
+        }
         GetGenericIcuQcResp.Builder builder = GetGenericIcuQcResp.newBuilder()
             .setRt(ReturnCodeUtils.getReturnCode(statusMsgList, StatusCode.OK));
 
@@ -129,7 +155,7 @@ public class GenericIcuQcService {
         }
         if (shouldCalculate(requestedCodes, Consts.ICU_4_APACHE2_OVER15_ADMISSION_RATE)) {
             builder.setApache2Over15AdmissionRate(calculateApache2(
-                monthSegments, queryStartUtc, queryEndUtc, allPatients));
+                monthSegments, queryStartUtc, queryEndUtc, scorePatients, apache));
         }
         if (shouldCalculate(requestedCodes, Consts.ICU_5_SEPTIC_SHOCK_BUNDLE_COMPLETION_RATE)) {
             builder.setSepticShockBundleCompletionRate(calculateSepticShockBundleCompletionRate(
@@ -138,8 +164,9 @@ public class GenericIcuQcService {
         if (shouldCalculate(requestedCodes, Consts.ICU_6_PRE_ANTIBIOTIC_PATHOGEN_TEST_RATE)) {
             builder.setPreAntibioticPathogenTestRate(slot(Consts.ICU_6_PRE_ANTIBIOTIC_PATHOGEN_TEST_RATE));
         }
-        if (shouldCalculate(requestedCodes, Consts.ICU_7_DVT_PREVENTION_RATE)) {
-            builder.setDvtPreventionRate(calculateDvt(monthSegments, queryStartUtc, queryEndUtc, allPatients));
+        if (needsVte) {
+            builder.setDvtPreventionRate(calculateDvt(
+                monthSegments, queryStartUtc, queryEndUtc, scorePatients, vte));
         }
         if (shouldCalculate(requestedCodes, Consts.ICU_8_ARDS_PRONE_POSITION_RATE)) {
             builder.setArdsPronePositionRate(slot(Consts.ICU_8_ARDS_PRONE_POSITION_RATE));
@@ -156,7 +183,7 @@ public class GenericIcuQcService {
         }
         if (shouldCalculate(requestedCodes, Consts.ICU_11_STANDARDIZED_MORTALITY_RATIO)) {
             builder.setStandardizedMortalityRatio(calculateStandardizedMortality(
-                monthSegments, queryStartUtc, queryEndUtc, allPatients));
+                monthSegments, queryStartUtc, queryEndUtc, scorePatients, apache));
         }
         if (shouldCalculate(requestedCodes, Consts.ICU_12_UNPLANNED_EXTUBATION_RATE)) {
             builder.setUnplannedExtubationRate(slot(Consts.ICU_12_UNPLANNED_EXTUBATION_RATE));
@@ -464,9 +491,8 @@ public class GenericIcuQcService {
         List<PeriodSegment> monthSegments,
         LocalDateTime queryStartUtc,
         LocalDateTime queryEndUtc,
-        List<PatientRecord> patients
+        List<PatientRecord> patients, Map<Long, List<ApacheScore>> apacheMap
     ) {
-        Map<Long, List<ApacheIIScore>> apacheMap = apacheScoreMap(patients);
         IcuQcApache2Over15AdmissionRatePB.Builder builder = IcuQcApache2Over15AdmissionRatePB.newBuilder()
             .setId(idFor(Consts.ICU_4_APACHE2_OVER15_ADMISSION_RATE, true));
         IcuQcApache2Over15AdmissionRateConfigPB config = qcConfig.getApache2Over15AdmissionRate();
@@ -479,7 +505,7 @@ public class GenericIcuQcService {
 
     private IcuQcPatientMetricItemPB calculateApache2Item(
         LocalDateTime statsStartUtc, LocalDateTime statsEndUtc,
-        List<PatientRecord> patients, Map<Long, List<ApacheIIScore>> apacheMap,
+        List<PatientRecord> patients, Map<Long, List<ApacheScore>> apacheMap,
         IcuQcApache2Over15AdmissionRateConfigPB config
     ) {
         if (config.getCountByAdmissionTime()) {
@@ -490,16 +516,16 @@ public class GenericIcuQcService {
 
     private IcuQcPatientMetricItemPB calculateApache2ByFirstScoreTimeItem(
         LocalDateTime statsStartUtc, LocalDateTime statsEndUtc,
-        List<PatientRecord> patients, Map<Long, List<ApacheIIScore>> apacheMap
+        List<PatientRecord> patients, Map<Long, List<ApacheScore>> apacheMap
     ) {
         IcuQcPatientMetricItemPB.Builder builder = patientMetricItemBuilder(statsStartUtc, statsEndUtc);
         double numerator = 0;
         double denominator = 0;
         for (PatientRecord patient : patients) {
-            ApacheIIScore score = firstValidApacheScoreInPeriod(
+            ApacheScore score = firstValidApacheScoreInPeriod(
                 patient, apacheMap.getOrDefault(patient.getId(), List.of()), statsStartUtc, statsEndUtc);
             if (score == null) continue;
-            int apacheScore = score.getApacheIiScore();
+            int apacheScore = score.totalScore();
             boolean isInNumerator = apacheScore >= 15;
             if (isInNumerator) numerator += 1;
             denominator += 1;
@@ -510,8 +536,8 @@ public class GenericIcuQcService {
                 .setEvidenceType("apache2")
                 .setEvidenceValue(apacheScore)
                 .setApache2Score(apacheScore)
-                .setNumeratorTimeIso8601(TimeUtils.toIso8601String(score.getScoreTime(), zoneId))
-                .setDenominatorTimeIso8601(TimeUtils.toIso8601String(score.getScoreTime(), zoneId))
+                .setNumeratorTimeIso8601(TimeUtils.toIso8601String(score.scoreTime(), zoneId))
+                .setDenominatorTimeIso8601(TimeUtils.toIso8601String(score.scoreTime(), zoneId))
                 .build());
         }
         return builder.setNumerator(numerator)
@@ -522,16 +548,16 @@ public class GenericIcuQcService {
 
     private IcuQcPatientMetricItemPB calculateApache2ByAdmissionTimeItem(
         LocalDateTime statsStartUtc, LocalDateTime statsEndUtc,
-        List<PatientRecord> patients, Map<Long, List<ApacheIIScore>> apacheMap
+        List<PatientRecord> patients, Map<Long, List<ApacheScore>> apacheMap
     ) {
         IcuQcPatientMetricItemPB.Builder builder = patientMetricItemBuilder(statsStartUtc, statsEndUtc);
         double numerator = 0;
         double denominator = 0;
         for (PatientRecord patient : patients) {
             if (!admittedInPeriod(patient, statsStartUtc, statsEndUtc)) continue;
-            ApacheIIScore score = firstValidApacheScoreBeforeEnd(
+            ApacheScore score = firstApacheScore(
                 patient, apacheMap.getOrDefault(patient.getId(), List.of()), statsEndUtc);
-            int apacheScore = score == null ? 0 : score.getApacheIiScore();
+            int apacheScore = score == null ? 0 : score.totalScore();
             boolean isInNumerator = apacheScore >= 15;
             if (isInNumerator) numerator += 1;
             denominator += 1;
@@ -542,7 +568,8 @@ public class GenericIcuQcService {
                 .setEvidenceType("apache2")
                 .setEvidenceValue(apacheScore)
                 .setApache2Score(apacheScore)
-                .setNumeratorTimeIso8601(TimeUtils.toIso8601String(score == null ? null : score.getScoreTime(), zoneId))
+                .setNumeratorTimeIso8601(TimeUtils.toIso8601String(
+                    score == null ? null : score.scoreTime(), zoneId))
                 .setDenominatorTimeIso8601(TimeUtils.toIso8601String(patient.getAdmissionTime(), zoneId))
                 .build());
         }
@@ -654,35 +681,35 @@ public class GenericIcuQcService {
         List<PeriodSegment> monthSegments,
         LocalDateTime queryStartUtc,
         LocalDateTime queryEndUtc,
-        List<PatientRecord> patients
+        List<PatientRecord> patients,
+        Map<Long, List<VteExecution>> executions
     ) {
-        Map<Long, List<VTECapriniScore>> capriniMap = vteCapriniMap(patients);
-        Map<Long, List<VTEPaduaScore>> paduaMap = vtePaduaMap(patients);
         IcuQcDvtPreventionRatePB.Builder builder = IcuQcDvtPreventionRatePB.newBuilder()
             .setId(idFor(Consts.ICU_7_DVT_PREVENTION_RATE, true));
         for (PeriodSegment segment : monthSegments) {
-            builder.addMonthItem(calculateDvtItem(segment.startUtc, segment.endUtc, patients, capriniMap, paduaMap));
+            builder.addMonthItem(calculateDvtItem(
+                segment.startUtc, segment.endUtc, patients, executions));
         }
-        builder.setTotalItem(calculateDvtItem(queryStartUtc, queryEndUtc, patients, capriniMap, paduaMap));
+        builder.setTotalItem(calculateDvtItem(queryStartUtc, queryEndUtc, patients, executions));
         return builder.build();
     }
 
     private IcuQcPatientMetricItemPB calculateDvtItem(
         LocalDateTime statsStartUtc, LocalDateTime statsEndUtc,
         List<PatientRecord> patients,
-        Map<Long, List<VTECapriniScore>> capriniMap,
-        Map<Long, List<VTEPaduaScore>> paduaMap
+        Map<Long, List<VteExecution>> executions
     ) {
         IcuQcPatientMetricItemPB.Builder builder = patientMetricItemBuilder(statsStartUtc, statsEndUtc);
         double numerator = 0;
         double denominator = 0;
         for (PatientRecord patient : patients) {
-            if (!overlapsPeriod(patient, statsStartUtc, statsEndUtc)) continue;
-            DvtEvidence evidence = firstDvtEvidence(
-                capriniMap.getOrDefault(patient.getId(), List.of()),
-                paduaMap.getOrDefault(patient.getId(), List.of()),
-                statsStartUtc,
-                statsEndUtc);
+            if (!overlapsScorePeriod(patient, statsStartUtc, statsEndUtc)) continue;
+            VteExecution evidence = executions.getOrDefault(patient.getId(), List.of()).stream()
+                .filter(item -> inStay(patient, item.time()))
+                .filter(item -> !item.time().isBefore(statsStartUtc)
+                    && item.time().isBefore(statsEndUtc))
+                .min(Comparator.comparing(VteExecution::time)
+                    .thenComparing(VteExecution::type)).orElse(null);
             boolean isInNumerator = evidence != null;
             if (isInNumerator) numerator += 1;
             denominator += 1;
@@ -690,8 +717,9 @@ public class GenericIcuQcService {
                 .setIsInDenominator(true)
                 .setIsInNumerator(isInNumerator)
                 .setShownInNumerator(isInNumerator)
-                .setEvidenceType(evidence == null ? "" : evidence.type)
-                .setNumeratorTimeIso8601(TimeUtils.toIso8601String(evidence == null ? null : evidence.time, zoneId))
+                .setEvidenceType(evidence == null ? "" : evidence.type())
+                .setNumeratorTimeIso8601(TimeUtils.toIso8601String(
+                    evidence == null ? null : evidence.time(), zoneId))
                 .build());
         }
         return builder.setNumerator(numerator)
@@ -768,9 +796,8 @@ public class GenericIcuQcService {
         List<PeriodSegment> monthSegments,
         LocalDateTime queryStartUtc,
         LocalDateTime queryEndUtc,
-        List<PatientRecord> patients
+        List<PatientRecord> patients, Map<Long, List<ApacheScore>> apacheMap
     ) {
-        Map<Long, List<ApacheIIScore>> apacheMap = apacheScoreMap(patients);
         IcuQcStandardizedMortalityRatioPB.Builder builder = IcuQcStandardizedMortalityRatioPB.newBuilder()
             .setId(idFor(Consts.ICU_11_STANDARDIZED_MORTALITY_RATIO, true));
         for (PeriodSegment segment : monthSegments) {
@@ -782,7 +809,7 @@ public class GenericIcuQcService {
 
     private IcuQcPatientMetricItemPB calculateMortalityItem(
         LocalDateTime statsStartUtc, LocalDateTime statsEndUtc,
-        List<PatientRecord> patients, Map<Long, List<ApacheIIScore>> apacheMap
+        List<PatientRecord> patients, Map<Long, List<ApacheScore>> apacheMap
     ) {
         IcuQcPatientMetricItemPB.Builder builder = patientMetricItemBuilder(statsStartUtc, statsEndUtc);
         double denominatorPatientCnt = 0;
@@ -790,14 +817,14 @@ public class GenericIcuQcService {
         double predictedMortalitySum = 0;
         double predictedCnt = 0;
         for (PatientRecord patient : patients) {
-            if (!overlapsPeriod(patient, statsStartUtc, statsEndUtc)) continue;
+            if (!overlapsScorePeriod(patient, statsStartUtc, statsEndUtc)) continue;
             denominatorPatientCnt += 1;
             boolean isDead = PatientEnums.DISCHARGE_TYPE_DEAD.equals(patient.getDischargeType());
             if (isDead) deadCnt += 1;
-            ApacheIIScore score = firstApacheScore(patient, apacheMap.getOrDefault(patient.getId(), List.of()), statsEndUtc);
-            double predicted = score == null || score.getPredictedMortalityRate() == null
-                ? 0
-                : normalizeMortalityRate(score.getPredictedMortalityRate());
+            ApacheScore score = firstApacheScore(
+                patient, apacheMap.getOrDefault(patient.getId(), List.of()), statsEndUtc);
+            double predicted = score == null || score.predictedMortalityRate() == null
+                ? 0 : normalizeMortalityRate(score.predictedMortalityRate());
             if (predicted > 0) {
                 predictedMortalitySum += predicted;
                 predictedCnt += 1;
@@ -806,7 +833,8 @@ public class GenericIcuQcService {
                 .setIsInDenominator(predicted > 0)
                 .setIsInNumerator(true)
                 .setShownInNumerator(isDead)
-                .setDenominatorTimeIso8601(TimeUtils.toIso8601String(score == null ? null : score.getScoreTime(), zoneId))
+                .setDenominatorTimeIso8601(TimeUtils.toIso8601String(
+                    score == null ? null : score.scoreTime(), zoneId))
                 .setPredictedMortalityRate(predicted)
                 .setEvidenceType("apache2")
                 .setEvidenceValue(predicted)
@@ -968,27 +996,6 @@ public class GenericIcuQcService {
         return dischargeTime == null || dischargeTime.isAfter(startUtc);
     }
 
-    private Map<Long, List<ApacheIIScore>> apacheScoreMap(List<PatientRecord> patients) {
-        List<Long> pids = pids(patients);
-        if (pids.isEmpty()) return Collections.emptyMap();
-        return apacheRepo.findByPidInAndIsDeletedFalse(pids).stream()
-            .collect(Collectors.groupingBy(ApacheIIScore::getPid));
-    }
-
-    private Map<Long, List<VTECapriniScore>> vteCapriniMap(List<PatientRecord> patients) {
-        List<Long> pids = pids(patients);
-        if (pids.isEmpty()) return Collections.emptyMap();
-        return vteCapriniRepo.findByPidInAndIsDeletedFalse(pids).stream()
-            .collect(Collectors.groupingBy(VTECapriniScore::getPid));
-    }
-
-    private Map<Long, List<VTEPaduaScore>> vtePaduaMap(List<PatientRecord> patients) {
-        List<Long> pids = pids(patients);
-        if (pids.isEmpty()) return Collections.emptyMap();
-        return vtePaduaRepo.findByPidInAndIsDeletedFalse(pids).stream()
-            .collect(Collectors.groupingBy(VTEPaduaScore::getPid));
-    }
-
     private Map<Long, List<PatientScore>> patientScoreMap(List<PatientRecord> patients, List<String> scoreGroupCodes) {
         List<Long> pids = pids(patients);
         if (pids.isEmpty() || scoreGroupCodes.isEmpty()) return Collections.emptyMap();
@@ -1004,53 +1011,41 @@ public class GenericIcuQcService {
             .toList();
     }
 
-    private ApacheIIScore firstApacheScore(
-        PatientRecord patient, List<ApacheIIScore> scores, LocalDateTime statsEndUtc
+    private static boolean dischargedBy(PatientRecord patient, LocalDateTime start) {
+        return PatientEnums.ADMISSION_STATUS_DISCHARGED.equals(patient.getAdmissionStatus())
+            && patient.getDischargeTime() != null && !patient.getDischargeTime().isAfter(start);
+    }
+
+    // 在科区间包含入科和出科两端，报表每段统计区间仍为左闭右开。
+    private static boolean overlapsScorePeriod(PatientRecord patient, LocalDateTime start,
+        LocalDateTime end) {
+        return patient.getAdmissionTime() != null && patient.getAdmissionTime().isBefore(end)
+            && (patient.getDischargeTime() == null || !patient.getDischargeTime().isBefore(start));
+    }
+
+    private static boolean inStay(PatientRecord patient, LocalDateTime time) {
+        return time != null && patient.getAdmissionTime() != null
+            && !time.isBefore(patient.getAdmissionTime())
+            && (patient.getDischargeTime() == null || !time.isAfter(patient.getDischargeTime()));
+    }
+
+    private ApacheScore firstApacheScore(
+        PatientRecord patient, List<ApacheScore> scores, LocalDateTime statsEndUtc
     ) {
-        LocalDateTime admissionTime = patient.getAdmissionTime();
-        if (admissionTime == null) return null;
         return scores.stream()
-            .filter(score -> score.getScoreTime() != null)
-            .filter(score -> !score.getScoreTime().isBefore(admissionTime))
-            .filter(score -> score.getScoreTime().isBefore(statsEndUtc))
-            .min(Comparator.comparing(ApacheIIScore::getScoreTime))
+            .filter(score -> inStay(patient, score.scoreTime()))
+            .filter(score -> score.scoreTime().isBefore(statsEndUtc))
+            .min(Comparator.comparing(ApacheScore::scoreTime))
             .orElse(null);
     }
 
-    private ApacheIIScore firstValidApacheScoreBeforeEnd(
-        PatientRecord patient, List<ApacheIIScore> scores, LocalDateTime statsEndUtc
-    ) {
-        LocalDateTime admissionTime = patient.getAdmissionTime();
-        if (admissionTime == null || !admissionTime.isBefore(statsEndUtc)) return null;
-        LocalDateTime dischargeTime = patient.getDischargeTime();
-        return scores.stream()
-            .filter(score -> score.getScoreTime() != null)
-            .filter(score -> score.getApacheIiScore() != null)
-            .filter(score -> !score.getScoreTime().isBefore(admissionTime))
-            .filter(score -> score.getScoreTime().isBefore(statsEndUtc))
-            .filter(score -> dischargeTime == null || score.getScoreTime().isBefore(dischargeTime))
-            .min(Comparator.comparing(ApacheIIScore::getScoreTime))
-            .orElse(null);
-    }
-
-    private ApacheIIScore firstValidApacheScoreInPeriod(
-        PatientRecord patient, List<ApacheIIScore> scores,
+    private ApacheScore firstValidApacheScoreInPeriod(
+        PatientRecord patient, List<ApacheScore> scores,
         LocalDateTime statsStartUtc, LocalDateTime statsEndUtc
     ) {
-        LocalDateTime admissionTime = patient.getAdmissionTime();
-        if (admissionTime == null || !admissionTime.isBefore(statsEndUtc)) return null;
-        LocalDateTime dischargeTime = patient.getDischargeTime();
-        ApacheIIScore firstScore = scores.stream()
-            .filter(score -> score.getScoreTime() != null)
-            .filter(score -> score.getApacheIiScore() != null)
-            .filter(score -> !score.getScoreTime().isBefore(admissionTime))
-            .filter(score -> dischargeTime == null || score.getScoreTime().isBefore(dischargeTime))
-            .min(Comparator.comparing(ApacheIIScore::getScoreTime))
-            .orElse(null);
-        if (firstScore == null) return null;
-        LocalDateTime scoreTime = firstScore.getScoreTime();
-        if (scoreTime.isBefore(statsStartUtc) || !scoreTime.isBefore(statsEndUtc)) return null;
-        return firstScore;
+        // 先找本次在科期间首份有效评分，再判断是否归本月，不能每月重新找第一份。
+        ApacheScore first = firstApacheScore(patient, scores, statsEndUtc);
+        return first == null || first.scoreTime().isBefore(statsStartUtc) ? null : first;
     }
 
     private PatientScore firstPatientScore(
@@ -1062,40 +1057,6 @@ public class GenericIcuQcService {
             .filter(score -> score.getEffectiveTime().isBefore(statsEndUtc))
             .min(Comparator.comparing(PatientScore::getEffectiveTime))
             .orElse(null);
-    }
-
-    private DvtEvidence firstDvtEvidence(
-        List<VTECapriniScore> capriniScores,
-        List<VTEPaduaScore> paduaScores,
-        LocalDateTime statsStartUtc,
-        LocalDateTime statsEndUtc
-    ) {
-        List<DvtEvidence> evidences = new ArrayList<>();
-        for (VTECapriniScore score : capriniScores) {
-            if (score.getScoreTime() == null || score.getScoreTime().isBefore(statsStartUtc)
-                || !score.getScoreTime().isBefore(statsEndUtc)) continue;
-            if (hasPreventionExec(score.getPreventionAnticoagulantOnlyExec(),
-                    score.getPreventionPhysicalOnlyExec(), score.getPreventionAnticoagulantPhysicalExec())) {
-                evidences.add(new DvtEvidence("vte_caprini", score.getScoreTime()));
-            }
-        }
-        for (VTEPaduaScore score : paduaScores) {
-            if (score.getScoreTime() == null || score.getScoreTime().isBefore(statsStartUtc)
-                || !score.getScoreTime().isBefore(statsEndUtc)) continue;
-            if (hasPreventionExec(score.getPreventionAnticoagulantOnlyExec(),
-                    score.getPreventionPhysicalOnlyExec(), score.getPreventionAnticoagulantPhysicalExec())) {
-                evidences.add(new DvtEvidence("vte_padua", score.getScoreTime()));
-            }
-        }
-        return evidences.stream()
-            .min(Comparator.comparing(evidence -> evidence.time))
-            .orElse(null);
-    }
-
-    private boolean hasPreventionExec(Boolean anticoagulantOnly, Boolean physicalOnly, Boolean anticoagulantPhysical) {
-        return Boolean.TRUE.equals(anticoagulantOnly)
-            || Boolean.TRUE.equals(physicalOnly)
-            || Boolean.TRUE.equals(anticoagulantPhysical);
     }
 
     private boolean isSurgicalAdmission(PatientRecord patient) {
@@ -1135,12 +1096,6 @@ public class GenericIcuQcService {
         LocalDateTime endUtc;
     }
 
-    @AllArgsConstructor
-    private static class DvtEvidence {
-        String type;
-        LocalDateTime time;
-    }
-
     private final String zoneId;
     private final List<String> statusMsgList;
     private final IcuQcConfigService icuQcConfigService;
@@ -1156,8 +1111,6 @@ public class GenericIcuQcService {
     private final AccountRepository accountRepo;
     private final RbacRoleRepository roleRepo;
     private final BedMetaReader bedMetaReader;
-    private final ApacheIIScoreRepository apacheRepo;
-    private final VTECapriniScoreRepository vteCapriniRepo;
-    private final VTEPaduaScoreRepository vtePaduaRepo;
+    private final DoctorScoreQcReader doctorScores;
     private final PatientScoreRepository patientScoreRepo;
 }

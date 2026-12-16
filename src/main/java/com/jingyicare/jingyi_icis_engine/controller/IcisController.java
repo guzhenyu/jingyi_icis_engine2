@@ -1327,6 +1327,48 @@ public class IcisController {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.getSofaFactorDetails(getSofaFactorDetailsReqJson)));
     }
 
+    @PostMapping("/doctor/getvtecapriniscorefactors")
+    public ResponseEntity<String> getVteCapriniScoreFactors(@RequestBody String json) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(
+            webApiService.getVteCapriniScoreFactors(json)));
+    }
+
+    @PostMapping("/doctor/getvtepaduascorefactors")
+    public ResponseEntity<String> getVtePaduaScoreFactors(@RequestBody String json) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(
+            webApiService.getVtePaduaScoreFactors(json)));
+    }
+
+    @PostMapping("/doctor/getvtecaprini2013scores")
+    public ResponseEntity<String> getVteCaprini2013Scores(@RequestBody String json) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(
+            webApiService.getVteCaprini2013Scores(json)));
+    }
+
+    @PostMapping("/doctor/getvtecaprini2013scorefactors")
+    public ResponseEntity<String> getVteCaprini2013ScoreFactors(@RequestBody String json) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(
+            webApiService.getVteCaprini2013ScoreFactors(json)));
+    }
+
+    @PostMapping("/doctor/addvtecaprini2013score")
+    public ResponseEntity<String> addVteCaprini2013Score(@RequestBody String json) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(
+            webApiService.addVteCaprini2013Score(json)));
+    }
+
+    @PostMapping("/doctor/updatevtecaprini2013score")
+    public ResponseEntity<String> updateVteCaprini2013Score(@RequestBody String json) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(
+            webApiService.updateVteCaprini2013Score(json)));
+    }
+
+    @PostMapping("/doctor/deletevtecaprini2013score")
+    public ResponseEntity<String> deleteVteCaprini2013Score(@RequestBody String json) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(
+            webApiService.deleteVteCaprini2013Score(json)));
+    }
+
     @PostMapping("/doctor/getvtecapriniscores")
     public ResponseEntity<String> getVteCapriniScores(@RequestBody String getVteCapriniScoresReqJson) {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.getVteCapriniScores(getVteCapriniScoresReqJson)));

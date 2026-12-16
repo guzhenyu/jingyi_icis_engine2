@@ -1706,6 +1706,41 @@ public class WebApiService {
         return resp;
     }
 
+    public GetVteCapriniScoreFactorsResp getVteCapriniScoreFactors(String json) {
+        GetVteCapriniScoreFactorsResp result = doctorScoreService.getVteCapriniScoreFactors(json);
+        return metricService.recordApiMetrics(result, GetVteCapriniScoreFactorsResp::getRt);
+    }
+
+    public GetVtePaduaScoreFactorsResp getVtePaduaScoreFactors(String json) {
+        GetVtePaduaScoreFactorsResp result = doctorScoreService.getVtePaduaScoreFactors(json);
+        return metricService.recordApiMetrics(result, GetVtePaduaScoreFactorsResp::getRt);
+    }
+
+    public GetVteCapriniScoresResp getVteCaprini2013Scores(String json) {
+        GetVteCapriniScoresResp result = doctorScoreService.getVteCaprini2013Scores(json);
+        return metricService.recordApiMetrics(result, GetVteCapriniScoresResp::getRt);
+    }
+
+    public GetVteCapriniScoreFactorsResp getVteCaprini2013ScoreFactors(String json) {
+        GetVteCapriniScoreFactorsResp result = doctorScoreService.getVteCaprini2013ScoreFactors(json);
+        return metricService.recordApiMetrics(result, GetVteCapriniScoreFactorsResp::getRt);
+    }
+
+    public AddVteCapriniScoreResp addVteCaprini2013Score(String json) {
+        AddVteCapriniScoreResp result = doctorScoreService.addVteCaprini2013Score(json);
+        return metricService.recordApiMetrics(result, AddVteCapriniScoreResp::getRt);
+    }
+
+    public GenericResp updateVteCaprini2013Score(String json) {
+        GenericResp result = doctorScoreService.updateVteCaprini2013Score(json);
+        return metricService.recordApiMetrics(result, GenericResp::getRt);
+    }
+
+    public GenericResp deleteVteCaprini2013Score(String json) {
+        GenericResp result = doctorScoreService.deleteVteCaprini2013Score(json);
+        return metricService.recordApiMetrics(result, GenericResp::getRt);
+    }
+
     public GetVteCapriniScoresResp getVteCapriniScores(String getVteCapriniScoresReqJson) {
         GetVteCapriniScoresResp resp = doctorScoreService.getVteCapriniScores(getVteCapriniScoresReqJson);
         resp = metricService.recordApiMetrics(resp, GetVteCapriniScoresResp::getRt);

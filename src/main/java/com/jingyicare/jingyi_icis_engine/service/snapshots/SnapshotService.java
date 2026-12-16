@@ -213,7 +213,7 @@ public class SnapshotService {
                 for (Kind kind : kinds) {
                     boolean affected = switch (kind) {
                         case NURSING_ORDER_COMPLETION, OBSERVATION, LIS_ITEM, BGA_RECORD,
-                             TUBE_RECORD, SKINCARE ->
+                             TUBE_RECORD, SKINCARE, DOCTOR_SCORE ->
                             match.monitoring();
                         case BALANCE -> match.balance();
                         default -> true; // 沿用护理记录、评分等原有的两类日期并集。

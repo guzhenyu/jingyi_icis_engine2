@@ -239,6 +239,31 @@ public final class LockKeys {
         return "patient_critical_lis:" + pid;
     }
 
+    // 医生评分按患者互斥，覆盖各量表及跨日调整。
+    public static String patientDoctorScore(long pid) {
+        if (pid <= 0) throw new IllegalArgumentException("pid must be positive");
+        return "patient_doctor_scores:" + pid;
+    }
+
+    public static String deptDoctorScoreType(String deptId) {
+        StrUtils.requireNonBlank(deptId, "deptId");
+        return truncateResourceKey("dept_doctor_score_types:" + deptId);
+    }
+
+    public static String patientDiagnosis(long pid) {
+        if (pid <= 0) throw new IllegalArgumentException("pid must be positive");
+        return "patient_diagnoses:" + pid;
+    }
+
+    public static String patientTargetDailyBalance(long pid) {
+        if (pid <= 0) throw new IllegalArgumentException("pid must be positive");
+        return "patient_target_daily_balances:" + pid;
+    }
+
+    public static String doctorDiseaseMeta() {
+        return "doctor_disease_meta";
+    }
+
     /**
      * 护理评分
      */

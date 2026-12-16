@@ -16,7 +16,7 @@ message DoctorScoreFactorPB {
     string code = 1;
     shared.GenericValuePB value = 2;
     string value_str = 3;
-    int32 score = 4;
+    optional int32 score = 4;
 }
 
 // 表示一个浮点数区间及其对应的分数
@@ -83,18 +83,21 @@ message ApacheIIScorePB {
     // Apache II评分
     repeated DoctorScoreFactorPB aps_param = 1; // 急性生理评分参数
     int32 aps_score = 2;                // 急性生理评分
-    int32 age = 3;                      // 年龄
-    int32 age_score = 4;                // 年龄评分
+    optional int32 age = 3;                      // 年龄
+    optional int32 age_score = 4;                // 年龄评分
     repeated DoctorScoreFactorPB chc_param = 5; // 慢性健康状况评分参数
     int32 chc_score = 6;                // 慢性健康状况评分
     int32 apache_ii_score = 7;          // Apache II评分
 
     // 预计病死率
-    bool is_operative = 8;              // 是否为手术患者
-    bool is_emergency_operation = 9;    // 是否为急诊手术
+    optional bool is_operative = 8;              // 是否为手术患者
+    optional bool is_emergency_operation = 9;    // 是否为急诊手术
     string mortality_factor_code = 10;  // （非）手术患者诊断主因编码
 
-    float predicted_mortality_rate = 11;    // 预测死亡率
+    optional float predicted_mortality_rate = 11;    // 预测死亡率
+    optional float diagnostic_coefficient = 12;  // 评分时的诊断系数，不含急诊手术加成
+    string mortality_factor_name = 13;  // 诊断名称随评分存档
+    string legacy_coefficient_pb = 14;  // 仅归档原表已有的系数配置
 }
 
 /******
@@ -155,6 +158,7 @@ message VTECapriniScorePB {
     repeated DoctorScoreFactorPB basic_measure = 11; // 基本措施
     repeated DoctorScoreFactorPB mechanical_measure = 12; // 机械措施
     repeated DoctorScoreFactorPB pharmacological_measure = 13; // 药物措施
+    repeated CapriniEventPB event = 14; // 2013 版可重复计分的独立事件
 }
 
 /******
@@ -209,5 +213,39 @@ message DoctorScorePB {
     SofaScoreMetaPB sofa_meta = 4; // SOFA评分
     SofaScoreRulesPB sofa_rules = 5; // SOFA评分规则
     VTECapriniScoreMetaPB vte_caprini_meta = 6; // Caprini评分
+    VTECapriniScoreMetaPB vte_caprini_2013_meta = 8;
     VTEPaduaScoreMetaPB vte_padua_meta = 7; // Padua评分
+}
+
+message CapriniEventPB {
+    string event_key = 1;
+    repeated string factor_code = 2;
+    string occurred_at_iso8601 = 3;
+}
+
+message DoctorScoreAssessmentPB {
+    string rule_version = 1;
+    optional bool complete = 2;
+    repeated string missing_code = 3;
+    string confirmed_by = 4;
+    string confirmed_at_iso8601 = 5;
+    // doctor_scores.assessment_pb 中的完整事实。对外返回时由记录的 score 字段承载。
+    oneof detail {
+        ApacheIIScorePB apache_ii = 6;
+        SOFAScorePB sofa = 7;
+        VTECapriniScorePB vte_caprini = 8;
+        VTEPaduaScorePB vte_padua = 9;
+    }
+}
+
+message DoctorFactorEvidencePB {
+    string code = 1;
+    string source = 2;
+    string source_id = 3;
+    string external_code = 4;
+    string unit = 5;
+    string approved_at_iso8601 = 6;
+    string reason = 7;
+    shared.TimedGenericValuePB value = 8;
+    bool selected = 9;
 }

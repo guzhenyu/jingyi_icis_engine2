@@ -66,8 +66,10 @@ public final class BgaSnapshotModule implements SnapshotModule {
 
     @Override
     public boolean needsRefresh(Context context, PatientSnapshotPB snapshot) {
-        return records == null ? SnapshotModule.super.needsRefresh(context, snapshot)
-            : records.containsKey(context.window());
+        if (records != null) return records.containsKey(context.window());
+        // 旧快照无法区分手工血气与 LIS 导入。只补读含旧记录的日期，空日继续命中。
+        return SnapshotModule.super.needsRefresh(context, snapshot)
+            || snapshot.getBgaRecordsList().stream().anyMatch(row -> !row.hasLisItemCode());
     }
 
     @Override

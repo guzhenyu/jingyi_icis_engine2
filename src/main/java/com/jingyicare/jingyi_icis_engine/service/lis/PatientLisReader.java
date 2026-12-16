@@ -74,6 +74,7 @@ public class PatientLisReader {
             hisPid, start, endExclusive, externalCodes, LisMapper::reports);
     }
 
+    /** 批量候选含报告日整份与采集日补集。由 LisSnapshotModule 分配到每个统计日。 */
     public List<PatientLisItemPB> readSnapshot(
         long pid, LocalDateTime start, LocalDateTime endExclusive, boolean versionsOnly
     ) {

@@ -1,0 +1,71 @@
+syntax = "proto3";
+
+import "config/icis_doctor_score.proto";
+
+package com.jingyicare.jingyi_icis_engine.proto;
+
+// 医生评分列表与监测日快照共享同一条记录，不改变原有字段号。
+
+message ApacheScoreRecordPB {
+    int64 id = 1;
+    int64 pid = 2;
+
+    string scored_at_iso8601 = 3;
+    string scored_by = 4;
+    string scored_by_account_name = 5;
+    string eval_start_at_iso8601 = 6;
+    string eval_end_at_iso8601 = 7;
+    string created_at_iso8601 = 8;
+    string modified_at_iso8601 = 9;
+
+    config.ApacheIIScorePB score = 10;
+    config.DoctorScoreAssessmentPB assessment = 11;
+    string version = 12;  // 编辑或删除时回传所见版本
+}
+
+message SofaScoreRecordPB {
+    int64 id = 1;
+    int64 pid = 2;
+
+    string scored_at_iso8601 = 3;
+    string scored_by = 4;
+    string scored_by_account_name = 5;
+    string eval_start_at_iso8601 = 6;
+    string eval_end_at_iso8601 = 7;
+    string created_at_iso8601 = 8;
+    string modified_at_iso8601 = 9;
+
+    config.SOFAScorePB score = 10;
+    config.DoctorScoreAssessmentPB assessment = 11;
+    string version = 12;  // 编辑或删除时回传所见版本
+}
+
+message VteCapriniScoreRecordPB {
+    int64 id = 1;                       // 该类型下的公开 ID
+    int64 pid = 2;                      // 病人ID
+
+    string scored_at_iso8601 = 3;       // 评分时间 (ISO 8601 UTC)
+    string scored_by = 4;               // 评分人账号
+    string scored_by_account_name = 5;  // 评分人姓名
+    string eval_start_at_iso8601 = 6;   // 评估开始时间 (ISO 8601 UTC)
+    string eval_end_at_iso8601 = 7;     // 评估结束时间 (ISO 8601 UTC)
+
+    config.VTECapriniScorePB score = 8; // 具体的评分内容
+    config.DoctorScoreAssessmentPB assessment = 9;
+    string version = 10;  // 编辑或删除时回传所见版本
+}
+
+message VtePaduaScoreRecordPB {
+    int64 id = 1;                       // 该类型下的公开 ID
+    int64 pid = 2;                      // 病人ID
+
+    string scored_at_iso8601 = 3;       // 评分时间 (ISO 8601 UTC)
+    string scored_by = 4;               // 评分人账号
+    string scored_by_account_name = 5;  // 评分人姓名
+    string eval_start_at_iso8601 = 6;   // 评估开始时间 (ISO 8601 UTC)
+    string eval_end_at_iso8601 = 7;     // 评估结束时间 (ISO 8601 UTC)
+
+    config.VTEPaduaScorePB score = 8;   // 具体的评分内容
+    config.DoctorScoreAssessmentPB assessment = 9;
+    string version = 10;  // 编辑或删除时回传所见版本
+}

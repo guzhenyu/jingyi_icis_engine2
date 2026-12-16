@@ -12,6 +12,23 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class LockKeysTests {
     @Test
+    void doctorKeysSeparateClinicalResourcesAndRejectInvalidOwners() {
+        assertThat(LockKeys.doctorDiseaseMeta()).isEqualTo("doctor_disease_meta");
+        assertThat(LockKeys.deptDoctorScoreType("A"))
+            .isNotEqualTo(LockKeys.deptDoctorScoreType("B"));
+        assertThat(LockKeys.deptDoctorScoreType("医".repeat(255))).hasSize(255);
+        assertThat(LockKeys.patientDoctorScore(7)).isNotEqualTo(LockKeys.patientDoctorScore(8))
+            .isNotEqualTo(LockKeys.patientTargetDailyBalance(7))
+            .isNotEqualTo(LockKeys.patientDiagnosis(7))
+            .isNotEqualTo(LockKeys.patientSnapshot(7));
+        assertThatIllegalArgumentException().isThrownBy(() -> LockKeys.patientDoctorScore(-1));
+        assertThatIllegalArgumentException().isThrownBy(() -> LockKeys.patientDiagnosis(0));
+        assertThatIllegalArgumentException()
+            .isThrownBy(() -> LockKeys.patientTargetDailyBalance(0));
+        assertThatIllegalArgumentException().isThrownBy(() -> LockKeys.deptDoctorScoreType(" "));
+    }
+
+    @Test
     void tubeAndSkincareKeysSeparateDepartmentsAndPatients() {
         assertThat(LockKeys.tubeType("A")).isEqualTo("tube_types:A")
             .isNotEqualTo(LockKeys.tubeType("B"));

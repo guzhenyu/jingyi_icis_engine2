@@ -175,6 +175,7 @@ public final class BgaMapper {
             .setPid(rs.getLong("pid"))
             .setBgaCategoryId(rs.getInt("bga_category_id"))
             .setBgaCategoryName(text(rs, "bga_category_name"))
+            .setLisItemCode(text(rs, "lis_item_code"))
             .setEffectiveTimeIso8601(minute(effectiveTime, "UTC"))
             .setRecordedBy(text(rs, "recorded_by_account_name"))
             .setRecordedAtIso8601(iso(rs, "recorded_at"))

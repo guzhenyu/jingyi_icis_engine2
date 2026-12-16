@@ -7,6 +7,7 @@ import "config/icis_common.proto";
 import "config/icis_device.proto";
 import "config/icis_diagnosis.proto";
 import "config/icis_doctor_score.proto";
+import public "config/icis_doctor_score_views.proto";
 import "config/icis_jfk.proto";
 import "config/icis_lis.proto";
 import "config/orders/icis_medication.proto";
@@ -3938,21 +3939,6 @@ message GetApacheScoresReq {
     int32 limit = 4;  // 返回的记录数限制
 }
 
-message ApacheScoreRecordPB {
-    int64 id = 1;
-    int64 pid = 2;
-
-    string scored_at_iso8601 = 3;
-    string scored_by = 4;
-    string scored_by_account_name = 5;
-    string eval_start_at_iso8601 = 6;
-    string eval_end_at_iso8601 = 7;
-    string created_at_iso8601 = 8;
-    string modified_at_iso8601 = 9;
-
-    config.ApacheIIScorePB score = 10;
-}
-
 message GetApacheScoresResp {
     shared.ReturnCode rt = 1;
     repeated ApacheScoreRecordPB record = 2;
@@ -3969,11 +3955,18 @@ message GetApacheScoreFactorsReq {
     string eval_start_iso8601 = 2;
     string eval_end_iso8601 = 3;
     config.ApacheIIScorePB score = 4;
+    repeated string skip_code = 5; // 主动清空的因子
+    string scored_at_iso8601 = 6;
+    bool calculate_only = 7; // 仅校验并计算当前草稿
 }
 
 message GetApacheScoreFactorsResp {
     shared.ReturnCode rt = 1;
     config.ApacheIIScorePB score = 2;
+    config.DoctorScoreAssessmentPB assessment = 3;
+    repeated config.DoctorFactorEvidencePB evidence = 4;
+    string eval_start_iso8601 = 5;
+    string eval_end_iso8601 = 6;
 }
 
 /*
@@ -3987,11 +3980,12 @@ message AddApacheScoreReq {
     string eval_start_at_iso8601 = 3;
     string eval_end_at_iso8601 = 4;
     config.ApacheIIScorePB score = 5;
+    repeated string confirmed_missing_code = 6;
 }
 
 message AddApacheScoreResp {
     shared.ReturnCode rt = 1;
-    int64 id = 2;  // apache_ii_scores.id
+    int64 id = 2;  // 该评分类型下的公开 ID
 }
 
 /*
@@ -4000,11 +3994,13 @@ message AddApacheScoreResp {
  *  output: GenericResp
  */
 message UpdateApacheScoreReq {
-    int64 id = 1;  // apache_ii_scores.id
+    int64 id = 1;  // 该评分类型下的公开 ID
     string scored_at_iso8601 = 2;
     string eval_start_at_iso8601 = 3;
     string eval_end_at_iso8601 = 4;
     config.ApacheIIScorePB score = 5;
+    repeated string confirmed_missing_code = 6;
+    string expected_version = 7;  // 必填，编辑或删除时回传列表所见版本
 }
 
 /*
@@ -4013,7 +4009,8 @@ message UpdateApacheScoreReq {
  *  output: GenericResp
  */
 message DeleteApacheScoreReq {
-    int64 id = 1;  // apache_ii_scores.id
+    int64 id = 1;  // 该评分类型下的公开 ID
+    string expected_version = 2;  // 必填，编辑或删除时回传列表所见版本
 }
 
 /*
@@ -4050,21 +4047,6 @@ message GetSofaScoresReq {
     int32 limit = 4;  // 返回的记录数限制
 }
 
-message SofaScoreRecordPB {
-    int64 id = 1;
-    int64 pid = 2;
-
-    string scored_at_iso8601 = 3;
-    string scored_by = 4;
-    string scored_by_account_name = 5;
-    string eval_start_at_iso8601 = 6;
-    string eval_end_at_iso8601 = 7;
-    string created_at_iso8601 = 8;
-    string modified_at_iso8601 = 9;
-
-    config.SOFAScorePB score = 10;
-}
-
 message GetSofaScoresResp {
     shared.ReturnCode rt = 1;
     repeated SofaScoreRecordPB record = 2;
@@ -4081,11 +4063,18 @@ message GetSofaScoreFactorsReq {
     string eval_start_iso8601 = 2;
     string eval_end_iso8601 = 3;
     config.SOFAScorePB score = 4;
+    repeated string skip_code = 5; // 主动清空的因子
+    string scored_at_iso8601 = 6;
+    bool calculate_only = 7; // 仅校验并计算当前草稿
 }
 
 message GetSofaScoreFactorsResp {
     shared.ReturnCode rt = 1;
     config.SOFAScorePB score = 2;
+    config.DoctorScoreAssessmentPB assessment = 3;
+    repeated config.DoctorFactorEvidencePB evidence = 4;
+    string eval_start_iso8601 = 5;
+    string eval_end_iso8601 = 6;
 }
 
 /*
@@ -4099,11 +4088,12 @@ message AddSofaScoreReq {
     string eval_start_at_iso8601 = 3;
     string eval_end_at_iso8601 = 4;
     config.SOFAScorePB score = 5;
+    repeated string confirmed_missing_code = 6;
 }
 
 message AddSofaScoreResp {
     shared.ReturnCode rt = 1;
-    int64 id = 2;  // sofa_scores.id
+    int64 id = 2;  // 该评分类型下的公开 ID
 }
 
 /*
@@ -4112,11 +4102,13 @@ message AddSofaScoreResp {
  *  output: GenericResp
  */
 message UpdateSofaScoreReq {
-    int64 id = 1;  // sofa_scores.id
+    int64 id = 1;  // 该评分类型下的公开 ID
     string scored_at_iso8601 = 2;
     string eval_start_at_iso8601 = 3;
     string eval_end_at_iso8601 = 4;
     config.SOFAScorePB score = 5;
+    repeated string confirmed_missing_code = 6;
+    string expected_version = 7;  // 必填，编辑或删除时回传列表所见版本
 }
 
 /*
@@ -4125,7 +4117,8 @@ message UpdateSofaScoreReq {
  *  output: GenericResp
  */
 message DeleteSofaScoreReq {
-    int64 id = 1;  // sofa_scores.id
+    int64 id = 1;  // 该评分类型下的公开 ID
+    string expected_version = 2;  // 必填，编辑或删除时回传列表所见版本
 }
 
 /*
@@ -4162,17 +4155,23 @@ message GetVteCapriniScoresReq {
     int32 limit = 4;                    // 返回的记录数限制
 }
 
-message VteCapriniScoreRecordPB {
-    int64 id = 1;                       // vte_caprini_scores.id
-    int64 pid = 2;                      // 病人ID
+message GetVteCapriniScoreFactorsReq {
+    int64 pid = 1;
+    string eval_start_iso8601 = 2;
+    string eval_end_iso8601 = 3;
+    config.VTECapriniScorePB score = 4;
+    repeated string skip_code = 5; // 主动清空的因子
+    string scored_at_iso8601 = 6;
+    bool calculate_only = 7; // 仅校验并计算当前草稿
+}
 
-    string scored_at_iso8601 = 3;       // 评分时间 (ISO 8601 UTC)
-    string scored_by = 4;               // 评分人账号
-    string scored_by_account_name = 5;  // 评分人姓名
-    string eval_start_at_iso8601 = 6;   // 评估开始时间 (ISO 8601 UTC)
-    string eval_end_at_iso8601 = 7;     // 评估结束时间 (ISO 8601 UTC)
-
-    config.VTECapriniScorePB score = 8; // 具体的评分内容
+message GetVteCapriniScoreFactorsResp {
+    shared.ReturnCode rt = 1;
+    config.VTECapriniScorePB score = 2;
+    config.DoctorScoreAssessmentPB assessment = 3;
+    repeated config.DoctorFactorEvidencePB evidence = 4;
+    string eval_start_iso8601 = 5;
+    string eval_end_iso8601 = 6;
 }
 
 message GetVteCapriniScoresResp {
@@ -4192,11 +4191,12 @@ message AddVteCapriniScoreReq {
     string eval_start_at_iso8601 = 3;   // 评估开始时间 (ISO 8601 UTC)
     string eval_end_at_iso8601 = 4;     // 评估结束时间 (ISO 8601 UTC)
     config.VTECapriniScorePB score = 5; // 评分内容 (包含各项因子)
+    repeated string confirmed_missing_code = 6;
 }
 
 message AddVteCapriniScoreResp {
     shared.ReturnCode rt = 1;
-    int64 id = 2;  // 新增记录的 vte_caprini_scores.id
+    int64 id = 2;  // 该评分类型下的公开 ID
 }
 
 /*
@@ -4205,11 +4205,13 @@ message AddVteCapriniScoreResp {
  * output: shared.GenericResp
  */
 message UpdateVteCapriniScoreReq {
-    int64 id = 1;                       // 要更新的 vte_caprini_scores.id
+    int64 id = 1;                       // 该评分类型下的公开 ID
     string scored_at_iso8601 = 2;       // 更新后的评分时间 (ISO 8601 UTC)
     string eval_start_at_iso8601 = 3;   // 更新后的评估开始时间 (ISO 8601 UTC)
     string eval_end_at_iso8601 = 4;     // 更新后的评估结束时间 (ISO 8601 UTC)
     config.VTECapriniScorePB score = 5; // 更新后的评分内容
+    repeated string confirmed_missing_code = 6;
+    string expected_version = 7;  // 必填，编辑或删除时回传列表所见版本
 }
 
 /*
@@ -4218,7 +4220,8 @@ message UpdateVteCapriniScoreReq {
  * output: shared.GenericResp
  */
 message DeleteVteCapriniScoreReq {
-    int64 id = 1;  // 要删除的 vte_caprini_scores.id
+    int64 id = 1;  // 该评分类型下的公开 ID
+    string expected_version = 2;  // 必填，编辑或删除时回传列表所见版本
 }
 
 /**
@@ -4237,17 +4240,23 @@ message GetVtePaduaScoresReq {
     int32 limit = 4;                    // 返回的记录数限制
 }
 
-message VtePaduaScoreRecordPB {
-    int64 id = 1;                       // vte_padua_scores.id
-    int64 pid = 2;                      // 病人ID
+message GetVtePaduaScoreFactorsReq {
+    int64 pid = 1;
+    string eval_start_iso8601 = 2;
+    string eval_end_iso8601 = 3;
+    config.VTEPaduaScorePB score = 4;
+    repeated string skip_code = 5; // 主动清空的因子
+    string scored_at_iso8601 = 6;
+    bool calculate_only = 7; // 仅校验并计算当前草稿
+}
 
-    string scored_at_iso8601 = 3;       // 评分时间 (ISO 8601 UTC)
-    string scored_by = 4;               // 评分人账号
-    string scored_by_account_name = 5;  // 评分人姓名
-    string eval_start_at_iso8601 = 6;   // 评估开始时间 (ISO 8601 UTC)
-    string eval_end_at_iso8601 = 7;     // 评估结束时间 (ISO 8601 UTC)
-
-    config.VTEPaduaScorePB score = 8;   // 具体的评分内容
+message GetVtePaduaScoreFactorsResp {
+    shared.ReturnCode rt = 1;
+    config.VTEPaduaScorePB score = 2;
+    config.DoctorScoreAssessmentPB assessment = 3;
+    repeated config.DoctorFactorEvidencePB evidence = 4;
+    string eval_start_iso8601 = 5;
+    string eval_end_iso8601 = 6;
 }
 
 message GetVtePaduaScoresResp {
@@ -4267,11 +4276,12 @@ message AddVtePaduaScoreReq {
     string eval_start_at_iso8601 = 3;   // 评估开始时间 (ISO 8601 UTC)
     string eval_end_at_iso8601 = 4;     // 评估结束时间 (ISO 8601 UTC)
     config.VTEPaduaScorePB score = 5;   // 评分内容 (包含各项因子)
+    repeated string confirmed_missing_code = 6;
 }
 
 message AddVtePaduaScoreResp {
     shared.ReturnCode rt = 1;
-    int64 id = 2;  // 新增记录的 vte_padua_scores.id
+    int64 id = 2;  // 该评分类型下的公开 ID
 }
 
 /*
@@ -4280,11 +4290,13 @@ message AddVtePaduaScoreResp {
  * output: shared.GenericResp
  */
 message UpdateVtePaduaScoreReq {
-    int64 id = 1;                       // 要更新的 vte_padua_scores.id
+    int64 id = 1;                       // 该评分类型下的公开 ID
     string scored_at_iso8601 = 2;       // 更新后的评分时间 (ISO 8601 UTC)
     string eval_start_at_iso8601 = 3;   // 更新后的评估开始时间 (ISO 8601 UTC)
     string eval_end_at_iso8601 = 4;     // 更新后的评估结束时间 (ISO 8601 UTC)
     config.VTEPaduaScorePB score = 5;   // 更新后的评分内容
+    repeated string confirmed_missing_code = 6;
+    string expected_version = 7;  // 必填，编辑或删除时回传列表所见版本
 }
 
 /*
@@ -4293,7 +4305,8 @@ message UpdateVtePaduaScoreReq {
  * output: shared.GenericResp
  */
 message DeleteVtePaduaScoreReq {
-    int64 id = 1;  // 要删除的 vte_padua_scores.id
+    int64 id = 1;  // 该评分类型下的公开 ID
+    string expected_version = 2;  // 必填，编辑或删除时回传列表所见版本
 }
 
 /**

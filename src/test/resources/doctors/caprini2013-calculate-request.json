@@ -1,0 +1,42 @@
+{
+  "pid": 1,
+  "scoredAtIso8601": "2025-10-11T16:10:00.123456+08:00",
+  "evalStartIso8601": "2025-10-10T16:10:00.123456+08:00",
+  "evalEndIso8601": "2025-10-11T16:10:00.123456+08:00",
+  "score": {
+    "event": [
+      {
+        "eventKey": "original",
+        "occurredAtIso8601": "2025-07-01T10:28:00+08:00",
+        "factorCode": [
+          "dvt_pe_history"
+        ]
+      },
+      {
+        "eventKey": "history",
+        "occurredAtIso8601": "2025-08-01T08:30:00+08:00",
+        "factorCode": [
+          "dvt_pe_history"
+        ]
+      }
+    ],
+    "onePointRiskFactor": [
+      {
+        "code": "lower_limb_edema",
+        "value": {
+          "boolVal": true
+        }
+      }
+    ],
+    "threePointsRiskFactor": [
+      {
+        "code": "dvt_pe_history",
+        "value": {
+          "boolVal": true
+        }
+      }
+    ]
+  },
+  "skipCode": [],
+  "calculateOnly": true
+}

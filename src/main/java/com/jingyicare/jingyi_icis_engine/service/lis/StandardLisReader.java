@@ -49,7 +49,7 @@ public class StandardLisReader {
     }
 
     /** 每种外部码按报告分组，多个标准码可独立选用同一组结果。 */
-    static StandardLisResults select(
+    public static StandardLisResults select(
         Set<String> standardCodes, Map<String, List<String>> mappings,
         List<PatientLisItemPB> reportsInWindow
     ) {

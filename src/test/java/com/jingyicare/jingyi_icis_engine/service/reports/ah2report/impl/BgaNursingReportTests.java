@@ -23,7 +23,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecordDetail;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
-import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DiseaseItemDetailsPB;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaResultPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.PatientBgaRecordPB;
@@ -42,7 +41,9 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TimedGenericValuePB;
 import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaReader;
-import com.jingyicare.jingyi_icis_engine.service.doctors.ApacheIIScorer;
+import com.jingyicare.jingyi_icis_engine.service.doctors.PatientEnums.Bga;
+import com.jingyicare.jingyi_icis_engine.service.doctors.factors.DoctorFactorService;
+import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
@@ -105,7 +106,7 @@ class BgaNursingReportTests extends TestsBase {
     }
 
     @Test
-    void reconcileMonitoringDayWithBothTemplatesCompactReportAndApache() throws IOException {
+    void reconcileMonitoringDayWithBothTemplatesCompactReportAndArterialHistory() throws IOException {
         LocalDateTime minute = start.plusHours(1);
         LocalDateTime earlier = minute.plusSeconds(3);
         LocalDateTime later = minute.plusSeconds(47);
@@ -124,7 +125,7 @@ class BgaNursingReportTests extends TestsBase {
 
             List<PatientBgaRecordPB> day = assertSnapshot(boundary);
             assertCompact(day);
-            assertApache(earlier, later);
+            assertArterialHistory(earlier, later);
             PDType0Font pdfFont = PDType0Font.load(document, font);
             // 安徽二院按 [班首 + 1 分钟, 班末] 读取，休宁按 [班首, 班末) 读取后按分钟分行。
             assertPrinted(anhui, pdfFont, List.of(later, start.plusHours(2), end),
@@ -196,10 +197,9 @@ class BgaNursingReportTests extends TestsBase {
             }
         }
         // 评分仍取全部有效动脉原值。字典类型不匹配的历史值不应成为假零。
-        Pair<ReturnCode, DiseaseItemDetailsPB> factor =
-            apache.getApacheFactorDetails(pid, DEPT, "ph", start, end);
-        assertThat(factor.getFirst().getCode()).isZero();
-        assertThat(factor.getSecond().getOrigValueList())
+        assertThat(doctorPh(start, end)).extracting(TimedGenericValuePB::getValueStr)
+            .containsExactly("7.2", "7.3", "7.5", "7.3", "7.5");
+        assertThat(reader.fetchArterialBgaRecords(pid, DEPT, Bga.PH, start, end).getSecond())
             .extracting(TimedGenericValuePB::getValueStr)
             .containsExactly("7.2", "7.3", "7.5", "7.3", "7.5");
     }
@@ -315,18 +315,26 @@ class BgaNursingReportTests extends TestsBase {
         });
     }
 
-    private void assertApache(LocalDateTime earlier, LocalDateTime later) {
+    private List<TimedGenericValuePB> doctorPh(LocalDateTime from, LocalDateTime to) {
+        return factors.details("ApacheII", patients.findById(pid).orElseThrow(), "ph",
+            TimeUtils.toIso8601StringWithNanos(from, "UTC"),
+            TimeUtils.toIso8601StringWithNanos(to, "UTC")).getOrigValueList();
+    }
+
+    private void assertArterialHistory(LocalDateTime earlier, LocalDateTime later) {
         // 只取动脉有效值。展示到同一分钟，但秒级评分起点仍可以隔开两条历史血气。
-        Pair<ReturnCode, DiseaseItemDetailsPB> all =
-            apache.getApacheFactorDetails(pid, DEPT, "ph", start, end);
-        assertThat(all.getFirst().getCode()).isZero();
-        List<TimedGenericValuePB> values = all.getSecond().getOrigValueList();
+        List<TimedGenericValuePB> values =
+            reader.fetchArterialBgaRecords(pid, DEPT, Bga.PH, start, end).getSecond();
         assertThat(values).extracting(TimedGenericValuePB::getValueStr)
             .containsExactly("07.100", "07.300", "07.500");
         assertThat(values.get(1).getRecordedAtIso8601())
             .isEqualTo(values.get(2).getRecordedAtIso8601());
-        assertThat(apache.getApacheFactorDetails(pid, DEPT, "ph", earlier, later)
-            .getSecond().getOrigValueList()).containsExactly(values.get(1));
+        assertThat(doctorPh(start, end)).extracting(TimedGenericValuePB::getValueStr)
+            .containsExactly("07.100", "07.300", "07.500");
+        assertThat(doctorPh(earlier, later)).extracting(TimedGenericValuePB::getValueStr)
+            .containsExactly("07.300");
+        assertThat(reader.fetchArterialBgaRecords(pid, DEPT, Bga.PH, earlier, later)
+            .getSecond()).containsExactly(values.get(1));
     }
 
     private List<Ah2PageData.RowBlock> print(
@@ -434,7 +442,8 @@ class BgaNursingReportTests extends TestsBase {
     private LocalDateTime start;
     private LocalDateTime end;
     @Autowired private BgaReader reader;
-    @Autowired private ApacheIIScorer apache;
+    @Autowired private DoctorFactorService factors;
+    @Autowired private PatientReader patients;
     @Autowired private SnapshotService snapshots;
     @Autowired private PatientBgaRecordsDataSourceHandler compact;
     @Autowired private Config config;

@@ -19,6 +19,7 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisCommon.IcisCommonPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisCustomHospital.CustomHospitalPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisDevice.DeviceConfigPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisDoctorScore.DoctorScorePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationFrequencySpecs;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringPB;
@@ -44,6 +45,7 @@ public class ProtoConfig {
         @Value("${jingyi.textresources.medication_config}") Resource medicationConfigResource,
         @Value("${jingyi.textresources.nursing_order_config}")
         Resource nursingOrderConfigResource,
+        @Value("${jingyi.textresources.doctor_score}") Resource doctorScoreResource,
         @Value("${jingyi.textresources.freq_config}") Resource freqConfigResource,
         @Value("${jingyi.textresources.charset}") String charsetName
     ) {
@@ -67,6 +69,7 @@ public class ProtoConfig {
             reader.close();
             log.info("Config loaded successfully");
 
+            loadDoctorScore(doctorScoreResource, charsetName, builder);
             if (!builder.hasMedication()) {
                 MedicationConfigPB.Builder medicationBuilder = MedicationConfigPB.newBuilder();
                 try (BufferedReader medicationReader = new BufferedReader(new InputStreamReader(
@@ -224,6 +227,24 @@ public class ProtoConfig {
         mergedText.setEnumText(mergedEnums);
         this.config = this.config.toBuilder().setText(mergedText).build();
         log.info("Common text config loaded successfully");
+    }
+
+    private static void loadDoctorScore(
+        Resource resource, String charset, /* OUT */ Config.Builder config
+    ) throws IOException {
+        if (config.getDoctorScore().hasVteCaprini2013Meta()) return;
+        DoctorScorePB.Builder defaults = DoctorScorePB.newBuilder();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(resource.getInputStream(), charset))) {
+            TextFormat.getParser().merge(reader, defaults);
+        }
+        if (!config.hasDoctorScore()) {
+            config.setDoctorScore(defaults);
+            log.info("Doctor score config loaded from {}", resource);
+        } else {
+            // 外置主配置可能已有本院评分。只补缺失的字典，避免重复追加菜单和计分区间。
+            config.getDoctorScoreBuilder().setVteCaprini2013Meta(defaults.getVteCaprini2013Meta());
+        }
     }
 
     // 所有组件共用已经完成资源合并的不可变配置对象。

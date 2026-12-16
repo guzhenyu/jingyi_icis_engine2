@@ -30,6 +30,12 @@ public final class LisMapper {
             ? item.getAuthTimeIso8601() : result.getAuthTimeIso8601());
     }
 
+    /** 检验评估以采集为先，确实缺失时按结果批准、报告批准依次回退。 */
+    public static LocalDateTime collectionTime(PatientLisItemPB item, PatientLisResultPB result) {
+        return item.getCollectTimeIso8601().isEmpty()
+            ? resultTime(item, result) : time(item.getCollectTimeIso8601());
+    }
+
     /** 医生、护理与血气允许以采集时间展示尚未批准的报告。 */
     public static LocalDateTime displayTime(PatientLisItemPB item, PatientLisResultPB result) {
         return result.getAuthTimeIso8601().isEmpty()
@@ -88,13 +94,13 @@ public final class LisMapper {
         PatientLisResultPB.Builder result = PatientLisResultPB.newBuilder()
             .setId(rs.getLong("id"))
             .setReportId(rs.getString("report_id"))
+            .setAuthTimeIso8601(iso(rs, "result_auth_time"))
             .setModifiedAtIso8601(iso(rs, "modified_at"));
         if (versionsOnly) return result.build();
         return result.setExternalParamCode(rs.getString("external_param_code"))
             .setExternalParamName(text(rs, "external_param_name"))
             .setUnit(text(rs, "unit"))
             .setResultStr(text(rs, "result_str"))
-            .setAuthTimeIso8601(iso(rs, "result_auth_time"))
             .setAuthDoctor(text(rs, "result_auth_doctor"))
             .setNotes(text(rs, "notes"))
             .setAlarmFlag(text(rs, "alarm_flag"))

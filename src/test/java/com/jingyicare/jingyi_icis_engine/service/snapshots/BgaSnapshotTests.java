@@ -101,6 +101,23 @@ class BgaSnapshotTests extends TestsBase {
     }
 
     @Test
+    void restoresLisOriginOnlyForOlderCachedRecords() {
+        long imported = record(utc(DAY, 9));
+        jdbc.update("UPDATE patient_bga_records SET lis_item_code = 'GAS' WHERE id = ?", imported);
+        record(utc(DAY, 10));
+        PatientSnapshotPB fresh = read(1, false, DAY).getFirst();
+        assertThat(fresh.getBgaRecords(0).getLisItemCode()).isEqualTo("GAS");
+        assertThat(fresh.getBgaRecords(1).hasLisItemCode()).isTrue();
+        assertThat(fresh.getBgaRecords(1).getLisItemCode()).isEmpty();
+        PatientSnapshotPB.Builder cached = fresh.toBuilder();
+        cached.getBgaRecordsBuilder(0).clearLisItemCode();
+        store(cached.build());
+        PatientSnapshotPB restored = read(1, false, DAY).getFirst();
+        assertThat(restored.getBgaRecordsList()).isEqualTo(fresh.getBgaRecordsList());
+        assertThat(read(0, false, DAY).getFirst()).isEqualTo(restored);
+    }
+
+    @Test
     void fillsOnlyMissingBgaFieldsAndPreservesUnrelatedDaysAndUnknownFields() {
         LocalDate after = DAY.plusDays(1);
         List<PatientSnapshotPB> empty = read(1, false, DAY, after);

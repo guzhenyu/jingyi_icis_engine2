@@ -158,7 +158,8 @@ class ConfigProtoServiceDeviceTests {
             new ClassPathResource("config/pbtxt/common_text.pb.txt"), null,
             new ClassPathResource(COMMON_DEVICE_PATH), null, null,
             new ClassPathResource("config/pbtxt/medication_config.pb.txt"),
-            new ClassPathResource("config/pbtxt/nursing_order_config.pb.txt"), null,
+            new ClassPathResource("config/pbtxt/nursing_order_config.pb.txt"),
+            new ClassPathResource("config/pbtxt/doctor_score.pb.txt"), null,
             StandardCharsets.UTF_8.name()
         );
     }

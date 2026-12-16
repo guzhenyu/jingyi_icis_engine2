@@ -500,13 +500,13 @@ message UpdateIqcConfigReq {
 - 分母：由配置决定归属统计期的 ICU 患者总数。
 - 当前数据源：
   - `patient_records`：ICU 患者住院区间。
-  - `apache_ii_scores`：APACHEII 评分。
+  - `doctor_scores` 中 `type = ApacheII` 的评分总分与完整性。
 - 明细：
   - 每条患者明细返回患者基础信息、是否分子、是否分母、APACHEII 分值、评分时间。
 - 口径要求：
   - `apache2_over15_admission_rate.count_by_admission_time = true` 时，按入科时间落在统计期 `[start, end)` 内的患者记录计数，当前默认配置采用该口径。
   - `apache2_over15_admission_rate.count_by_admission_time = false` 时，按首次有效 APACHEII 评分时间落在统计期 `[start, end)` 内的患者记录计数。
-  - 首次有效 APACHEII 评分必须满足：`score_time` 非空、`apache_ii_score` 非空、`score_time >= admission_time`，且未出科患者不限制出科时间，已出科患者要求 `score_time < discharge_time`。
+  - 首次有效 APACHEII 评分须有评分时间和总分。排除已删除及明确不完整的评分，要求 `score_time >= admission_time`，已出科患者还要求 `score_time <= discharge_time`。
   - 如果医院历史报表已经按最高分使用，需要在配置中显式声明口径。
 
 ### ICU-QC-05 感染性休克患者 bundle 完成率
@@ -565,10 +565,10 @@ message UpdateIqcConfigReq {
 - 分母：同期 ICU 患者总人数。
 - 当前数据源：
   - `patient_records`：统计期在 ICU 患者。
-  - `vte_caprini_scores`、`vte_padua_scores`：DVT 风险评估及预防措施执行字段。
+  - `doctor_scores.assessment_pb` 中两版 Caprini 和 Padua 的预防措施执行字段。
 - 明细：
   - 患者基础信息。
-  - `evidence_type`：`vte_caprini` 或 `vte_padua`。
+  - `evidence_type` 取 `vte_caprini`、`vte_caprini_2013` 或 `vte_padua`。
   - `numerator_time_iso8601`：预防措施对应评分时间。
   - `is_in_numerator`、`is_in_denominator`。
 - 口径要求：
@@ -628,7 +628,7 @@ message UpdateIqcConfigReq {
 - 分母：同期 ICU 患者预计病死率。
 - 当前数据源：
   - `patient_records`：在 ICU 患者、出科类型、死亡时间。
-  - `apache_ii_scores`：预计病死率。
+  - `doctor_scores.assessment_pb` 中 APACHE II 的预计病死率。
   - `PatientEnums.DISCHARGE_TYPE_DEAD` 定义死亡出科编码。
 - 明细：
   - 患者基础信息、是否死亡、死亡时间。

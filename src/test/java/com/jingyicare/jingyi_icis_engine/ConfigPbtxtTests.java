@@ -222,7 +222,8 @@ class ConfigPbtxtTests {
         return new ProtoConfig(null, externalPath, primary,
             null, null, null, null, null,
             new ClassPathResource("config/pbtxt/medication_config.pb.txt"),
-            nursingOrderResource, frequencyResource, StandardCharsets.UTF_8.name()).getConfig();
+            nursingOrderResource, new ClassPathResource("config/pbtxt/doctor_score.pb.txt"),
+            frequencyResource, StandardCharsets.UTF_8.name()).getConfig();
     }
 
     @Test

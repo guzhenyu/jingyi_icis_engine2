@@ -16,7 +16,6 @@ import com.google.protobuf.ByteString;
 import lombok.*;
 import lombok.extern.slf4j.Slf4j;
 
-import com.jingyicare.jingyi_icis_engine.entity.doctors.*;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.entity.nursingrecords.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.*;
@@ -34,7 +33,6 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisTube.TubeStatusListPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisTube.TubeValueSpecPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
-import com.jingyicare.jingyi_icis_engine.repository.doctors.*;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.repository.nursingrecords.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientSettingsRepository;
@@ -94,7 +92,6 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         @Autowired NursingRecordRepository nrRepo,
         @Autowired PatientShiftRecordRepository psrRepo,
         @Autowired PatientScoreRepository psRepo,
-        @Autowired VTECapriniScoreRepository vteCapriniScoreRepo,
         @Autowired BgaReader bgaReader,
         @Autowired PatientNursingReportRepository pnrRepo,
         @Autowired PatientTubeRecordRepository ptrRepo,
@@ -132,7 +129,6 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
         this.nrRepo = nrRepo;
         this.psrRepo = psrRepo;
         this.psRepo = psRepo;
-        this.vteCapriniScoreRepo = vteCapriniScoreRepo;
         this.bgaReader = bgaReader;
         this.pnrRepo = pnrRepo;
         this.ptrRepo = ptrRepo;
@@ -1148,18 +1144,6 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
                 score.getScoreStr();
             scMap.put(score.getScoreGroupCode(), scoreStr);
         }
-
-        // List<VTECapriniScore> vteScores = vteCapriniScoreRepo.findByPidAndScoreTimeBetweenAndIsDeletedFalse(
-        //     pid, startUtc.plusMinutes(1), endUtc
-        // );
-        // for (VTECapriniScore vteScore : vteScores) {
-        //     if (vteScore.getScoreTime() == null || vteScore.getTotalScore() == null) continue;
-        //     LocalDateTime scoreTime = vteScore.getScoreTime();
-        //     Map<String, String> scMap = scoreMap.computeIfAbsent(
-        //         scoreTime, k -> new HashMap<>()
-        //     );
-        //     scMap.put(PS_VTE_CAPRINI, vteScore.getTotalScore().toString());
-        // }
 
         // 填充PatientData
         for (Map.Entry<LocalDateTime, Map<String, String>> entry : scoreMap.entrySet()) {
@@ -2196,7 +2180,6 @@ public class AnhuiSecondHospitalAh2ReportData implements Ah2ReportDataProvider {
     private final NursingRecordRepository nrRepo;
     private final PatientShiftRecordRepository psrRepo;
     private final PatientScoreRepository psRepo;
-    private final VTECapriniScoreRepository vteCapriniScoreRepo;
     private final BgaReader bgaReader;
     private final PatientNursingReportRepository pnrRepo;
     private final PatientTubeRecordRepository ptrRepo;

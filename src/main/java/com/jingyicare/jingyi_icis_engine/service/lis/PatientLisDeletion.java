@@ -2,6 +2,7 @@ package com.jingyicare.jingyi_icis_engine.service.lis;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Supplier;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -47,9 +48,10 @@ public final class PatientLisDeletion {
                 plan -> plan.equals(load.get()),
                 plan -> {
                     LocalDateTime now = TimeUtils.getNowUtc();
-                    PatientLisJdbc.deleteReport(jdbc, reportId, plan.hisPid(), plan.reportTime(),
-                        account.autoAcctId(), account.acctName(), now);
-                    snapshots.markModified(Kind.LIS_ITEM, plan.changes(), now);
+                    Set<LocalDateTime> affected = PatientLisJdbc.deleteReport(
+                        jdbc, reportId, plan.hisPid(), plan.reportTime(), account.autoAcctId(),
+                        account.acctName(), now);
+                    snapshots.markModified(Kind.LIS_ITEM, plan.changes(affected), now);
                     return ok;
                 }, ok);
         } catch (PatientLisLockPlan.NoAssociatedPatient e) {

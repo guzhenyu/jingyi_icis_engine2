@@ -38,6 +38,7 @@ message PatientBgaRecordPB {
     string reviewed_at_iso8601 = 10; // 审核时间
 
     repeated BgaResultPB bga_result = 11; // 血气分析结果
+    optional string lis_item_code = 12; // 快照来源项目。空串为非 LIS，未设置为旧快照。
 }
 
 message RawBgaRecordDetailsPB {

@@ -118,6 +118,22 @@ class PatientLisDeletionTests extends TestsBase {
     }
 
     @Test
+    void invalidatesBothApprovalAndCollectionDayOnDeletion() {
+        jdbc.update("""
+            UPDATE patient_lis_items SET auth_time = collect_time + INTERVAL '2 hours'
+            WHERE report_id = ?
+            """, REPORT);
+        assertThat(read(first, BEFORE).getLisCollectionSupplementsCount()).isOne();
+        assertThat(read(first, DAY).getLisItemsCount()).isOne();
+        assertThat(deletion.delete(REPORT).getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(stored(first)).hasSize(2).allSatisfy(row ->
+            assertThat(ProtoUtils.decodePatientSnapshot(row.getPayload()).getLisItemLmaIso8601())
+                .isNotBlank());
+        assertThat(read(first, BEFORE).getLisCollectionSupplementsCount()).isZero();
+        assertThat(read(first, DAY).getLisItemsCount()).isZero();
+    }
+
+    @Test
     void refusesUnmatchedOrBlankHisIdAndKeepsSourceData() {
         link(first, "");
         assertUnmatched(deletion.delete(REPORT));

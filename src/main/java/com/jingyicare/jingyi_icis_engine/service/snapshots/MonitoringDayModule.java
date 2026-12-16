@@ -10,7 +10,7 @@ import com.jingyicare.jingyi_icis_engine.repository.snapshots.MonitoringWindows;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
-/** 按监测日一次预取管路或皮肤护理。批次结果只留在当次调用，单例不存储患者状态。 */
+/** 按监测日一次预取业务事实。批次结果只留在当次调用，单例不存储患者状态。 */
 abstract class MonitoringDayModule<T> implements SnapshotModule {
     abstract List<T> read(long pid, MonitoringWindows windows);
 

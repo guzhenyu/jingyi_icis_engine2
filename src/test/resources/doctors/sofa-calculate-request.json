@@ -1,0 +1,39 @@
+{
+  "pid": 1,
+  "scoredAtIso8601": "2025-10-11T16:10:00.123456+08:00",
+  "evalStartIso8601": "2025-10-10T16:10:00.123456+08:00",
+  "evalEndIso8601": "2025-10-11T16:10:00.123456+08:00",
+  "score": {
+    "sofaParam": [
+      {
+        "code": "pao2_fio2_ratio",
+        "value": {
+          "boolVal": false,
+          "int32Val": 0,
+          "floatVal": 320,
+          "doubleVal": 0
+        }
+      },
+      {
+        "code": "respiratory_support",
+        "value": {
+          "boolVal": false,
+          "int32Val": 0,
+          "floatVal": 0,
+          "doubleVal": 0
+        }
+      },
+      {
+        "code": "renal_urine_output",
+        "value": {
+          "boolVal": false,
+          "int32Val": 0,
+          "floatVal": 0,
+          "doubleVal": 0
+        }
+      }
+    ]
+  },
+  "skipCode": [],
+  "calculateOnly": true
+}

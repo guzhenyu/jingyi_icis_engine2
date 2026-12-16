@@ -298,6 +298,13 @@ public class PatientService {
         }
     }
 
+    // 医生评分需要精确核对在科边界。原本只有分钟的时间保持原有展示。
+    private String stayTime(LocalDateTime time) {
+        return time != null && (time.getSecond() != 0 || time.getNano() != 0)
+            ? TimeUtils.toIso8601StringWithNanos(time, ZONE_ID)
+            : TimeUtils.toIso8601String(time, ZONE_ID);
+    }
+
     private void addPatientBasics(
         List<PatientRecord> patients, PatientTablePB.Builder builder,
         Map<String, BedConfig> bedConfigMap
@@ -317,9 +324,9 @@ public class PatientService {
 
             basicsBuilder.setAdmissionStatus(patient.getAdmissionStatus());
             basicsBuilder.setAdmissionTime(
-                TimeUtils.toIso8601String(patient.getAdmissionTime(), ZONE_ID));
+                stayTime(patient.getAdmissionTime()));
             basicsBuilder.setDischargeTime(
-                TimeUtils.toIso8601String(patient.getDischargeTime(), ZONE_ID));
+                stayTime(patient.getDischargeTime()));
 
             basicsBuilder.setDateOfBirthIso8601(
                 TimeUtils.toIso8601String(patient.getIcuDateOfBirth(), ZONE_ID));

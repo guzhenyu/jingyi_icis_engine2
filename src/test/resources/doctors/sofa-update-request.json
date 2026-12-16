@@ -1,0 +1,46 @@
+{
+  "id": "1",
+  "expectedVersion": "replaced-at-runtime",
+  "score": {
+    "sofaParam": [
+      {
+        "code": "pao2_fio2_ratio",
+        "value": {
+          "boolVal": false,
+          "int32Val": 0,
+          "floatVal": 320,
+          "doubleVal": 0
+        }
+      },
+      {
+        "code": "respiratory_support",
+        "value": {
+          "boolVal": false,
+          "int32Val": 0,
+          "floatVal": 0,
+          "doubleVal": 0
+        }
+      },
+      {
+        "code": "renal_urine_output",
+        "value": {
+          "floatVal": 10
+        }
+      }
+    ]
+  },
+  "scoredAtIso8601": "2025-10-11T16:10:00.123456+08:00",
+  "evalStartAtIso8601": "2025-10-10T08:10:00.123456Z",
+  "evalEndAtIso8601": "2025-10-11T08:10:00.123456Z",
+  "confirmedMissingCode": [
+    "platelet_count",
+    "bilirubin",
+    "circulation_mean_arterial_pressure",
+    "circulation_dopamine_dose",
+    "circulation_epinephrine_dose",
+    "circulation_norepinephrine_dose",
+    "circulation_dobutamine_is_used",
+    "glasgow_coma_scale",
+    "renal_creatinine"
+  ]
+}

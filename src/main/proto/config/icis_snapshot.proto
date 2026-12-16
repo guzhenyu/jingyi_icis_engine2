@@ -1,6 +1,7 @@
 syntax = "proto3";
 
 import "config/icis_bga.proto";
+import "config/icis_doctor_score_views.proto";
 import "config/icis_skincare.proto";
 import "config/icis_tube_views.proto";
 import "config/icis_lis.proto";
@@ -11,7 +12,7 @@ import "config/orders/icis_medication.proto";
 
 package com.jingyicare.jingyi_icis_engine.proto.config;
 
-// next id: 39
+// next id: 43
 // lma = last_modified_at
 // sa = snapshot_at
 message PatientSnapshotPB {
@@ -78,6 +79,22 @@ message PatientSnapshotPB {
     repeated PatientSkincareRecordPB skincare_records = 36;
     string skincare_lma_iso8601 = 37;
     string skincare_sa_iso8601 = 38;
+
+    // 只保存已落库的评分，按评分时刻归监测日。
+    DoctorScoreEntry doctor_score = 39;
+    string doctor_score_lma_iso8601 = 40;
+    string doctor_score_sa_iso8601 = 41;
+
+    // 按采集或回退时刻属于本日，但整份报告未归本日的结果。
+    repeated PatientLisItemPB lis_collection_supplements = 42;
+}
+
+message DoctorScoreEntry {
+    repeated .com.jingyicare.jingyi_icis_engine.proto.ApacheScoreRecordPB apache_ii = 1;
+    repeated .com.jingyicare.jingyi_icis_engine.proto.SofaScoreRecordPB sofa = 2;
+    repeated .com.jingyicare.jingyi_icis_engine.proto.VteCapriniScoreRecordPB vte_caprini = 3;
+    repeated .com.jingyicare.jingyi_icis_engine.proto.VtePaduaScoreRecordPB vte_padua = 4;
+    repeated .com.jingyicare.jingyi_icis_engine.proto.VteCapriniScoreRecordPB vte_caprini_2013 = 5;
 }
 
 // 按实际管段组织状态，持续天数和当班填报标记由页面实时计算。

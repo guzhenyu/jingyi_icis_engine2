@@ -1,12 +1,15 @@
 package com.jingyicare.jingyi_icis_engine.service.snapshots;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -61,40 +64,48 @@ public final class LisSnapshotModule implements SnapshotModule {
     @Override
     public boolean needsRefresh(Context context, PatientSnapshotPB snapshot) {
         if (SnapshotModule.super.needsRefresh(context, snapshot)) return true;
-        List<PatientLisItemPB> current = reports(context, true);
-        return current.size() != snapshot.getLisItemsCount()
-            || !versions(current).equals(versions(snapshot.getLisItemsList()));
+        Items current = reports(context, true);
+        return current.whole().size() != snapshot.getLisItemsCount()
+            || current.extra().size() != snapshot.getLisCollectionSupplementsCount()
+            || !versions(current.whole()).equals(versions(snapshot.getLisItemsList()))
+            || !versions(current.extra())
+                .equals(versions(snapshot.getLisCollectionSupplementsList()));
     }
 
     @Override
     public void refresh(Context context, /* OUT */ PatientSnapshotPB.Builder snapshot) {
-        List<PatientLisItemPB> reports = reports(context, false);
-        snapshot.clearLisItems().addAllLisItems(reports).setLisItemSaIso8601(
-            TimeUtils.toIso8601StringWithSeconds(context.snapshotAt(), "UTC"));
+        Items reports = reports(context, false);
+        snapshot.clearLisItems().addAllLisItems(reports.whole())
+            .clearLisCollectionSupplements().addAllLisCollectionSupplements(reports.extra())
+            .setLisItemSaIso8601(
+                TimeUtils.toIso8601StringWithSeconds(context.snapshotAt(), "UTC"));
     }
 
     // 报告头没有修改时间，逐字段比较。更正、撤回、同数换 ID 都能被发现，忽略排列差异。
     private static Map<PatientLisItemPB, Set<ResultVersion>> versions(
-        List<PatientLisItemPB> items
-    ) {
+        List<PatientLisItemPB> items) {
         Map<PatientLisItemPB, Set<ResultVersion>> versions = new HashMap<>();
         for (PatientLisItemPB item : items) {
             Set<ResultVersion> results = new HashSet<>();
             for (PatientLisResultPB result : item.getResultsList()) {
                 results.add(new ResultVersion(result.getReportId(), result.getId(),
-                    result.getModifiedAtIso8601()));
+                    result.getModifiedAtIso8601(), result.getAuthTimeIso8601()));
             }
             versions.put(item.toBuilder().clearResults().build(), results);
         }
         return versions;
     }
 
-    private record ResultVersion(String reportId, long id, String modifiedAt) {}
+    private record ResultVersion(String reportId, long id, String modifiedAt, String authTime) {
+    }
 
-    private List<PatientLisItemPB> reports(Context context, boolean versionsOnly) {
+    private record Items(List<PatientLisItemPB> whole, List<PatientLisItemPB> extra) {
+    }
+
+    private Items reports(Context context, boolean versionsOnly) {
         if (batch == null) {
-            return reader.readSnapshot(context.pid(), context.window().monitoringStartUtc(),
-                context.window().monitoringEndUtc(), versionsOnly);
+            return new Batch(context.pid(), List.of(context.window()))
+                .reports(reader, context.window(), versionsOnly);
         }
         if (batch.pid != context.pid()) throw new IllegalArgumentException("批次患者不匹配");
         return batch.reports(reader, context.window(), versionsOnly);
@@ -108,9 +119,8 @@ public final class LisSnapshotModule implements SnapshotModule {
                 .sorted(Comparator.comparing(StatsDayWindow::monitoringStartUtc)).toList();
         }
 
-        List<PatientLisItemPB> reports(
-            PatientLisReader reader, StatsDayWindow window, boolean versionsOnly
-        ) {
+        Items reports(
+            PatientLisReader reader, StatsDayWindow window, boolean versionsOnly) {
             if (byDay == null || (!versionsOnly && !full)) {
                 LocalDateTime start = windows.getFirst().monitoringStartUtc();
                 LocalDateTime end = windows.stream().map(StatsDayWindow::monitoringEndUtc)
@@ -123,27 +133,52 @@ public final class LisSnapshotModule implements SnapshotModule {
             return byDay.get(window);
         }
 
-        // Reader 按归日时间升序返回。滑动起点，切片保留重叠监测日共同命中的报告。
-        private Map<StatsDayWindow, List<PatientLisItemPB>> split(List<PatientLisItemPB> items) {
-            Map<StatsDayWindow, List<PatientLisItemPB>> result = new HashMap<>();
-            List<LocalDateTime> times = items.stream().map(LisMapper::reportTime).toList();
-            int from = 0;
+        private record Detail(PatientLisItemPB item, PatientLisResultPB result) {
+        }
+
+        // 先按两种时刻建立批次内索引。报告批准日保留整份报告，采集日只补本日未包含的明细。
+        // 无采集时间时，同一报告的明细批准时刻可分别落入不同监测日。
+        private Map<StatsDayWindow, Items> split(List<PatientLisItemPB> items) {
+            TreeMap<LocalDateTime, List<PatientLisItemPB>> reports = new TreeMap<>();
+            TreeMap<LocalDateTime, List<Detail>> details = new TreeMap<>();
+            for (PatientLisItemPB item : items) {
+                LocalDateTime reportTime = LisMapper.reportTime(item);
+                if (reportTime != null)
+                    reports.computeIfAbsent(reportTime, k -> new ArrayList<>()).add(item);
+                for (PatientLisResultPB detail : item.getResultsList()) {
+                    LocalDateTime time = LisMapper.collectionTime(item, detail);
+                    if (time != null && !time.equals(reportTime)) {
+                        details.computeIfAbsent(time, k -> new ArrayList<>())
+                            .add(new Detail(item, detail));
+                    }
+                }
+            }
+            Map<StatsDayWindow, Items> result = new HashMap<>();
             for (StatsDayWindow day : windows) {
-                while (from < times.size() && times.get(from).isBefore(day.monitoringStartUtc())) {
-                    from++;
+                LocalDateTime start = day.monitoringStartUtc();
+                LocalDateTime end = day.monitoringEndUtc();
+                List<PatientLisItemPB> whole = new ArrayList<>();
+                reports.subMap(start, true, end, false).values().forEach(whole::addAll);
+                Set<String> included = new HashSet<>();
+                whole.forEach(item -> included.add(item.getReportId()));
+                Map<String, PatientLisItemPB.Builder> extra = new LinkedHashMap<>();
+                for (List<Detail> values : details.subMap(start, true, end, false).values()) {
+                    for (Detail value : values) {
+                        String id = value.item().getReportId();
+                        if (included.contains(id)) continue;
+                        extra.computeIfAbsent(id, k -> value.item().toBuilder().clearResults())
+                            .addResults(value.result());
+                    }
                 }
-                int to = from;
-                while (to < times.size() && times.get(to).isBefore(day.monitoringEndUtc())) {
-                    to++;
-                }
-                result.put(day, items.subList(from, to));
+                result.put(day, new Items(whole,
+                    extra.values().stream().map(PatientLisItemPB.Builder::build).toList()));
             }
             return result;
         }
 
         private final long pid;
         private final List<StatsDayWindow> windows;
-        private Map<StatsDayWindow, List<PatientLisItemPB>> byDay;
+        private Map<StatsDayWindow, Items> byDay;
         private boolean full;
     }
 
