@@ -85,7 +85,7 @@ public class SnapshotService {
         List<LocalDate> dates = statDates.stream().distinct().sorted().toList();
         if (dates.isEmpty()) return response(StatusCode.OK, List.of());
 
-        // 观察、出入量、检验和护嘱完成的写入与刷新共用患者快照锁，用药另取患者用药锁。
+        // 观察、出入量、检验、血气和护嘱完成的写入与刷新共用患者快照锁，用药另取患者用药锁。
         List<String> keys = List.of(LockKeys.medicationOrderGroup(pid),
             LockKeys.patientSnapshot(pid));
         try {
@@ -161,7 +161,8 @@ public class SnapshotService {
             for (DateMatch match : datesByDept.get(deptId).get(change.effectiveTime())) {
                 for (Kind kind : kinds) {
                     boolean affected = switch (kind) {
-                        case NURSING_ORDER_COMPLETION, OBSERVATION, LIS_ITEM -> match.monitoring();
+                        case NURSING_ORDER_COMPLETION, OBSERVATION, LIS_ITEM, BGA_RECORD ->
+                            match.monitoring();
                         case BALANCE -> match.balance();
                         default -> true; // 沿用护理记录、评分等原有的两类日期并集。
                     };
@@ -236,10 +237,15 @@ public class SnapshotService {
                 PatientSnapshotPB.Builder builder = valid ? pb.toBuilder() : newPayload(pid, date);
                 if (!valid) row.setSnapshotAt(null);
                 for (Kind kind : kinds) {
-                    SnapshotModule module = Objects.requireNonNull(modules.get(kind),
-                        "snapshot module");
-                    module.markModified(builder, kind == Kind.MEDICATION_EXECUTION
-                        ? TimeUtils.toIso8601StringWithNanos(modifiedAt, "UTC") : modifiedIso);
+                    SnapshotModule module = modules.get(kind);
+                    // 血气阶段 3 只标记变更。阶段 5 注册刷新模块后由模块维护本字段。
+                    if (kind == Kind.BGA_RECORD && module == null) {
+                        builder.setBgaRecordLmaIso8601(modifiedIso);
+                        continue;
+                    }
+                    String stamp = kind == Kind.MEDICATION_EXECUTION
+                        ? TimeUtils.toIso8601StringWithNanos(modifiedAt, "UTC") : modifiedIso;
+                    Objects.requireNonNull(module, "snapshot module").markModified(builder, stamp);
                 }
                 row.setPayload(ProtoUtils.encodePatientSnapshot(builder.build()));
                 if (row.getLastModifiedAt() == null

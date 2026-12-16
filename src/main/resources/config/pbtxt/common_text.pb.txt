@@ -331,6 +331,8 @@
     status_code_msg: "自动用药入量由用药执行生成，手工补量请使用独立入量项"
     status_code_msg: "小时入量和出量合计由系统生成，请修改对应的明细记录"
     status_code_msg: "未找到关联患者，无法删除检验报告"
+    status_code_msg: "血气记录已变更或缺少审核版本，本批未审核，请刷新后重新核对"
+    status_code_msg: "所选血气记录中已有审核签名，本批未审核，请刷新后重新核对"
     units {
         unit: {
             id: 1

@@ -5,6 +5,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import org.junit.jupiter.api.AfterEach;
@@ -18,6 +19,7 @@ import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequ
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientBgaRecordsResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.service.ProtoConfig;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
@@ -151,6 +153,53 @@ class BgaWebApiTests extends TestsBase {
             .andExpect(jsonPath("$.source.fromLis").value(true))
             .andExpect(jsonPath("$.lisMappingReady").value(true));
         assertThat(store.hasDeptSettings(DEPT, SettingsStore.GET_BGA_SYNC_SOURCE)).isFalse();
+    }
+
+    @Test
+    void reviewRoundTripsInt64KeysAndTheVersionFromTheFirstPage() throws Exception {
+        long pid = jdbc.queryForObject(
+            "INSERT INTO patient_records (dept_id) VALUES (?) RETURNING id", Long.class, DEPT);
+        // 超出 JavaScript 的安全整数范围，页面和提交必须用相同的字符串键。
+        long id = 9_007_199_254_740_993L;
+        String admin = config.getConfig().getUser().getAdminAccountId();
+        String review = "/api/bga/reviewpatientbgarecords";
+        String read = "/api/bga/getpatientbgarecords";
+        String query = """
+            {"pid":"%d","queryStartIso8601":"2026-12-16T08:00:00Z",
+             "queryEndIso8601":"2026-12-16T08:00:00Z"}
+            """.formatted(pid);
+        try {
+            jdbc.update("""
+                INSERT INTO patient_bga_records
+                    (id, pid, dept_id, bga_category_id, effective_time, modified_at, is_deleted)
+                VALUES (?, ?, ?, 1, '2026-12-16 08:00:17', '2026-12-16 08:01:00', false)
+                """, id, pid, DEPT);
+            String body = postOk(read, query)
+                .andExpect(jsonPath("$.record[0].id").value(Long.toString(id)))
+                .andExpect(jsonPath("$.reviewVersion['" + id + "']").isString())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+            GetPatientBgaRecordsResp page = ProtoUtils.parseJsonToProto(body,
+                GetPatientBgaRecordsResp.newBuilder());
+            String version = page.getReviewVersionOrThrow(id);
+            assertThat(version).matches("[a-f0-9]{64}");
+            assertThat(page.getRecord(0).getRecordedAtIso8601()).isNotBlank();
+
+            String request = """
+                {"id":["%d"],"reviewTimeIso8601":"2026-12-16T08:02:30Z",
+                 "expectedVersion":{"%d":"%s"}}
+                """.formatted(id, id, version);
+            postAs(admin, review, request.replace(version, ""),
+                StatusCode.BGA_REVIEW_VERSION_MISMATCH);
+            postOk(review, request);
+            postAs(admin, review, request, StatusCode.BGA_REVIEW_VERSION_MISMATCH);
+            postOk(read, query).andExpect(jsonPath("$.record[0].reviewedAtIso8601").isNotEmpty());
+        } finally {
+            jdbc.update("DELETE FROM patient_bga_records WHERE pid = ?", pid);
+            jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", pid);
+            jdbc.update("DELETE FROM patient_records WHERE id = ?", pid);
+            jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key = ?",
+                LockKeys.patientSnapshot(pid));
+        }
     }
 
     private ResultActions postOk(String path, String request) throws Exception {

@@ -24,6 +24,7 @@ import ch.qos.logback.core.read.ListAppender;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecord;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecordDetail;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientBgaRecordsResp;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaResultPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.PatientBgaRecordPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
@@ -59,8 +60,13 @@ class BgaReaderTests extends TestsBase {
         detail(last, CODE, VALUE, "07.400");
 
         List<PatientBgaRecord> records = reader.pageRecords(pid, START, LAST);
-        List<PatientBgaRecordPB> page = reader.toPage(DEPT, records);
+        GetPatientBgaRecordsResp response = oneBgaQuery("org.hibernate.SQL",
+            () -> pageResponse(records), "patient_bga_record_details");
+        List<PatientBgaRecordPB> page = response.getRecordList();
 
+        assertThat(response.getReviewVersionMap()).containsOnlyKeys(first, last);
+        assertThat(response.getReviewVersionOrThrow(first))
+            .isNotEqualTo(response.getReviewVersionOrThrow(last));
         assertThat(page).extracting(PatientBgaRecordPB::getId).containsExactly(last, first);
         assertThat(page).extracting(PatientBgaRecordPB::getEffectiveTimeIso8601)
             .containsOnly(TimeUtils.toIso8601String(START, config.getZoneId()));
@@ -71,6 +77,49 @@ class BgaReaderTests extends TestsBase {
             assertThat(zero.getValueStr()).isEqualTo("0");
         });
         assertNoBackfill(last);
+    }
+
+    @Test
+    void reviewVersionsMatchDatabaseAfterSameTransactionBackfillAndDetailUpdate() {
+        long id = record(LAST, 1);
+        long detailId = detail(id, CODE, VALUE, "7.400");
+        PatientBgaRecord row = entityManager.find(PatientBgaRecord.class, id);
+        PatientBgaRecordDetail detail = entityManager.find(PatientBgaRecordDetail.class, detailId);
+        row.setRecordedBy("A");
+        row.setRecordedAt(START.plusNanos(123_456_499));
+        row.setModifiedAt(START.plusNanos(123_456_500));
+        detail.setModifiedAt(START.plusNanos(999_999_500));
+        GetPatientBgaRecordsResp first = pageResponse(List.of(row));
+        entityManager.flush();
+        entityManager.clear();
+
+        List<PatientBgaRecord> reloaded = reader.pageRecords(pid, START, LAST);
+        GetPatientBgaRecordsResp next = pageResponse(reloaded);
+        assertThat(reloaded.getFirst().getRecordedAt()).isEqualTo(START.plusNanos(123_456_000));
+        assertThat(reloaded.getFirst().getModifiedAt()).isEqualTo(START.plusNanos(123_457_000));
+        assertThat(entityManager.find(PatientBgaRecordDetail.class, detailId).getModifiedAt())
+            .isEqualTo(START.plusSeconds(1));
+        assertThat(next.getReviewVersionMap()).containsOnlyKeys(id)
+            .isEqualTo(first.getReviewVersionMap());
+
+        // 同样显示为 7.4，单独修改原文也必须改变审核版本。
+        jdbc.update("UPDATE patient_bga_record_details SET param_value_str = '7.40' WHERE id = ?",
+            detailId);
+        entityManager.clear();
+        GetPatientBgaRecordsResp corrected = pageResponse(reader.pageRecords(pid, START, LAST));
+        assertThat(corrected.getRecordList()).isEqualTo(next.getRecordList());
+        assertThat(corrected.getReviewVersionOrThrow(id))
+            .isNotEqualTo(next.getReviewVersionOrThrow(id));
+    }
+
+    @Test
+    void emptyRecordHasVersionAndEmptyPageHasNone() {
+        assertThat(pageResponse(List.of()).getReviewVersionMap()).isEmpty();
+        long id = record(START, 1);
+        List<PatientBgaRecord> rows = reader.pageRecords(pid, START, LAST);
+        GetPatientBgaRecordsResp page = pageResponse(rows);
+        assertThat(page.getReviewVersionOrThrow(id)).isEqualTo(
+            BgaReviewVersion.of(rows.getFirst(), List.of()));
     }
 
     @Test
@@ -220,8 +269,19 @@ class BgaReaderTests extends TestsBase {
             """, Long.class, recordId, code, value, original, START);
     }
 
+    private GetPatientBgaRecordsResp pageResponse(List<PatientBgaRecord> rows) {
+        GetPatientBgaRecordsResp.Builder response = GetPatientBgaRecordsResp.newBuilder();
+        reader.fillPage(DEPT, rows, response);
+        return response.build();
+    }
+
     private static <T> T oneJoinedQuery(Supplier<T> read) {
-        Logger logger = (Logger) LoggerFactory.getLogger(JdbcTemplate.class);
+        return oneBgaQuery(JdbcTemplate.class.getName(), read,
+            "patient_bga_records", "patient_bga_record_details");
+    }
+
+    private static <T> T oneBgaQuery(String loggerName, Supplier<T> read, String... tables) {
+        Logger logger = (Logger) LoggerFactory.getLogger(loggerName);
         Level previous = logger.getLevel();
         ListAppender<ILoggingEvent> logs = new ListAppender<>();
         logs.start();
@@ -232,8 +292,7 @@ class BgaReaderTests extends TestsBase {
             List<String> queries = logs.list.stream().map(ILoggingEvent::getFormattedMessage)
                 .filter(sql -> sql.contains("patient_bga_records")
                     || sql.contains("patient_bga_record_details")).toList();
-            assertThat(queries).singleElement().satisfies(sql ->
-                assertThat(sql).contains("patient_bga_records", "patient_bga_record_details"));
+            assertThat(queries).singleElement().satisfies(sql -> assertThat(sql).contains(tables));
             return result;
         } finally {
             logger.setLevel(previous);

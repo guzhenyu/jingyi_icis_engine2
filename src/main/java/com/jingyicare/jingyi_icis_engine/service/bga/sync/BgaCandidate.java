@@ -6,11 +6,11 @@ import java.util.List;
 import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaMinute;
 
 /** 保留报告的原始时间用于排序与首次录入。只有检测键采用分钟精度。 */
-record BgaCandidate(
+public record BgaCandidate(
     BgaMinute key, String lisItemCode, Long rawRecordId, LocalDateTime recordedAt,
     List<Detail> details
 ) {
-    record Detail(String monitoringParamCode, String paramValue, String paramValueStr) {}
+    public record Detail(String monitoringParamCode, String paramValue, String paramValueStr) {}
 
     // 同一分钟保留整份报告。设备同数选大 ID，LIS 同数选较晚报告。
     static BgaCandidate prefer(BgaCandidate left, BgaCandidate right) {

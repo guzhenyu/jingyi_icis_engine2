@@ -50,15 +50,19 @@ public final class PatientBgaRecordJdbc {
             """, rs -> rs.next() ? rs.getLong(1) : null, recordId);
     }
 
-    // 批量审核按 ID 定位，锁内逐条复查患者归属。
-    public static Map<Long, Long> findActiveOwners(JdbcTemplate jdbc, List<Long> ids) {
+    // 先轻量预读。拿齐各患者业务锁后按 ID 顺序锁定活动行，复查归属直到本批提交。
+    public static Map<Long, Long> findActiveOwners(
+        JdbcTemplate jdbc, List<Long> ids, boolean forUpdate
+    ) {
         if (ids.isEmpty()) return Map.of();
         Map<Long, Long> owners = new HashMap<>();
-        new NamedParameterJdbcTemplate(jdbc).query("""
+        String sql = """
             SELECT id, pid FROM patient_bga_records WHERE id IN (:ids) AND NOT is_deleted
-            """, Map.of("ids", ids), rs -> {
-                owners.put(rs.getLong("id"), rs.getLong("pid"));
-            });
+            """;
+        if (forUpdate) sql += " ORDER BY id FOR UPDATE";
+        new NamedParameterJdbcTemplate(jdbc).query(sql, Map.of("ids", ids), rs -> {
+            owners.put(rs.getLong("id"), rs.getLong("pid"));
+        });
         return owners;
     }
 

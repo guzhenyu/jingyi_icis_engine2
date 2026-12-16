@@ -13,7 +13,7 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 public interface SnapshotModule {
     enum Kind {
         NURSING_RECORD, SCORE_GROUP, MEDICATION_EXECUTION, NURSING_ORDER_COMPLETION,
-        OBSERVATION, BALANCE, LIS_ITEM
+        OBSERVATION, BALANCE, LIS_ITEM, BGA_RECORD
     }
 
     /** refresh 动作的上下文 */

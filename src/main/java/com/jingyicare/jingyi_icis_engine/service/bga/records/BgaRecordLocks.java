@@ -1,20 +1,58 @@
 package com.jingyicare.jingyi_icis_engine.service.bga.records;
 
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+
+import lombok.RequiredArgsConstructor;
+
+import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientBgaRecordJdbc;
+import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordJdbc;
+import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 
-/** 所有患者血气写入共享快照锁，影响数值时与旧护理单的生成互斥。 */
-public final class BgaRecordLocks {
-    private BgaRecordLocks() {}
+/** 只凭请求中的记录 ID 定位患者。锁内重新读取归属，避免复用等待期间过期的实体。 */
+@Service
+@RequiredArgsConstructor
+public class BgaRecordLocks {
+    public <T> T page(long pid, boolean sync, Supplier<T> action, T missing) {
+        if (!sync) return locks.execute(List.of(LockKeys.patientSnapshot(pid)), action);
+        // 科室来源开关到阶段 4 才参与取数，过渡期同步只依赖科室参数和类别映射。
+        return locks.executePlannedIfPresent(
+            () -> PatientRecordJdbc.findDepartment(jdbc, pid, false),
+            dept -> List.of(LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid),
+                LockKeys.bgaParam(dept)),
+            dept -> dept.equals(PatientRecordJdbc.findDepartment(jdbc, pid, true)),
+            dept -> action.get(), missing);
+    }
 
-    public static List<String> write(long pid) {
+    public <T> T add(long pid, Supplier<T> action) {
+        return locks.execute(write(pid), action);
+    }
+
+    public <T> T byId(long id, Function<Long, T> action, T missing) {
+        Supplier<Long> owner = () -> PatientBgaRecordJdbc.findActivePatientId(jdbc, id);
+        return locks.executePlannedIfPresent(owner, BgaRecordLocks::write,
+            pid -> pid.equals(owner.get()), action, missing);
+    }
+
+    public <T> T review(List<Long> ids, Function<Map<Long, Long>, T> action, T missing) {
+        return locks.executePlannedIfPresent(() -> {
+            Map<Long, Long> owners = PatientBgaRecordJdbc.findActiveOwners(jdbc, ids, false);
+            return owners.size() == ids.size() ? owners : null;
+        }, owners -> owners.values().stream().distinct().map(LockKeys::patientSnapshot).toList(),
+            owners -> owners.equals(PatientBgaRecordJdbc.findActiveOwners(jdbc, ids, true)),
+            action, missing);
+    }
+
+    private static List<String> write(long pid) {
         return List.of(LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid));
     }
 
-    public static List<String> sync(long pid, String dept) {
-        // 过渡期只读科室参数及类别映射，来源开关尚未参与取数。
-        return List.of(LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid),
-            LockKeys.bgaParam(dept));
-    }
+    private final LockExecutor locks;
+    private final JdbcTemplate jdbc;
 }

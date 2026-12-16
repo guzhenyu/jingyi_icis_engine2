@@ -43,6 +43,7 @@ import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.entity.users.RbacDepartment;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
 import com.jingyicare.jingyi_icis_engine.repository.lis.PatientLisItemRepository;
@@ -671,21 +672,29 @@ public class BgaServiceTests extends TestsBase {
         saveBgaCategoryMapping(dept, 1, "GAS");
         LocalDateTime firstTime = MINUTE.plusSeconds(3);
         lisReport(patient, firstTime, "7.40");
-        long id = query(patient, MINUTE, MINUTE, true).getRecord(0).getId();
-        jdbc.update("""
-            UPDATE patient_bga_records SET reviewed_by = 'reviewer',
-                reviewed_by_account_name = '审核人', reviewed_at = ?,
-                modified_by = 'author', modified_at = ? WHERE id = ?
-            """, firstTime, firstTime, id);
+        GetPatientBgaRecordsResp first = query(patient, MINUTE, MINUTE, true);
+        long id = first.getRecord(0).getId();
+        ReviewPatientBgaRecordsReq original = ReviewPatientBgaRecordsReq.newBuilder()
+            .addId(id).putExpectedVersion(id, first.getReviewVersionOrThrow(id))
+            .setReviewTimeIso8601("2026-01-15T01:00:51Z").build();
+        assertThat(bgaService.reviewPatientBgaRecords(ProtoUtils.protoToJson(original))
+            .getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         LocalDateTime end = MINUTE.plusMinutes(1);
         List<String> reviewed = arterialRowsBefore(patient.getId(), end);
-        query(patient, MINUTE, MINUTE, true);
+        jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", patient.getId());
+        String seen = query(patient, MINUTE, MINUTE, true).getReviewVersionOrThrow(id);
+        assertThat(markedDays(patient.getId())).isEmpty();
         assertThat(arterialRowsBefore(patient.getId(), end)).isEqualTo(reviewed);
 
         // 同一分钟较晚的报告更正原文，数值相同也必须重新审核。
         lisReport(patient, MINUTE.plusSeconds(50), "7.400");
-        assertThat(query(patient, MINUTE, MINUTE, true).getRecordList())
-            .extracting(PatientBgaRecordPB::getId).containsExactly(id);
+        GetPatientBgaRecordsResp corrected = query(patient, MINUTE, MINUTE, true);
+        assertThat(corrected.getRecordList()).extracting(PatientBgaRecordPB::getId)
+            .containsExactly(id);
+        assertThat(corrected.getReviewVersionOrThrow(id)).isNotEqualTo(seen);
+        assertThat(bgaService.reviewPatientBgaRecords(ProtoUtils.protoToJson(original.toBuilder()
+            .putExpectedVersion(id, seen).build())).getRt().getCode())
+            .isEqualTo(StatusCode.BGA_REVIEW_VERSION_MISMATCH_VALUE);
         PatientBgaRecord changed = patientBgaRecordRepository.findById(id).orElseThrow();
         assertThat(changed.getRecordedAt()).isEqualTo(firstTime);
         assertThat(changed.getReviewedBy()).isNull();
@@ -1023,7 +1032,8 @@ public class BgaServiceTests extends TestsBase {
         List<String> before = arterialRowsBefore(patient.getId(), next);
 
         // 普通页面仅补录非冲突组，不能把打开页面的人写进冲突组。
-        assertThat(query(patient, MINUTE, next, false).getRecordCount()).isEqualTo(4);
+        GetPatientBgaRecordsResp page = query(patient, MINUTE, next, false);
+        assertThat(page.getRecordCount()).isEqualTo(4);
         assertThat(patientBgaRecordRepository.findById(ordinary).orElseThrow().getRecordedBy())
             .isNotBlank();
         String occupied = "2026-01-15T00:30:10Z";
@@ -1039,6 +1049,7 @@ public class BgaServiceTests extends TestsBase {
 
         // 同组中审核一条、移出一条、删除一条，操作分别只作用于指定 ID。
         String review = ProtoUtils.protoToJson(ReviewPatientBgaRecordsReq.newBuilder()
+            .putExpectedVersion(first, page.getReviewVersionOrThrow(first))
             .addId(first).setReviewTimeIso8601("2026-01-15T01:00:51Z").build());
         assertThat(bgaService.reviewPatientBgaRecords(review).getRt().getCode())
             .isEqualTo(StatusCode.OK_VALUE);
@@ -1094,7 +1105,7 @@ public class BgaServiceTests extends TestsBase {
     }
 
     @Test
-    void reviewKeepsLegacyRequestsButNeverIgnoresSuppliedVersions() {
+    void reviewRequiresTheVersionReturnedAfterBackfillAndRejectsAReplay() {
         setCurrentUser();
         String deptId = initDepartment("review-version");
         LocalDateTime time = LocalDateTime.of(2026, 12, 16, 8, 0);
@@ -1107,16 +1118,30 @@ public class BgaServiceTests extends TestsBase {
 
         GenericResp refused = bgaService.reviewPatientBgaRecords(ProtoUtils.protoToJson(
             legacy.toBuilder().putExpectedVersion(id, "old").build()));
-        assertThat(refused.getRt().getCode()).isEqualTo(StatusCode.INVALID_PARAM_VALUE_VALUE);
+        assertThat(refused.getRt().getCode())
+            .isEqualTo(StatusCode.BGA_REVIEW_VERSION_MISMATCH_VALUE);
         String emptyVersions = """
             {"id":["%d"],"reviewTimeIso8601":"2026-12-16T08:00:00Z","expected_version":{}}
             """.formatted(id);
-        assertThat(bgaService.reviewPatientBgaRecords(emptyVersions).getRt().getCode())
-            .isEqualTo(StatusCode.INVALID_PARAM_VALUE_VALUE);
+        for (String body : List.of(emptyVersions, ProtoUtils.protoToJson(legacy))) {
+            assertThat(bgaService.reviewPatientBgaRecords(body).getRt().getCode())
+                .isEqualTo(StatusCode.BGA_REVIEW_VERSION_MISMATCH_VALUE);
+        }
         assertThat(patientBgaRecordRepository.findById(id).orElseThrow().getReviewedAt()).isNull();
 
-        GenericResp accepted = bgaService.reviewPatientBgaRecords(ProtoUtils.protoToJson(legacy));
+        String version = query(patient, time, time, false).getReviewVersionOrThrow(id);
+        String request = ProtoUtils.protoToJson(legacy.toBuilder().addId(id)
+            .putExpectedVersion(id, version).build());
+        GenericResp accepted = bgaService.reviewPatientBgaRecords(request);
         assertThat(accepted.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(bgaService.reviewPatientBgaRecords(request).getRt().getCode())
+            .isEqualTo(StatusCode.BGA_REVIEW_VERSION_MISMATCH_VALUE);
+        String latest = query(patient, time, time, false).getReviewVersionOrThrow(id);
+        assertThat(latest).isNotEqualTo(version);
+        String second = ProtoUtils.protoToJson(legacy.toBuilder().putExpectedVersion(id, latest)
+            .setReviewTimeIso8601("2026-12-16T12:45:00Z").build());
+        assertThat(bgaService.reviewPatientBgaRecords(second).getRt().getCode())
+            .isEqualTo(StatusCode.BGA_RECORD_ALREADY_REVIEWED_VALUE);
         assertThat(patientBgaRecordRepository.findById(id).orElseThrow().getReviewedAt())
             .isEqualTo(time);
     }
@@ -1149,6 +1174,8 @@ public class BgaServiceTests extends TestsBase {
         assertThat(added.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         long recordId = added.getId();
 
+        assertThat(markedDays(patient.getId())).containsExactly("2025-06-10");
+        jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", patient.getId());
         LocalDateTime oldDay = TimeUtils.getLocalMidnightUtc(oldTime, zoneId);
         LocalDateTime newDay = TimeUtils.getLocalMidnightUtc(newTime, zoneId);
         List<LocalDateTime> affectedDays =
@@ -1192,6 +1219,7 @@ public class BgaServiceTests extends TestsBase {
                     .findByRecordIdAndIsDeletedFalse(recordId))
                     .extracting(PatientBgaRecordDetail::getParamValueStr).containsExactly("10.1");
                 assertThat(changedReportDays(patient.getId(), initial)).isEmpty();
+                assertThat(markedDays(patient.getId())).isEmpty();
             } finally {
                 jdbc.execute("""
                     ALTER TABLE patient_bga_record_details
@@ -1207,9 +1235,20 @@ public class BgaServiceTests extends TestsBase {
                 .extracting(PatientBgaRecordDetail::getParamValueStr).containsExactly("12.3");
             assertThat(changedReportDays(patient.getId(), initial)).containsExactlyElementsOf(
                 affectedDays);
+            assertThat(markedDays(patient.getId())).containsExactly("2025-06-10", "2025-06-14");
         } finally {
             jdbc.execute("DROP INDEX bga_update_test_active_details");
         }
+    }
+
+    private List<String> markedDays(long pid) {
+        return jdbc.query("""
+            SELECT payload FROM patient_snapshots WHERE pid = ? ORDER BY statistics_date
+            """, (rs, i) -> {
+                PatientSnapshotPB day = ProtoUtils.decodePatientSnapshot(rs.getString("payload"));
+                assertThat(day.getBgaRecordLmaIso8601()).isNotBlank();
+                return day.getStatisticsDate();
+            }, pid);
     }
 
     private GetPatientBgaRecordsResp query(

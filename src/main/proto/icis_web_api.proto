@@ -371,7 +371,9 @@ enum StatusCode {
     MEDICATION_INTAKE_READ_ONLY = 330; // 自动用药入量只能由用药执行生成
     MONITORING_TOTAL_READ_ONLY = 331; // 小时入量、出量由系统生成
     LIS_REPORT_PATIENT_NOT_FOUND = 332; // 报告存在但未关联 ICIS 患者
-    LAST_CODE = 333;
+    BGA_REVIEW_VERSION_MISMATCH = 333; // 血气所见版本缺失或与当前记录不符
+    BGA_RECORD_ALREADY_REVIEWED = 334; // 不允许覆盖已有血气审核
+    LAST_CODE = 335;
 }
 
 /*****************************************************************************
@@ -4470,7 +4472,7 @@ message DeletePatientBgaRecordReq {
 message ReviewPatientBgaRecordsReq {
     repeated int64 id = 1; // 病人血气记录ID列表
     string review_time_iso8601 = 2; // 审核时间 (ISO 8601 UTC)
-    map<int64, string> expected_version = 3; // 选中记录的原页面版本，按主记录 ID 提交
+    map<int64, string> expected_version = 3; // 必填，每个选中 ID 对应查询时的 review_version
 }
 
 /******************************************************************************

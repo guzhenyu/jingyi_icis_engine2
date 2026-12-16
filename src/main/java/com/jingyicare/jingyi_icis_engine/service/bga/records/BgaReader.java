@@ -14,6 +14,7 @@ import lombok.RequiredArgsConstructor;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecord;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientBgaRecordDetail;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientBgaRecordsResp;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.PatientBgaRecordPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TimedGenericValuePB;
@@ -36,19 +37,26 @@ public class BgaReader {
         return records.findByPidAndEffectiveTimeBetweenAndIsDeletedFalse(pid, start, end);
     }
 
-    /** 同分钟的历史记录逐条展示，明细始终按主记录 ID 关联。 */
-    public List<PatientBgaRecordPB> toPage(String deptId, List<PatientBgaRecord> page) {
-        if (page.isEmpty()) return List.of();
+    /** 同分钟历史记录各自绑定版本，展示与审核共用同一次批量读取的活动明细。 */
+    public void fillPage(
+        String deptId, List<PatientBgaRecord> page,
+        /* OUT */ GetPatientBgaRecordsResp.Builder response
+    ) {
+        if (page.isEmpty()) return;
         Map<Long, List<PatientBgaRecordDetail>> byRecord = detailsByRecord(page);
         Set<String> codes = byRecord.values().stream().flatMap(List::stream)
             .map(PatientBgaRecordDetail::getMonitoringParamCode).collect(Collectors.toSet());
         Map<String, MonitoringParamPB> params = metadata.getMonitoringParams(deptId, codes);
-        return page.stream()
+        List<PatientBgaRecord> ordered = page.stream()
             .sorted(Comparator.comparing(PatientBgaRecord::getEffectiveTime).reversed()
                 .thenComparing(PatientBgaRecord::getId))
-            .map(record -> BgaMapper.toPatientBgaRecordPB(record,
-                byRecord.getOrDefault(record.getId(), List.of()), params, config.getZoneId()))
             .toList();
+        for (PatientBgaRecord row : ordered) {
+            List<PatientBgaRecordDetail> active = byRecord.getOrDefault(row.getId(), List.of());
+            response.addRecord(BgaMapper.toPatientBgaRecordPB(
+                row, active, params, config.getZoneId()));
+            response.putReviewVersion(row.getId(), BgaReviewVersion.of(row, active));
+        }
     }
 
     public Map<Long, List<PatientBgaRecordDetail>> detailsByRecord(List<PatientBgaRecord> page) {
