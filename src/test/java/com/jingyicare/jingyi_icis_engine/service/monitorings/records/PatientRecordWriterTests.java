@@ -65,6 +65,50 @@ class PatientRecordWriterTests extends TestsBase {
     }
 
     @Test
+    void hourlyIntakeChecksAdmissionThroughMinute59AndKeepsTheOriginalMinute() {
+        long pid = seedPatient(23993, time.plusMinutes(59), null);
+        assertThat(addAt(pid, "test_param1_in", time)).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(addAt(pid, "test_param1_in", time))
+            .isEqualTo(StatusCode.PATIENT_MONITORING_RECORD_ALREADY_EXISTS_VALUE);
+        assertThat(records.findByPidAndIsDeletedFalse(pid)).singleElement()
+            .satisfies(row -> assertThat(row.getEffectiveTime()).isEqualTo(time));
+
+        long later = seedPatient(23994, time.plusMinutes(59).plusSeconds(1), null);
+        assertThat(addAt(later, "test_param1_in", time))
+            .isEqualTo(StatusCode.EFFECTIVE_TIME_BEFORE_ADMISSION_VALUE);
+    }
+
+    @Test
+    void onlyExactHourIntakeAndOutputCanPrecedeAdmissionWithinTheHour() {
+        long pid = seedPatient(23995, time.plusMinutes(30), null);
+        int beforeAdmission = StatusCode.EFFECTIVE_TIME_BEFORE_ADMISSION_VALUE;
+        assertThat(addAt(pid, "test_param1_in", time.minusHours(1))).isEqualTo(beforeAdmission);
+        assertThat(addAt(pid, "test_param3_out", time.plusMinutes(1))).isEqualTo(beforeAdmission);
+        assertThat(addAt(pid, "test_param1_in", time.plusSeconds(1))).isEqualTo(beforeAdmission);
+        assertThat(addAt(pid, "test_param3_out", time.plusNanos(1))).isEqualTo(beforeAdmission);
+        // 编码带有 _in，但该参数未配置为入量。
+        assertThat(addAt(pid, "test_param5_in", time)).isEqualTo(beforeAdmission);
+        assertThat(addAt(pid, "hourly_balance", time)).isEqualTo(beforeAdmission);
+        assertThat(records.findByPidAndIsDeletedFalse(pid)).isEmpty();
+    }
+
+    @Test
+    void hourlyBalanceChecksDischargeAtTheOriginalTime() {
+        long pid = seedPatient(23996, time.plusMinutes(30), time.plusMinutes(45));
+        assertThat(addAt(pid, "test_param1_in", time)).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(addAt(pid, "test_param3_out", time.plusHours(1)))
+            .isEqualTo(StatusCode.EFFECTIVE_TIME_AFTER_DISCHARGE_VALUE);
+    }
+
+    private int addAt(long pid, String code, LocalDateTime recordedAt) {
+        AddPatientMonitoringRecordReq req = AddPatientMonitoringRecordReq.newBuilder()
+            .setPid(pid).setDeptId(DEPT).setParamCode(code)
+            .setValue(GenericValuePB.newBuilder().setFloatVal(40))
+            .setRecordedAtIso8601(TimeUtils.toIso8601StringWithNanos(recordedAt, "UTC")).build();
+        return service.addPatientMonitoringRecord(ProtoUtils.protoToJson(req)).getRt().getCode();
+    }
+
+    @Test
     void manualValuesUseTheMinuteForWritingAndCheckingDuplicates() {
         long pid = seedPatient(664);
         AddPatientMonitoringRecordReq req = AddPatientMonitoringRecordReq.newBuilder()
@@ -240,11 +284,16 @@ class PatientRecordWriterTests extends TestsBase {
     }
 
     private long seedPatient(long key) {
+        return seedPatient(key, time.minusDays(1), null);
+    }
+
+    private long seedPatient(long key, LocalDateTime admission, LocalDateTime discharge) {
         PatientRecord patient = PatientTestUtils.newPatientRecord(
-            key, PatientEnums.ADMISSION_STATUS_ADMITTED, DEPT);
+            key, discharge == null ? PatientEnums.ADMISSION_STATUS_ADMITTED
+                : PatientEnums.ADMISSION_STATUS_DISCHARGED, DEPT);
         patient.setId(null);
-        patient.setAdmissionTime(time.minusDays(1));
-        patient.setDischargeTime(null);
+        patient.setAdmissionTime(admission);
+        patient.setDischargeTime(discharge);
         return patients.save(patient).getId();
     }
 

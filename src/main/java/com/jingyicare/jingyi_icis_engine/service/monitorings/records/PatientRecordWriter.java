@@ -96,10 +96,13 @@ public class PatientRecordWriter {
         } catch (IllegalArgumentException e) {
             return addError(StatusCode.INVALID_PARAM_VALUE);
         }
-        LocalDateTime time = TimeUtils.truncateToMinute(
-            TimeUtils.fromIso8601String(req.getRecordedAtIso8601(), "UTC"));
-        if (time == null) return addError(StatusCode.INVALID_TIME_FORMAT);
+        LocalDateTime recordedAt = TimeUtils.fromIso8601String(req.getRecordedAtIso8601(), "UTC");
+        if (recordedAt == null) return addError(StatusCode.INVALID_TIME_FORMAT);
         if (pid <= 0) return addError(StatusCode.PATIENT_NOT_FOUND);
+        LocalDateTime time = TimeUtils.truncateToMinute(recordedAt);
+        // 整点出入量代表整个小时，仅入科校验使用该小时的最后一分钟。
+        LocalDateTime admissionCheckTime = isHourlyBalance(param, recordedAt)
+            ? time.plusMinutes(59) : time;
         record.setEffectiveTime(time);
         return locks.execute(MonitoringRecordLocks.observationWrite(pid), () -> {
             PatientRecord patient = patients.findById(pid).orElse(null);
@@ -107,7 +110,7 @@ public class PatientRecordWriter {
             if (!dept.equals(patient.getDeptId())) {
                 return addError(StatusCode.PATIENT_DEPT_MISMATCH);
             }
-            StatusCode status = patients.validateTime(patient, time);
+            StatusCode status = patients.validateTime(patient, time, admissionCheckTime);
             if (status != StatusCode.OK) return addError(status);
             if (!records.findByPidAndParamCodeAndEffectiveTimeRange(
                 pid, code, time, time.plusMinutes(1)).isEmpty()) {
@@ -123,6 +126,13 @@ public class PatientRecordWriter {
             return AddPatientMonitoringRecordResp.newBuilder()
                 .setRt(proto.getReturnCode(StatusCode.OK)).setId(record.getId()).build();
         });
+    }
+
+    private boolean isHourlyBalance(MonitoringParamPB param, LocalDateTime recordedAt) {
+        int type = param.getBalanceType();
+        if (type != MonEnums.BALANCE_TYPE_IN && type != MonEnums.BALANCE_TYPE_OUT) return false;
+        LocalDateTime localTime = TimeUtils.getLocalDateTimeFromUtc(recordedAt, proto.getZoneId());
+        return localTime.equals(TimeUtils.truncateToHour(localTime));
     }
 
     public GenericResp updateRecord(UpdatePatientMonitoringRecordReq req, String accountId) {

@@ -65,6 +65,20 @@ class PatientBalanceDisplayTests extends TestsBase {
     }
 
     @Test
+    void pageKeepsOutputAtTheStartOfTheAdmissionHour() {
+        String deptId = "page-balance-admission";
+        long pid = seedPatient(deptId, 665L, at(14, 30));
+        saveStatsShift(deptId, DAY, 8);
+
+        LocalDateTime hour = at(14, 0);
+        addOutput(pid, deptId, FIXED_OUTPUT, 40, hour);
+        assertFixedPageOutput(pid, deptId, at(8, 0), at(16, 0),
+            tuple(iso(hour), 40f), tuple("", 40f));
+        assertHourlyOutput(pid, at(8, 0), at(16, 0), tuple(hour, 40f));
+        assertDailyOutput(pid, DAY, 40);
+    }
+
+    @Test
     void pageKeepsTheLayoutAndRecordedZeroButReturnsNoRowsAfterDeletingTheLastOutput() {
         String deptId = "page-balance-empty";
         long pid = seedPatient(deptId, 608L);
@@ -309,6 +323,10 @@ class PatientBalanceDisplayTests extends TestsBase {
     }
 
     private long seedPatient(String deptId, long patientId) {
+        return seedPatient(deptId, patientId, at(DAY.minusDays(1), 0, 0));
+    }
+
+    private long seedPatient(String deptId, long patientId, LocalDateTime admissionTime) {
         SecurityContextHolder.getContext().setAuthentication(
             new UsernamePasswordAuthenticationToken(
                 "admin", null, AuthorityUtils.createAuthorityList("ROLE_1")));
@@ -319,7 +337,7 @@ class PatientBalanceDisplayTests extends TestsBase {
         });
         PatientRecord patient = PatientTestUtils.newPatientRecord(
             patientId, PatientEnums.ADMISSION_STATUS_ADMITTED, deptId);
-        patient.setAdmissionTime(at(DAY.minusDays(1), 0, 0));
+        patient.setAdmissionTime(admissionTime);
         return patients.save(patient).getId();
     }
 

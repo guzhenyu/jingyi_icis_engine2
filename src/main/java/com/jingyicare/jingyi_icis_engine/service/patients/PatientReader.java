@@ -91,13 +91,21 @@ public class PatientReader {
     }
 
     public StatusCode validateTime(PatientRecord patientRecord, LocalDateTime timepoint) {
-        if (timepoint == null) {
+        return validateTime(patientRecord, timepoint, timepoint);
+    }
+
+    // 时段记录可单独指定入科校验时间，出科仍按原记录时间判断。
+    public StatusCode validateTime(
+        PatientRecord patientRecord, LocalDateTime timepoint, LocalDateTime admissionCheckTime
+    ) {
+        if (timepoint == null || admissionCheckTime == null) {
             log.error("Timepoint is null");
             return StatusCode.INVALID_SHIFT_TIME;
         }
         LocalDateTime admissionTime = patientRecord.getAdmissionTime();
-        if (admissionTime == null || timepoint.isBefore(admissionTime)) {
-            log.error("Timepoint is before admission time: {} - {}", timepoint, admissionTime);
+        if (admissionTime == null || admissionCheckTime.isBefore(admissionTime)) {
+            log.error("Timepoint is before admission time: {} - {}", admissionCheckTime,
+                admissionTime);
             return StatusCode.EFFECTIVE_TIME_BEFORE_ADMISSION;
         }
         LocalDateTime dischargeTime = patientRecord.getDischargeTime();
