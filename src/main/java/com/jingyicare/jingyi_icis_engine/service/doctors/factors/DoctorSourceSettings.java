@@ -16,6 +16,7 @@ import lombok.Setter;
 public class DoctorSourceSettings {
     private String bgaFio2Unit = "";
     private String bgaPo2Unit = "";
+    private String bgaPco2Unit = "";
     private String bgaPfRatioUnit = "";
     private Set<String> respiratorySupportModes = Set.of();
     private Set<String> unsupportedModes = Set.of();

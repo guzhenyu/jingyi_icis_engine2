@@ -7,6 +7,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisLis.PatientLisItemPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisLis.PatientLisResultPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.service.bga.meta.BgaMetaMapper;
+import com.jingyicare.jingyi_icis_engine.service.doctors.factors.FactorSession.Reading;
 import com.jingyicare.jingyi_icis_engine.service.lis.LisMapper;
 
 /** 只在医生取数时合并报告的不同批准版本。跨日补集和报告正文共享去重范围。 */
@@ -64,6 +65,38 @@ record DoctorLisReports(List<PatientLisItemPB> eligible, Map<String, PatientLisI
         return new DoctorLisReports(eligible, headers, rejected, panels);
     }
 
+    // 按科室血气外码核对同份报告已批准的最新版本，仅用于校验已保存血气。
+    void checkImportedGas(FactorSession s, Map<String, List<String>> mapping) {
+        for (PatientLisItemPB report : eligible) {
+            ArterialPanel origin = panels.get(report.getReportId());
+            if (origin == null || origin.invalidSample) continue;
+            if (ApacheGradient.requested(s)) {
+                origin.gradient = ApacheGradient.fromLis(report, mapping);
+            }
+            if (!s.any(ArterialGasFactors.ELECTROLYTES)) continue;
+            for (PatientLisResultPB result : report.getResultsList()) {
+                String external = result.getExternalParamCode();
+                List<String> targets = mapping.getOrDefault(external, List.of());
+                if (targets.size() != 1) continue;
+                String code = ArterialGasFactors.KEYS.get(targets.getFirst());
+                if (code == null || !ArterialGasFactors.ELECTROLYTES.contains(code)
+                    || !s.needs(code)) continue;
+                Double raw = FactorUnits.number(result.getResultStr());
+                Double value = raw == null ? null
+                    : FactorUnits.convert(code, raw, result.getUnit());
+                if (value == null) {
+                    origin.unverified.add(code);
+                    continue;
+                }
+                LocalDateTime time = LisMapper.collectionTime(report, result);
+                origin.put(new Reading(code, value, time, result.getId(),
+                    FactorSession.evidence(code, "LIS", result.getId(), external,
+                        result.getResultStr(), result.getUnit(), time,
+                        LisMapper.resultTime(report, result))), s);
+            }
+        }
+    }
+
     private static final class Report {
         Report(PatientLisItemPB header) {
             this.header = header;
@@ -98,6 +131,7 @@ record DoctorLisReports(List<PatientLisItemPB> eligible, Map<String, PatientLisI
                 origin.hasPending = true;
                 pending.removeAll(latest.keySet());
                 keys.forEach((standard, code) -> {
+                    if (ArterialGasFactors.ELECTROLYTES.contains(code)) return;
                     if (mappings.getOrDefault(standard, List.of()).stream().anyMatch(pending::contains)) {
                         origin.unverified.add(code);
                     }

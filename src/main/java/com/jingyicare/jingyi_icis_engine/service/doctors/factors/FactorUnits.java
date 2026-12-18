@@ -49,11 +49,15 @@ final class FactorUnits {
                 default -> null;
             };
             case "blood_pressure", "mean_arterial_pressure", "circulation_mean_arterial_pressure",
-                "pao2", "a_a_do2", "pao2_fio2_ratio" -> switch (u) {
-                    case "mmhg" -> value;
-                    case "kpa" -> value * 7.50061683;
-                    default -> null;
-                };
+                "pao2", "paco2", "a_a_do2", "pao2_fio2_ratio" -> {
+                    if (MMHG.equalsIgnoreCase(u)) yield value;
+                    if ("kpa".equals(u)) yield value * KPA_TO_MMHG;
+                    // 诊断和概览使用 blood_pressure，沿用其原有的血压单位限制。
+                    if (!"blood_pressure".equals(code) && CMH2O.equalsIgnoreCase(u)) {
+                        yield value * CMH2O_TO_MMHG;
+                    }
+                    yield null;
+                }
             case "heart_rate", "respiratory_rate" -> switch (u) {
                 case "bpm", "次/分", "次/min", "次/分钟", "/min", "b/min" -> value;
                 default -> null;
@@ -98,4 +102,11 @@ final class FactorUnits {
         if (!DoctorFactorLimits.isValid(code, converted.floatValue())) return null;
         return converted;
     }
+
+    // 对应 common_text.pb.txt 的单位 23、24。血气字典和检验结果均传递单位名称。
+    static final String MMHG = "mmHg";
+    static final String CMH2O = "cmH2O";
+    private static final double KPA_TO_MMHG = 7.50061683;
+    // 常规厘米水柱按 98.0665 Pa 换算，比较评分阈值前保留精度。
+    private static final double CMH2O_TO_MMHG = 0.0980665 * KPA_TO_MMHG;
 }

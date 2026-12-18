@@ -131,8 +131,11 @@ class DoctorLisMappingsTests {
     private List<ArterialPanel> collect(FactorSession session, PatientLisItemPB... reports) {
         PatientSnapshotPB day = PatientSnapshotPB.newBuilder()
             .addAllLisItems(List.of(reports)).build();
-        return LisFactors.collect(session, List.of(day), "H", LisFactors.standards(session, "H"),
-            Map.of(), new DoctorSourceSettings(), meta, settings);
+        LisFactors.Candidates candidates = LisFactors.collect(session, List.of(day), "H",
+            LisFactors.standards(session), Map.of(), Map::of, new DoctorSourceSettings(),
+            meta, settings);
+        candidates.fillMissing(session);
+        return candidates.panels();
     }
 
     private PatientLisItemPB report(long id, String sample, String external, String value,

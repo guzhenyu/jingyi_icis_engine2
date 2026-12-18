@@ -2,6 +2,7 @@ package com.jingyicare.jingyi_icis_engine.service.doctors.factors;
 
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.function.Supplier;
 
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisDoctorScore.DoctorFactorEvidencePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisLis.*;
@@ -17,7 +18,20 @@ import static com.jingyicare.jingyi_icis_engine.service.doctors.factors.FactorSe
 
 /** 先按标本、采集窗口和预览时的可见性筛选，再按报告分别应用外码优先级。 */
 final class LisFactors {
-    static Map<String, String> standards(FactorSession s, String hisPid) {
+    // 导入血气需要先用 LIS 核实来源，常规钠、钾须等核实完成后才能按项补缺。
+    record Candidates(List<ArterialPanel> panels, List<Fallback> fallbacks) {
+        void fillMissing(FactorSession s) {
+            for (Fallback entry : fallbacks) {
+                if (!s.needs(entry.code())) continue;
+                if (entry.reason() != null) s.note(entry.code(), entry.reason());
+                else s.worst(entry.values(), "无可采用的动脉血气，取常规 LIS 最差评分，同分取较晚值");
+            }
+        }
+    }
+
+    private record Fallback(String code, List<Reading> values, String reason) {}
+
+    static Map<String, String> standards(FactorSession s) {
         Map<String, String> keys = new TreeMap<>();
         LABS.forEach((code, standard) -> {
             if (s.needs(code)) keys.put(standard, code);
@@ -26,18 +40,19 @@ final class LisFactors {
         if (s.needs("fio2") || s.needs(ArterialGasFactors.PF)) keys.put(Lis.FIO2, "fio2");
         if (s.needs("pao2") || s.needs(ArterialGasFactors.PF)) keys.put(Lis.PAO2, "pao2");
         if (s.needs("a_a_do2")) keys.put(Lis.AADO2, "a_a_do2");
-        if (hisPid == null || hisPid.isBlank()) {
-            keys.values().stream().map(code -> target(s, code)).distinct()
-                .forEach(code -> s.note(code, "缺少 HIS 就诊号，无法核对检验结果"));
-            return Map.of();
-        }
         return keys;
     }
 
-    static List<ArterialPanel> collect(
+    static void missingHis(FactorSession s, Collection<String> codes) {
+        // 无就诊号也可以采用手录血气，待已存值选完后只提示仍需检验补缺的项目。
+        codes.stream().map(code -> target(s, code)).distinct()
+            .forEach(code -> s.note(code, "缺少 HIS 就诊号，无法核对检验结果"));
+    }
+
+    static Candidates collect(
         FactorSession s, List<PatientSnapshotPB> days, String hisPid, Map<String, String> keys,
-        Map<Integer, String> bloodGasItems, DoctorSourceSettings settings, LisMetaReader meta,
-        SettingsStore store) {
+        Map<Integer, String> bloodGasItems, Supplier<Map<String, List<String>>> gasMappings,
+        DoctorSourceSettings settings, LisMetaReader meta, SettingsStore store) {
         String arterialItem = bloodGasItems.get(Bga.ARTERIAL);
         Set<String> otherGasItems = new HashSet<>();
         bloodGasItems.forEach((category, item) -> {
@@ -48,11 +63,17 @@ final class LisFactors {
         DoctorLisReports selection = DoctorLisReports.collect(s, days, hisPid, keys, mappings,
             arterialItem, otherGasItems, settings, Set.copyOf(store.getLisVoidedStatuses()));
         Map<String, ArterialPanel> panels = selection.panels();
+        if (!panels.isEmpty() && (s.any(ArterialGasFactors.ELECTROLYTES)
+            || ApacheGradient.requested(s))) {
+            selection.checkImportedGas(s, gasMappings.get());
+        }
+        List<Fallback> fallbacks = new ArrayList<>();
         StandardLisResults matches = StandardLisReader.select(
             keys.keySet(), mappings, selection.eligible());
         for (Map.Entry<String, String> entry : keys.entrySet()) {
             String standard = entry.getKey();
             String code = entry.getValue();
+            boolean electrolyte = ArterialGasFactors.ELECTROLYTES.contains(code);
             List<StandardLisResults.Match> hits = matches.byCode().getOrDefault(standard,
                 List.of());
             if (hits.isEmpty()) {
@@ -64,8 +85,12 @@ final class LisFactors {
                     if (conflict != null) reasons.add(conflict);
                     reasons.addAll(selection.rejected().getOrDefault(external, Set.of()));
                 }
-                s.note(target(s, code),
-                    standard + " " + (reasons.isEmpty() ? "未命中已批准结果" : String.join("、", reasons)));
+                String reason = standard + " " + (reasons.isEmpty()
+                    ? "未命中已批准结果" : String.join("、", reasons));
+                // 已保存的动脉血气可独立补值，选完后再提示仍缺少的 LIS 来源。
+                if (electrolyte || s.apache() && ArterialGasFactors.OXYGEN.contains(code)) {
+                    fallbacks.add(new Fallback(code, List.of(), reason));
+                } else s.note(target(s, code), reason);
                 continue;
             }
             List<Reading> values = new ArrayList<>();
@@ -82,6 +107,9 @@ final class LisFactors {
                 DoctorFactorEvidencePB item = evidence(target(s, code), "LIS", result.getId(),
                     result.getExternalParamCode(),
                     result.getResultStr(), result.getUnit(), time, match.effectiveTimeUtc());
+                // 已用于核对导入血气的同一原报告不再当作常规生化，也不重复提示标本异常。
+                ArterialPanel origin = panels.get(report.getReportId());
+                if (electrolyte && origin != null && origin.values.containsKey(code)) continue;
                 boolean invalidSample = otherGasItems.contains(project)
                     || (gas ? !arterial : arterial || mapped || !BLOOD.contains(sample));
                 ArterialPanel panel = null;
@@ -122,9 +150,10 @@ final class LisFactors {
                 } else
                     values.add(reading);
             }
-            s.worst(values);
+            if (electrolyte) fallbacks.add(new Fallback(code, values, null));
+            else s.worst(values);
         }
-        return List.copyOf(panels.values());
+        return new Candidates(List.copyOf(panels.values()), fallbacks);
     }
 
     private static String target(FactorSession s, String code) {

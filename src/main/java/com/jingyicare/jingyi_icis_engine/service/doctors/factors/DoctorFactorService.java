@@ -74,7 +74,8 @@ public class DoctorFactorService {
         boolean urine = ObservationFactors.URINE.equals(code);
         ValueMetaPB meta = switch (code) {
             case ObservationFactors.URINE -> s.meta(code).toBuilder().setUnit("mL").build();
-            case ArterialGasFactors.PF -> s.meta(code).toBuilder().setUnit("mmHg").build();
+            case ArterialGasFactors.PF ->
+                s.meta(code).toBuilder().setUnit(FactorUnits.MMHG).build();
             case "age" -> ValueMetaPB.newBuilder().setValueType(TypeEnumPB.INT32)
                 .setUnit("岁").build();
             default -> s.meta(code);
@@ -155,29 +156,31 @@ public class DoctorFactorService {
         boolean tubes = s.needs(VteFactors.CATHETER)
             && !settings.getCentralVenousTubeTypeIds().isEmpty();
         String hisPid = patient.getHisPatientId();
-        Map<String, String> standards = LisFactors.standards(s, hisPid);
-        boolean labs = !standards.isEmpty();
+        Map<String, String> standards = LisFactors.standards(s);
+        boolean labs = !standards.isEmpty() && hisPid != null && !hisPid.isBlank();
         Set<String> codes = ObservationFactors.dictionaryCodes(s);
         boolean observation = !codes.isEmpty() || s.needs(ObservationFactors.GCS);
-        if (gas) codes.addAll(ArterialGasFactors.dictionaryCodes(s));
         if (gas || medication || tubes || labs || observation) {
             String dept = patient.getDeptId();
             List<PatientSnapshotPB> days = reader.read(pid, dept, window.start(), window.end(),
                 medication || s.needs(ObservationFactors.URINE));
+            if (gas) codes.addAll(ArterialGasFactors.dictionaryCodes(s, days));
             Map<String, MonitoringParamPB> dictionary = codes.isEmpty()
                 ? Map.of()
                 : metadata.getMonitoringParams(dept, codes);
             if (observation) ObservationFactors.collect(s, days, dictionary, settings);
             // 即使只缺常规生化也要识别科室血气项目，防止把其中的电解质当作血清结果。
-            List<ArterialPanel> panels = labs
+            LisFactors.Candidates candidates = labs
                 ? LisFactors.collect(s, days, hisPid, standards, bga.lisItemCodes(dept),
-                    settings, lis, store)
-                : List.of();
-            if (gas) ArterialGasFactors.collect(s, days, dictionary, settings, panels,
+                    () -> bga.lisResultMappings(dept), settings, lis, store)
+                : new LisFactors.Candidates(List.of(), List.of());
+            if (gas) ArterialGasFactors.collect(s, days, dictionary, settings, candidates.panels(),
                 ArterialGasFactors.boundaries(s, days, pid, gasRecords));
+            candidates.fillMissing(s);
             if (medication) MedicationFactors.collect(s, pid, dept, reader, days, drugs);
             if (tubes) VteFactors.tubes(s, days, settings);
         }
+        if (!labs && !standards.isEmpty()) LisFactors.missingHis(s, standards.values());
         Set<String> explained = new HashSet<>();
         s.evidence.forEach(e -> explained.add(e.getCode()));
         for (String code : s.needed) {

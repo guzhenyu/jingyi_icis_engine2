@@ -20,14 +20,22 @@ import static com.jingyicare.jingyi_icis_engine.service.doctors.factors.FactorSe
 /** 每份报告独立组成氧合候选。仅在动脉映射和报告有效分钟都能核实时优先保存的血气。 */
 final class ArterialGasFactors {
     static boolean wanted(FactorSession s) {
-        return s.needs("fio2") || s.needs("ph") || s.needs(PF);
+        return s.needs("fio2") || s.needs("ph") || s.needs(PF)
+            || s.apache() && s.any(ELECTROLYTES);
     }
 
-    static Set<String> dictionaryCodes(FactorSession s) {
+    static Set<String> dictionaryCodes(FactorSession s, List<PatientSnapshotPB> days) {
         Set<String> codes = new HashSet<>();
+        boolean saved = days.stream().anyMatch(day -> day.getBgaRecordsCount() > 0);
         KEYS.forEach((param, key) -> {
+            if (!saved && ELECTROLYTES.contains(key)) return;
             if (wanted(s, key)) codes.add(param);
         });
+        // 单看压差详情时也要加载推算输入，但不把它们当作要填写的评分项。
+        if (saved && ApacheGradient.requested(s)) {
+            codes.add(Bga.PO2);
+            codes.add(Bga.PCO2);
+        }
         if (s.needs(PF) && s.needs(SUPPORT)) codes.add(Monitoring.VENT_MODE);
         return codes;
     }
@@ -99,9 +107,13 @@ final class ArterialGasFactors {
                 ArterialPanel panel = new ArterialPanel(Long.toString(record.getId()), true,
                     false, record.getLisItemCode(), time);
                 rows.put(record.getId(), panel);
+                // 已上报的压差若无单位、无效或重复，必须核对，不能覆盖为推算值。
+                boolean estimate = ApacheGradient.requested(s) && record.getBgaResultList().stream()
+                    .noneMatch(result -> Bga.AADO2.equals(result.getParamCode()));
                 for (BgaResultPB result : record.getBgaResultList()) {
                     String key = KEYS.get(result.getParamCode());
-                    if (key == null || !wanted(s, key)) continue;
+                    boolean extraInput = estimate && "pao2".equals(key);
+                    if (key == null || !extraInput && !wanted(s, key)) continue;
                     MonitoringParamPB meta = dictionary.get(result.getParamCode());
                     String unit = meta == null ? "" : meta.getValueMeta().getUnit();
                     if (unit.isBlank()) unit = switch (key) {
@@ -125,11 +137,22 @@ final class ArterialGasFactors {
                     }
                     panel.put(new Reading(key, value, time, record.getId(), item), s);
                 }
+                if (estimate) {
+                    panel.gradient = ApacheGradient.fromGas(record, panel,
+                        dictionary.get(Bga.PCO2), settings);
+                }
             }
         }
         List<ArterialPanel> panels = new ArrayList<>(rows.values());
         panels.addAll(labs);
         ArterialPanel.checkSources(s, rows.values(), labs);
+        // 钠、钾各自从已保存的动脉血气中取值，不要求配对，也不直接采用血气 LIS 原文。
+        for (String code : ELECTROLYTES) {
+            if (!s.needs(code)) continue;
+            List<Reading> readings = rows.values().stream().map(row -> row.values.get(code))
+                .filter(Objects::nonNull).toList();
+            s.worst(readings, "优先采用已保存的动脉血气，取窗口内最差评分，同分取较晚值");
+        }
         if (s.needs("ph")) choose(s, panels, Map.of(), true);
         if (s.needs("fio2") || s.needs(PF)) {
             Map<LocalDateTime, Reading> support = s.needs(SUPPORT)
@@ -140,6 +163,10 @@ final class ArterialGasFactors {
 
     private record Choice(ArterialPanel panel, Reading primary, Reading companion, Reading support,
         int points) {
+        boolean estimated() {
+            return panel.saved && panel.gradient != null && "a_a_do2".equals(primary.code());
+        }
+
         boolean needsConfirmation() {
             return PF.equals(primary.code()) && (float) primary.number() < 200 && support == null;
         }
@@ -187,28 +214,48 @@ final class ArterialGasFactors {
             .thenComparing(c -> !c.needsConfirmation())
             .thenComparing(c -> c.panel().saved)
             .thenComparing(c -> c.primary().time()).thenComparingLong(c -> c.primary().id());
+        // APACHE II 按完整的同次氧合组合选来源，再在该来源内按评分择值。
+        boolean apacheOxygen = s.apache() && !acid;
+        if (apacheOxygen) {
+            order = Comparator.comparing((Choice c) -> c.panel().saved).thenComparing(order);
+        }
         Choice best = independent.stream().max(order).orElse(null);
         if (best == null) return;
         Choice confirmed = best.needsConfirmation() ? independent.stream()
             .filter(c -> !c.needsConfirmation()).max(order).orElse(null) : null;
         for (Choice option : independent) {
             if (option == best) {
+                if (option.estimated()) {
+                    s.select(option.primary(), option.panel().gradient.reason());
+                    s.select(option.companion(),
+                        "同份动脉血气的 FiO₂ 用于推算肺泡－动脉氧分压差，手改后请复核压差");
+                    continue;
+                }
                 s.select(option.primary(), option.needsConfirmation()
                     ? "按可能的最高分保留低氧合候选，暂记分仅依据当前所选值计算，请确认测量时的呼吸支持"
                     : "按同份动脉报告取最差评分");
-                if (option.companion() != null) s.select(option.companion(), "同次测量的吸氧浓度");
+                if (option.companion() != null) {
+                    s.select(option.companion(), option.panel().saved
+                        ? "优先采用已保存动脉血气中与氧合指标同次测量的 FiO₂"
+                        : "无可采用的已保存血气组合，采用同份动脉 LIS 报告的 FiO₂");
+                }
                 if (option.support() != null) s.select(option.support(), "同次测量的呼吸支持模式");
                 if (option.needsConfirmation()) {
                     s.note(SUPPORT, "低氧合时呼吸支持情况影响计分，请核对测量时的支持方式"
                         + (confirmed == null ? "" : "，另有已核实候选可手工改选"));
                 }
+            } else if (apacheOxygen && best.panel().saved && !option.panel().saved) {
+                String reason = "本次优先采用已保存的动脉血气组合，LIS 结果仅供核对";
+                s.evidence.add(option.primary().marked(false, reason));
+                s.evidence.add(option.companion().marked(false, reason));
             } else if (option == confirmed) {
                 s.evidence.add(option.primary().marked(false,
                     "另一份已核实候选，呼吸评分 " + option.points() + " 分，请核对后决定是否改选"));
                 if (option.support() != null) s.evidence.add(option.support()
                     .marked(false, "已核实候选对应的呼吸支持模式"));
             } else {
-                s.evidence.add(option.primary().marked(false, "其他动脉测量候选"));
+                s.evidence.add(option.primary().marked(false, option.estimated()
+                    ? "其他候选，" + option.panel().gradient.reason() : "其他动脉测量候选"));
                 if (option.companion() != null)
                     s.evidence.add(option.companion().marked(false, "同份报告吸氧浓度"));
             }
@@ -221,6 +268,17 @@ final class ArterialGasFactors {
         if (s.apache()) {
             String key = fio != null && (float) fio.number() >= 50 ? "a_a_do2" : "pao2";
             Reading value = panel.values.get(key);
+            if (panel.saved && "a_a_do2".equals(key) && value == null && s.needs(key)) {
+                if (panel.gradient != null) value = panel.gradient.estimate(fio);
+                if (value == null) {
+                    String reason = panel.gradient == null
+                        ? "该份动脉血气缺少可用压差，请核对同份 FiO₂、PaCO₂、PaO₂ 的值、单位和来源"
+                        : "同份动脉血气推算的压差超出有效范围，请核对";
+                    s.review(fio.evidence(), reason);
+                    s.note(key, reason);
+                    return null;
+                }
+            }
             if (fio == null || value == null || !s.needs(key)) {
                 panel.values.values().stream().filter(v -> OXYGEN.contains(v.code()))
                     .forEach(v -> s.review(v.evidence(), "该动脉报告缺少可配对的氧合参数或已跳过"));
@@ -241,7 +299,7 @@ final class ArterialGasFactors {
                 pa.evidence().getExternalCode() + "/" + fio.evidence().getExternalCode(),
                 pa.evidence().getValue().getValueStr() + " " + pa.evidence().getUnit() + " / "
                     + fio.evidence().getValue().getValueStr() + " " + fio.evidence().getUnit(),
-                "mmHg", pa.time(), latestApproval(pa.evidence(), fio.evidence()));
+                FactorUnits.MMHG, pa.time(), latestApproval(pa.evidence(), fio.evidence()));
             ratio = new Reading(PF, value, pa.time(), pa.id(), calculated);
         }
         Reading support = supportByMinute.get(ratio.time().truncatedTo(ChronoUnit.MINUTES));
@@ -262,6 +320,8 @@ final class ArterialGasFactors {
     static final String PF = "pao2_fio2_ratio";
     static final String SUPPORT = "respiratory_support";
     static final Set<String> OXYGEN = Set.of("fio2", "pao2", "a_a_do2");
-    private static final Map<String, String> KEYS = Map.of(
-        Bga.FIO2, "fio2", Bga.PO2, "pao2", Bga.AADO2, "a_a_do2", Bga.PH, "ph", Bga.PF_RATIO, PF);
+    static final List<String> ELECTROLYTES = List.of("sodium", "potassium");
+    static final Map<String, String> KEYS = Map.of(
+        Bga.FIO2, "fio2", Bga.PO2, "pao2", Bga.AADO2, "a_a_do2", Bga.PH, "ph", Bga.PF_RATIO, PF,
+        Bga.NA, "sodium", Bga.K, "potassium");
 }

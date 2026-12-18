@@ -43,9 +43,14 @@ final class ArterialPanel {
     }
 
     void review(FactorSession s, boolean acid, String reason) {
-        // 同份报告的酸碱和氧合可以独立入选。排除某一组时不能连带否定另一组。
-        values.values().stream().filter(v -> acid == v.code().equals("ph"))
+        // 同份报告的酸碱、氧合、钠、钾分别核对，不能连带排除。
+        values.values().stream().filter(v -> inGroup(v.code(), acid))
             .forEach(v -> s.review(v.evidence(), reason));
+    }
+
+    private static boolean inGroup(String code, boolean acid) {
+        return acid ? code.equals("ph")
+            : ArterialGasFactors.OXYGEN.contains(code) || code.equals(ArterialGasFactors.PF);
     }
 
     static Set<String> importedItems(FactorSession s, List<PatientSnapshotPB> days) {
@@ -124,12 +129,24 @@ final class ArterialPanel {
                     excludeAcid.addAll(matches);
                     excludeOxygen.addAll(matches);
                 }
-                row.exclude(s, true, reason);
-                row.exclude(s, false, reason);
+                row.values.values().forEach(value -> s.review(value.evidence(), reason));
+                row.values.clear();
                 continue;
             }
             ArterialPanel lab = matches.getFirst();
             row.applyMeasurement(lab);
+            if (row.gradient != null) row.gradient = row.gradient.verifiedBy(lab.gradient);
+            for (String code : ArterialGasFactors.ELECTROLYTES) {
+                Reading savedValue = row.values.get(code);
+                if (savedValue == null) continue;
+                Reading sourceValue = lab.values.get(code);
+                if (sourceValue == null || lab.unverified.contains(code)
+                    || row.unverified.contains(code)
+                    || (float) sourceValue.number() != (float) savedValue.number()) {
+                    row.values.remove(code);
+                    s.review(savedValue.evidence(), "无法核对导入血气的电解质原值或单位，请核对");
+                }
+            }
             if (row.conflictsWith(lab, true)) {
                 row.exclude(s, true, conflict);
                 excludeAcid.add(lab);
@@ -165,7 +182,7 @@ final class ArterialPanel {
     private boolean conflictsWith(ArterialPanel lab, boolean acid) {
         for (Reading saved : values.values()) {
             String code = saved.code();
-            if (acid != "ph".equals(code)) continue;
+            if (!inGroup(code, acid)) continue;
             if (lab.unverified.contains(code) || lab.ambiguous.contains(code)) return true;
             Reading original = lab.values.get(code);
             if (original == null) continue;
@@ -182,7 +199,7 @@ final class ArterialPanel {
 
     private void exclude(FactorSession s, boolean acid, String reason) {
         review(s, acid, reason);
-        values.keySet().removeIf(code -> acid == "ph".equals(code));
+        values.keySet().removeIf(code -> inGroup(code, acid));
     }
 
     private record Source(String item, LocalDateTime minute) {}
@@ -193,6 +210,7 @@ final class ArterialPanel {
     boolean hasPending;
     boolean voided;
     boolean invalidSample;
+    ApacheGradient gradient;
     final Set<String> unverified = new HashSet<>();
     final String id;
     final String item;

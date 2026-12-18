@@ -57,10 +57,13 @@ public final class PatientEnums {
         private Bga() {}
         public static final int ARTERIAL = 1;
         public static final String PO2 = "bga_po2"; // bga_pao2 为肺泡氧分压
+        public static final String PCO2 = "bga_pco2";
         public static final String FIO2 = "bga_fio2";
         public static final String AADO2 = "bga_aado2";
         public static final String PH = "bga_ph";
         public static final String PF_RATIO = "bga_pao2/fio2";
-        public static final Set<String> ALL = Set.of(PO2, FIO2, AADO2, PH, PF_RATIO);
+        public static final String NA = "bga_na+";
+        public static final String K = "bga_k+";
+        public static final Set<String> ALL = Set.of(PO2, PCO2, FIO2, AADO2, PH, PF_RATIO, NA, K);
     }
 }
