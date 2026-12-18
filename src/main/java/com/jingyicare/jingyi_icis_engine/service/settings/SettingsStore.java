@@ -29,6 +29,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingScore.ScoreSett
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisPatient.DisplayFieldSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSettings.AppGeneralSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSettings.DeptArchiveSettings;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSettings.DeptDiseaseRegistrySettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSettings.SystemSettingFunctionId;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisShift.ShiftSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisUser.MenuConfigPB;
@@ -76,6 +77,8 @@ public class SettingsStore {
     public static final int GET_BGA_SYNC_SOURCE = SystemSettingFunctionId.GET_BGA_SYNC_SOURCE_VALUE;
     public static final int GET_LIS_VOIDED_STATUS =
         SystemSettingFunctionId.GET_LIS_VOIDED_STATUS_VALUE;
+    public static final int GET_DEPT_DISEASE_REGISTRY_SETTINGS =
+        SystemSettingFunctionId.GET_DEPT_DISEASE_REGISTRY_SETTINGS_VALUE;
 
     public SettingsStore(
         DeptSystemSettingsRepository deptSettingsRepo,
@@ -276,6 +279,18 @@ public class SettingsStore {
     ) {
         saveDeptSettings(deptId, GET_DEPT_APP_SETTINGS, settings, modifiedBy,
             ProtoUtils::encodeAppGeneralSettings);
+    }
+
+    public DeptDiseaseRegistrySettingsPB getDiseaseRegistrySettingsPB(String deptId) {
+        return getDeptSettings(deptId, GET_DEPT_DISEASE_REGISTRY_SETTINGS,
+            ProtoUtils::decodeDiseaseRegistrySettings);
+    }
+
+    public void saveDiseaseRegistrySettingsPB(
+        String deptId, DeptDiseaseRegistrySettingsPB settings, String modifiedBy
+    ) {
+        saveDeptSettings(deptId, GET_DEPT_DISEASE_REGISTRY_SETTINGS, settings, modifiedBy,
+            ProtoUtils::encodeDiseaseRegistrySettings);
     }
 
     public DeptArchiveSettings getArchiveSettings(String deptId) {

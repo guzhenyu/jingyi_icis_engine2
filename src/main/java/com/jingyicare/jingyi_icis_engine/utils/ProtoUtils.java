@@ -253,6 +253,19 @@ public class ProtoUtils {
         return Base64.getEncoder().encodeToString(source.toByteArray());
     }
 
+    public static DeptDiseaseRegistrySettingsPB decodeDiseaseRegistrySettings(String data) {
+        try {
+            return DeptDiseaseRegistrySettingsPB.parseFrom(Base64.getDecoder().decode(data));
+        } catch (IOException | IllegalArgumentException e) {
+            log.error("解析科室专病库配置失败", e);
+            return null;
+        }
+    }
+
+    public static String encodeDiseaseRegistrySettings(DeptDiseaseRegistrySettingsPB settings) {
+        return Base64.getEncoder().encodeToString(settings.toByteArray());
+    }
+
     static public JfkTemplatePB decodeJfkTemplate(String base64) {
         try {
             return JfkTemplatePB.parseFrom(Base64.getDecoder().decode(base64));

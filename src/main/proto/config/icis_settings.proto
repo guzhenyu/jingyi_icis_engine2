@@ -24,6 +24,21 @@ enum SystemSettingFunctionId {
     GET_NURSING_ORDER_SETTINGS = 15;       // NursingOrderConfigPB 科室护嘱同步规则
     GET_BGA_SYNC_SOURCE = 16;              // BgaSyncSourcePB 科室血气同步来源
     GET_LIS_VOIDED_STATUS = 17;            // LisConfigPB.voided_status 全院报告作废状态
+    GET_DEPT_DISEASE_REGISTRY_SETTINGS = 18; // DeptDiseaseRegistrySettingsPB 科室专病库
+}
+
+// dept_system_settings 每个科室一行。未配置的病种由应用提供默认值。
+message DeptDiseaseRegistrySettingsPB {
+    repeated DiseaseRegistrySettingsPB diseases = 1;
+}
+
+message DiseaseRegistrySettingsPB {
+    string disease = 1;                      // 稳定病种编码
+    repeated string columns = 2;             // 结果列编码
+    repeated string features = 3;            // monitoring_params.code，空数组表示不导出稠密特征
+    optional bool mask_name = 4;             // CSV 去除姓名，未指定时默认开启
+    repeated string keywords = 5;            // 诊断关键词
+    repeated string suspect_keywords = 6;    // 默认疑似关键词，查询时可临时调整
 }
 
 message DeptArchiveSettings {
