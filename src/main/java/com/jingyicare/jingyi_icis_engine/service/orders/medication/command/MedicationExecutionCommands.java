@@ -161,8 +161,13 @@ public class MedicationExecutionCommands {
             baseExeActions = exeActions.subList(0, exeActions.size() - 1);
         }
 
-        final LocalDateTime createdAtUtc =
-            TimeUtils.fromIso8601String(req.getCreatedAtIso8601(), "UTC");
+        // 与数据库使用同一微秒时刻，再判断动作先后顺序、统计日和护理单覆盖范围。
+        LocalDateTime submittedAt = TimeUtils.fromIso8601String(req.getCreatedAtIso8601(), "UTC");
+        // 首次登记省略时间时，沿用服务器时间并在判定已发生动作之前确定它。
+        if (submittedAt == null && actionId == 0 && baseExeActions.isEmpty()) {
+            submittedAt = TimeUtils.getNowUtc();
+        }
+        final LocalDateTime createdAtUtc = TimeUtils.roundToMicros(submittedAt);
         if (!baseExeActions.isEmpty()) {
             LocalDateTime lastActionTime = baseExeActions.getLast().getCreatedAt();
             if (createdAtUtc.isBefore(lastActionTime)) {
@@ -215,6 +220,7 @@ public class MedicationExecutionCommands {
         List<MedicationExecutionAction> oldExeActions =
             MedicationExecutionRefresh.snapshotActions(exeActions);
         LocalDateTime modifiedAt = TimeUtils.getNowUtc();
+        snapshotChanges.markReportChanged(exeRec);
         List<BalanceRange> previous = MedicationSnapshotChanges.actualRanges(
             exeRec, oldExeActions, modifiedAt);
         MedicationExecutionAction savedAction;
@@ -270,6 +276,7 @@ public class MedicationExecutionCommands {
             executionStore.updateExeRecord(exeRec);
         }
 
+        snapshotChanges.markReportChanged(exeRec);
         snapshotChanges.markChanged(exeRec.getPatientId(), modifiedAt, previous,
             MedicationSnapshotChanges.actualRanges(
                 exeRec, updatedExeActions, modifiedAt));
@@ -371,6 +378,7 @@ public class MedicationExecutionCommands {
             administrationReader.indexRouteDetailsByCode(orderGroup.getDeptId());
         Boolean isContinuous = intakeService.isRouteContinuous(routeDetailsMap, orderGroup, exeRec);
         LocalDateTime modifiedAt = TimeUtils.getNowUtc();
+        snapshotChanges.markReportChanged(exeRec);
         List<BalanceRange> previous = MedicationSnapshotChanges.actualRanges(
             exeRec, oldExeActions, modifiedAt);
         executionStore.deleteExeAction(lastAction, account.autoAcctId(), deleteTime);
@@ -389,6 +397,7 @@ public class MedicationExecutionCommands {
         if (updateExeRecord) {
             executionStore.updateExeRecord(exeRec);
         }
+        snapshotChanges.markReportChanged(exeRec);
         snapshotChanges.markChanged(exeRec.getPatientId(), modifiedAt, previous,
             MedicationSnapshotChanges.actualRanges(
                 exeRec, exeActions, modifiedAt));
@@ -544,6 +553,7 @@ public class MedicationExecutionCommands {
             executionStore.updateExeRecord(exeRec);
             if (snapshotChanged) {
                 LocalDateTime modifiedAt = TimeUtils.getNowUtc();
+                snapshotChanges.markReportChanged(exeRec);
                 snapshotChanges.markChanged(exeRec.getPatientId(), modifiedAt, List.of(),
                     MedicationSnapshotChanges.actualRanges(
                         exeRec, List.of(), modifiedAt));
@@ -622,6 +632,7 @@ public class MedicationExecutionCommands {
                 .build();
         }
         LocalDateTime modifiedAt = TimeUtils.getNowUtc();
+        snapshotChanges.markReportChanged(exeRec);
         List<BalanceRange> previous = MedicationSnapshotChanges.actualRanges(
             exeRec, List.of(), modifiedAt);
         executionStore.deleteExeRecord(
@@ -675,6 +686,7 @@ public class MedicationExecutionCommands {
         executionStore.updateExeRecord(exeRec);
         LocalDateTime modifiedAt = TimeUtils.getNowUtc();
         List<MedicationExecutionAction> actions = executionStore.getExeActions(exeRec.getId());
+        snapshotChanges.markReportChanged(exeRec);
         snapshotChanges.markChanged(exeRec.getPatientId(), modifiedAt, List.of(),
             MedicationSnapshotChanges.actualRanges(
                 exeRec, actions, modifiedAt));

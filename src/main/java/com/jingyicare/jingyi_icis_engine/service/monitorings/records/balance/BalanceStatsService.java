@@ -76,7 +76,7 @@ public class BalanceStatsService {
         return visible == full.input() ? full : BalanceStatsCalculator.aggregate(visible);
     }
 
-    // 用药模块已重建药液记录，并负责护理单失效。这里只重算受影响的统计。
+    // 用药模块已重建药液记录。这里只重算受影响的统计。
     public void rebuildAfterMedicationChange(
         long pid, String deptId, RecordTimeRange range, List<StatsDayWindow> days,
         List<MonitoringGroupBetaPB> groups, String accountId

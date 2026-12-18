@@ -22,12 +22,14 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedExeRecor
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosageGroupPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationRateCalculationPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionActionRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationOrderGroupRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderRules;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.query.MedicationReportData;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.utils.Consts;
@@ -80,8 +82,6 @@ public class MedicationIntakeReportReader {
         Long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
         LocalDateTime calcTimeUtc, boolean useOverlapWindow, MedOrderGroupSettingsPB settings
     ) {
-        Set<String> routeCodes = new HashSet<>();
-
         // 获取执行记录
         List<MedicationExecutionRecord> exeRecords = useOverlapWindow ?
             getOverlappedExeRecords(pid, startUtc, endUtc) :
@@ -95,8 +95,6 @@ public class MedicationIntakeReportReader {
             if (rec.getMedicationOrderGroupId() != null) {
                 ordGroupIds.add(rec.getMedicationOrderGroupId());
             }
-            String routeCode = rec.getAdministrationRouteCode();
-            if (!StrUtils.isBlank(routeCode)) routeCodes.add(routeCode);
         }
 
         // 获取医嘱（含药品 + 用药途径）
@@ -105,8 +103,6 @@ public class MedicationIntakeReportReader {
             orderGroupRepo.findByIds(new ArrayList<>(ordGroupIds));
         for (MedicationOrderGroup orderGroup : orderGroups) {
             orderGroupMap.put(orderGroup.getId(), orderGroup);
-            String routeCode = orderGroup.getAdministrationRouteCode();
-            if (!StrUtils.isBlank(routeCode)) routeCodes.add(routeCode);
         }
 
         // 获取执行动作
@@ -118,6 +114,33 @@ public class MedicationIntakeReportReader {
             actionMap.computeIfAbsent(recId, k -> new ArrayList<>()).add(action);
         }
 
+        return summaries(deptId, calcTimeUtc, settings, exeRecords, orderGroupMap, actionMap);
+    }
+
+    public List<MedExeRecordSummaryPB> reportSummaries(
+        PatientSnapshotPB snapshot, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
+        LocalDateTime calcTimeUtc, MedOrderGroupSettingsPB settings
+    ) {
+        MedicationReportData data = MedicationReportData.started(snapshot, startUtc, endUtc);
+        if (data.records().isEmpty()) return List.of();
+        return summaries(deptId, calcTimeUtc, settings, data.records(), data.groups(),
+            data.actions());
+    }
+
+    private List<MedExeRecordSummaryPB> summaries(
+        String deptId, LocalDateTime calcTimeUtc, MedOrderGroupSettingsPB settings,
+        List<MedicationExecutionRecord> exeRecords, Map<Long, MedicationOrderGroup> orderGroupMap,
+        Map<Long, List<MedicationExecutionAction>> actionMap
+    ) {
+        Set<String> routeCodes = new HashSet<>();
+        for (MedicationExecutionRecord rec : exeRecords) {
+            String routeCode = rec.getAdministrationRouteCode();
+            if (!StrUtils.isBlank(routeCode)) routeCodes.add(routeCode);
+        }
+        for (MedicationOrderGroup group : orderGroupMap.values()) {
+            String routeCode = group.getAdministrationRouteCode();
+            if (!StrUtils.isBlank(routeCode)) routeCodes.add(routeCode);
+        }
         // 获取用药途径
         Map<String, AdministrationRoute> routeMap = new HashMap<>();
         List<AdministrationRoute> routes =

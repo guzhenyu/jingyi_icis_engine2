@@ -46,6 +46,9 @@ public class TubeSnapshotReader {
                 previousId = id;
                 group = null;
                 segment = PatientTubeDayEntryPB.newBuilder()
+                    .setRootTubeName(rs.getString("root_name"))
+                    .setChainInsertedAtIso8601(TimeUtils.toIso8601StringWithNanos(
+                        rs.getObject("chain_start", LocalDateTime.class), "UTC"))
                     .setRecord(PatientTubeMapper.toRecordPB(rs, codes, null));
                 Long root = rs.getObject("root_tube_record_id", Long.class);
                 Long prev = rs.getObject("prev_tube_record_id", Long.class);
@@ -57,6 +60,7 @@ public class TubeSnapshotReader {
             }
             Integer attribute = rs.getObject("tube_attr_id", Integer.class);
             if (attribute != null) {
+                segment.addAttributeRecordIds(rs.getLong("item_id"));
                 segment.getRecordBuilder().addAttributesBuilder().setTubeAttrId(attribute)
                     .setValue(rs.getString("item_value"));
                 continue;
@@ -73,6 +77,7 @@ public class TubeSnapshotReader {
                 group = segment.addTimeStatusBuilder().setRecordedAtIso8601(at)
                     .setRecordedBy(author).setRecordedByAccountName(signer);
             }
+            segment.addStatusRecordIds(rs.getLong("item_id"));
             group.addStatusBuilder().setTubeStatusId(status).setValue(rs.getString("item_value"));
         }
         return days.stream().map(day -> day.stream()

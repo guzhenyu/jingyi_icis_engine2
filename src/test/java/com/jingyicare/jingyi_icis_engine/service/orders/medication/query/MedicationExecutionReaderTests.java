@@ -21,14 +21,72 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationD
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosagePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationExecutionDayEntryPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationIntakeHourPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionActionRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionRecordStatRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationOrderGroupRepository;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 class MedicationExecutionReaderTests {
+    @Test
+    void snapshotKeepsFullCrossDayActionsButClipsTheClinicalEntryToTheReadTime() {
+        LocalDateTime started = DAY_START.minusMinutes(30);
+        LocalDateTime completed = DAY_END.plusMinutes(15);
+        LocalDateTime cutoff = DAY_START.plusHours(1);
+        MedicationExecutionRecord execution = record(started, completed);
+        execution.setMedicationDosageGroup(dosage(500.0));
+        MedicationExecutionAction first = action(started, ACTION_TYPE_START, 60.0);
+        MedicationExecutionAction last = action(completed, ACTION_TYPE_COMPLETE, 0.0);
+        last.setId(18L);
+        givenSnapshot(execution, List.of(last, first));
+        when(statRepo.findAllByPatientIdAndStatsTimeRange(7L, MIDNIGHT, DAY_END))
+            .thenReturn(List.of(stat(DAY_START, 23L, 35.0)));
+
+        MedicationExecutionReader.SnapshotData data = reader.getSnapshot(7L, WINDOW, cutoff);
+        MedicationExecutionDayEntryPB clinical = data.records().getFirst();
+        assertThat(clinical.getEndTimeIso8601()).isEmpty();
+        assertThat(clinical.getActionList()).isEmpty();
+        assertThat(clinical.getRunningSpan(0).getStartTimeIso8601()).isEqualTo(iso(DAY_START));
+        assertThat(clinical.getRunningSpan(0).getEndTimeIso8601()).isEqualTo(iso(cutoff));
+        PatientSnapshotPB snapshot = PatientSnapshotPB.newBuilder().setPid(7L)
+            .setMedicationReport(data.report()).build();
+        MedicationReportData report =
+            MedicationReportData.overlapping(snapshot, DAY_START, DAY_END);
+        assertThat(report.records().getFirst().getMedicationDosageGroup()).isEqualTo(dosage(500));
+        assertThat(report.groups().get(23L).getMedicationDosageGroup()).isEqualTo(dosage(120));
+        assertThat(report.actions().get(11L)).extracting(MedicationExecutionAction::getCreatedAt)
+            .containsExactly(started, completed);
+        assertThat(report.stats().get(11L).getFirst().getConsumedMl()).isEqualTo(35.0);
+        assertThat(MedicationReportData.started(snapshot, DAY_START, DAY_END).records()).isEmpty();
+    }
+
+    @Test
+    void keepsPreShiftDosesForReportsWithoutExtendingAnIncompleteLegacyTimeline() {
+        LocalDateTime started = DAY_START.minusHours(2);
+        MedicationExecutionRecord execution = record(started, DAY_START.minusMinutes(10));
+        givenSnapshot(execution, List.of(action(started, ACTION_TYPE_START, 30.0)));
+        MedicationExecutionReader.SnapshotData data =
+            reader.getSnapshot(7L, WINDOW, DAY_START.plusHours(1));
+        assertThat(data.records()).isEmpty();
+        assertThat(data.report().getExecutionCount()).isOne();
+    }
+
+    private void givenSnapshot(
+        MedicationExecutionRecord execution, List<MedicationExecutionAction> actions
+    ) {
+        when(recordRepo.findActualDayCandidates(7L, MIDNIGHT, DAY_END, DAY_END))
+            .thenReturn(List.of(execution));
+        when(actionRepo.findByMedicationExecutionRecordIdInAndIsDeletedFalse(List.of(11L)))
+            .thenReturn(actions);
+        MedicationOrderGroup group = MedicationOrderGroup.builder().id(23L).deptId("icu")
+            .administrationRouteCode("iv").administrationRouteName("静脉")
+            .medicationDosageGroup(dosage(120.0)).build();
+        when(orderGroupRepo.findByIds(List.of(23L))).thenReturn(List.of(group));
+    }
+
     @Test
     void replaysObservedInfusionUsingExecutionDosageWithMissingContinuousFlag() {
         LocalDateTime started = DAY_START.minusMinutes(30);
@@ -151,6 +209,9 @@ class MedicationExecutionReaderTests {
 
     private static final LocalDateTime DAY_START = LocalDateTime.of(2025, 1, 2, 8, 0);
     private static final LocalDateTime DAY_END = DAY_START.plusDays(1);
+    private static final LocalDateTime MIDNIGHT = DAY_START.minusHours(8);
+    private static final StatsDayWindow WINDOW = new StatsDayWindow(
+        MIDNIGHT, DAY_START, DAY_END, DAY_START, DAY_END, 8, 8, 12);
 
     private final MedicationExecutionRecordRepository recordRepo =
         mock(MedicationExecutionRecordRepository.class);

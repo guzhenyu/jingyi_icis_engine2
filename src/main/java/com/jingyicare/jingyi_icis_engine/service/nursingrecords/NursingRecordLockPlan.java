@@ -12,7 +12,7 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService.Change;
 
 /**
- * 护理写入的锁资源包括旧、新时间的护理锁，以及对应患者的快照锁和所需护理单锁。
+ * 护理写入锁定旧、新时间的护理记录及患者快照。
  * 本类只组装计划和比较记录；JDBC 预读、锁后复查及事务执行由 Service 编排。
  * records 是锁后复查成功时填充的记录容器，业务回调使用这批最新记录。
  */
@@ -33,8 +33,7 @@ record NursingRecordLockPlan(
         4. A 使用先前保存的 fallbackKeys 取得锁，锁后复查确认记录确实不存在，最终按“重复删除”的语义返回 OK。
      */
     static NursingRecordLockPlan create(
-        List<NursingRecord> records, LocalDateTime targetTime, boolean invalidatesNursingReport,
-        List<String> fallbackKeys
+        List<NursingRecord> records, LocalDateTime targetTime, List<String> fallbackKeys
     ) {
         Map<Long, Change> changes = recordChanges(records);
         List<String> keys = new ArrayList<>(recordKeys(records));
@@ -43,7 +42,6 @@ record NursingRecordLockPlan(
         for (long patientId : patients) {
             if (targetTime != null) keys.add(recordKey(patientId, targetTime));
             keys.add(LockKeys.patientSnapshot(patientId));
-            if (invalidatesNursingReport) keys.add(LockKeys.patientNursingReport(patientId));
         }
         return new NursingRecordLockPlan(changes, keys, new ArrayList<>());
     }

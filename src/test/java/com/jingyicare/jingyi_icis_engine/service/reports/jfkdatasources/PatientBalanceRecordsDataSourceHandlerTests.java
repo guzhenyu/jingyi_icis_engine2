@@ -4,6 +4,7 @@ import static com.jingyicare.jingyi_icis_engine.testutils.StatsDayTestUtils.newS
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doCallRealMethod;
@@ -159,8 +160,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
         assertThat(handler.monitoringGroupPatientId(request)).isEqualTo(10001L);
         assertThat(handler.transactionLockKeys(request))
             .containsExactlyInAnyOrder(LockKeys.medicationOrderGroup(10001L),
-                LockKeys.patientMonitoringRecord(10001L),
-                LockKeys.patientNursingReport(10001L));
+                LockKeys.patientMonitoringRecord(10001L));
         Pair<ReturnCode, JfkDataSourcePB> result =
             handler.handleWithPatientMonitoringGroupLock(request);
 
@@ -416,7 +416,8 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
                 newStatsDayWindowResolver(statsDayConfigReader, zoneId));
             when(userQuery.getCurrentAccount())
                 .thenReturn(new CurrentAccount("nurse", "42", "护士"));
-            when(patientDrainageReader.listParamCodes(any(), any(), any())).thenReturn(List.of());
+            when(patientDrainageReader.listParamCodes(anyLong(), any(), any()))
+                .thenReturn(List.of());
             when(patientMonMetaService.listPatientMonitoringGroups(
                 any(), any(), anyInt(), any(), any())).thenReturn(List.of());
         }

@@ -74,7 +74,6 @@ class BgaSnapshotInvalidationTests extends TestsBase {
             """, pid);
         jdbc.update("DELETE FROM patient_bga_records WHERE pid = ?", pid);
         jdbc.update("DELETE FROM patient_monitoring_records WHERE pid = ?", pid);
-        jdbc.update("DELETE FROM patient_nursing_reports WHERE pid = ?", pid);
         jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", pid);
         jdbc.update("DELETE FROM patient_records WHERE id = ?", pid);
         jdbc.update("DELETE FROM balance_stats_shifts WHERE dept_id = ?", DEPT);
@@ -82,8 +81,8 @@ class BgaSnapshotInvalidationTests extends TestsBase {
         jdbc.update("DELETE FROM monitoring_params WHERE code = ?", CODE);
         jdbc.update("DELETE FROM dept_system_settings WHERE dept_id = ?", DEPT);
         jdbc.update("DELETE FROM rbac_departments WHERE dept_id = ?", DEPT);
-        jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?, ?, ?, ?)",
-            LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid),
+        jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?, ?, ?)",
+            LockKeys.patientSnapshot(pid),
             LockKeys.medicationOrderGroup(pid), LockKeys.bgaParam(DEPT),
             LockKeys.bgaSyncSource(DEPT));
     }
@@ -260,19 +259,15 @@ class BgaSnapshotInvalidationTests extends TestsBase {
     }
 
     @Test
-    void failedSnapshotWriteRollsBackDeletionOfHeaderDetailsAndReportInvalidation() {
+    void failedSnapshotWriteRollsBackDeletionOfHeaderAndDetails() {
         LocalDateTime time = utc(DAY, 9).plusSeconds(3);
         long id = unrecordedResult(time);
-        jdbc.update("""
-            INSERT INTO patient_nursing_reports
-                (pid, effective_time_midnight, last_processed_at, latest_data_time)
-            VALUES (?, ?, ?, ?)
-            """, pid, utc(DAY, 0), time, time);
         // 只取版本，避免首次查询补录干扰删除回滚验证。
         jdbc.update("UPDATE patient_bga_records SET recorded_by = 'author' WHERE id = ?", id);
         String request = ProtoUtils.protoToJson(DeletePatientBgaRecordReq.newBuilder()
             .setId(id).setExpectedVersion(page(time, false).getReviewVersionOrThrow(id)).build());
-        String state = sourceAndReport();
+        PatientSnapshotPB before = get(DAY).getFirst();
+        String state = sourceAndSnapshot();
         jdbc.execute("""
             ALTER TABLE patient_snapshots ADD CONSTRAINT reject_bga_mark
             CHECK (pid <> %d OR last_modified_at IS NULL)
@@ -280,8 +275,11 @@ class BgaSnapshotInvalidationTests extends TestsBase {
         try {
             assertThatThrownBy(() -> bga.deletePatientBgaRecord(request))
                 .hasStackTraceContaining("reject_bga_mark");
-            assertThat(sourceAndReport()).isEqualTo(state);
-            assertThat(rows()).isEmpty();
+            assertThat(sourceAndSnapshot()).isEqualTo(state);
+            assertThat(rows()).singleElement().satisfies(row -> {
+                assertThat(ProtoUtils.decodePatientSnapshot(row.getPayload())).isEqualTo(before);
+                assertThat(row.getLastModifiedAt()).isNull();
+            });
         } finally {
             jdbc.execute("ALTER TABLE patient_snapshots DROP CONSTRAINT reject_bga_mark");
         }
@@ -290,10 +288,10 @@ class BgaSnapshotInvalidationTests extends TestsBase {
         assertThat(bga.deletePatientBgaRecord(request).getRt().getCode())
             .isEqualTo(StatusCode.OK_VALUE);
         assertThat(jdbc.queryForObject("""
-            SELECT r.is_deleted AND d.is_deleted AND n.latest_data_time > ?
+            SELECT r.is_deleted AND d.is_deleted
             FROM patient_bga_records r JOIN patient_bga_record_details d ON d.record_id = r.id
-            JOIN patient_nursing_reports n ON n.pid = r.pid WHERE r.id = ?
-            """, Boolean.class, time, id)).isTrue();
+            WHERE r.id = ?
+            """, Boolean.class, id)).isTrue();
         assertThat(stored(DAY).getBgaRecordLmaIso8601()).isNotBlank();
         assertThat(get(DAY).getFirst().getBgaRecordsList()).isEmpty();
     }
@@ -351,12 +349,12 @@ class BgaSnapshotInvalidationTests extends TestsBase {
         return id;
     }
 
-    private String sourceAndReport() {
+    private String sourceAndSnapshot() {
         return jdbc.queryForObject("""
-            SELECT jsonb_build_array(r, d, n)::text
+            SELECT jsonb_build_array(r, d, s)::text
             FROM patient_bga_records r JOIN patient_bga_record_details d ON d.record_id = r.id
-            JOIN patient_nursing_reports n ON n.pid = r.pid WHERE r.pid = ?
-            """, String.class, pid);
+            JOIN patient_snapshots s ON s.pid = r.pid WHERE r.pid = ? AND s.statistics_date = ?
+            """, String.class, pid, DAY);
     }
 
     private void shift(LocalDate day, int monitoringHour) {

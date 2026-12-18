@@ -69,6 +69,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingRecord.NursingR
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingScore.ScoreGroupPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.NursingOrderCompletionPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.ScoreRecordFactPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicalOrderRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationFrequencyRepository;
@@ -551,6 +552,7 @@ class NursingOrderTransactionTests extends TestsBase {
         LocalDate day = START.toLocalDate();
         LocalDateTime snapshotAt = START.plusDays(2);
         NursingRecordPB nursingRecord = NursingRecordPB.newBuilder()
+            .setEffectiveTimeIso8601(TimeUtils.toIso8601StringWithSeconds(START, "UTC"))
             .setContent("原护理记录").build();
         ScoreGroupPB score = ScoreGroupPB.newBuilder().setCode("gcs").build();
         PatientSnapshotPB oldPayload;
@@ -560,7 +562,10 @@ class NursingOrderTransactionTests extends TestsBase {
                 .clearNursingOrderCompletions()
                 .clearNursingOrderCompletionLmaIso8601()
                 .clearNursingOrderCompletionSaIso8601()
-                .addNursingRecords(nursingRecord).addScoreGroups(score).build();
+                .addNursingRecords(nursingRecord).addScoreGroups(score)
+                .addScoreRecordFacts(ScoreRecordFactPB.newBuilder().setCode("gcs")
+                    .setEffectiveTimeUtcIso8601(TimeUtils.toIso8601StringWithSeconds(START, "UTC")))
+                .build();
         }
         PatientSnapshot stored = storedSnapshot(pid, day);
         stored.setPayload(ProtoUtils.encodePatientSnapshot(oldPayload));

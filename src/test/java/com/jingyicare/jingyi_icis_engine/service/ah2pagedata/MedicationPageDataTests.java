@@ -33,7 +33,6 @@ import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationOrderG
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringRecordStatsDailyRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
-import com.jingyicare.jingyi_icis_engine.repository.reports.PatientNursingReportRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.WebApiService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
@@ -71,7 +70,6 @@ public class MedicationPageDataTests extends TestsBase {
         @Autowired PatientRecordRepository patientRepo,
         @Autowired PatientMonitoringRecordRepository monitoringRecordRepo,
         @Autowired PatientMonitoringRecordStatsDailyRepository monitoringStatsRepo,
-        @Autowired PatientNursingReportRepository pnrRepo,
         @Autowired MedicationFrequencyRepository freqRepo
     ) {
         this.accountId = "admin";
@@ -98,7 +96,6 @@ public class MedicationPageDataTests extends TestsBase {
         this.patientRepo = patientRepo;
         this.monitoringRecordRepo = monitoringRecordRepo;
         this.monitoringStatsRepo = monitoringStatsRepo;
-        this.pnrRepo = pnrRepo;
 
         this.medTestUtils = new MedicationTestUtils(protoService.getConfig().getMedication(), freqRepo);
         this.patientTestUtils = new PatientTestUtils();
@@ -313,7 +310,6 @@ public class MedicationPageDataTests extends TestsBase {
 
         assertThat(monitoringRecordRepo.findByPidAndIsDeletedFalse(pid)).isNotEmpty();
         assertThat(monitoringStatsRepo.findByPidAndIsDeletedFalse(pid)).isNotEmpty();
-        assertThat(pnrRepo.findByPid(pid)).isEmpty();
 
         return exeRecord;
     }
@@ -338,7 +334,6 @@ public class MedicationPageDataTests extends TestsBase {
             pid, queryStartUtc, queryEndUtc)).isEmpty();
         assertThat(monitoringRecordRepo.findByPidAndIsDeletedFalse(pid)).isEmpty();
         assertThat(monitoringStatsRepo.findByPidAndIsDeletedFalse(pid)).isEmpty();
-        assertThat(pnrRepo.findByPid(pid)).isEmpty();
     }
 
     private void setAuth() {
@@ -417,7 +412,6 @@ public class MedicationPageDataTests extends TestsBase {
     private final PatientRecordRepository patientRepo;
     private final PatientMonitoringRecordRepository monitoringRecordRepo;
     private final PatientMonitoringRecordStatsDailyRepository monitoringStatsRepo;
-    private final PatientNursingReportRepository pnrRepo;
 
     private final MedicationTestUtils medTestUtils;
     private final PatientTestUtils patientTestUtils;

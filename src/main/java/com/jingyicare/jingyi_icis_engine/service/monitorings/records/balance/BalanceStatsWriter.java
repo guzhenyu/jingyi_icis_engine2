@@ -20,7 +20,6 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordFact;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStats.*;
-import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.MonitoringRecordUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
@@ -30,45 +29,37 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 @Transactional(propagation = Propagation.MANDATORY)
 public class BalanceStatsWriter {
     public BalanceStatsWriter(
-        Config config, DeptMonMetaReader metadata, MonitoringRecordUtils records,
-        PatientNursingReportInvalidationService reports
+        Config config, DeptMonMetaReader metadata, MonitoringRecordUtils records
     ) {
         this.zoneId = config.getZoneId();
         this.metadata = metadata;
         this.records = records;
-        this.reports = reports;
     }
 
     public void storeForQuery(
         BalanceStats stats, List<StatsDayWindow> days, String deptId, String accountId
     ) {
-        if (store(stats, days, deptId, accountId, Mode.QUERY)) {
-            BalanceCalculationInput input = stats.input();
-            reports.updateLatestDataTime(input.pid(), deptId, input.range().startUtc(),
-                input.range().endExclusiveUtc(), TimeUtils.getNowUtc());
-        }
+        store(stats, days, deptId, accountId, Mode.QUERY);
     }
 
     public void rebuildForMedication(
         BalanceStats stats, List<StatsDayWindow> days, String deptId, String accountId
     ) {
-        // 用药重建覆盖整个日期区间，护理单由外层统一失效。
         store(stats, days, deptId, accountId, Mode.MEDICATION_REBUILD);
     }
 
-    private boolean store(
+    private void store(
         BalanceStats stats, List<StatsDayWindow> days, String deptId, String accountId,
         Mode mode
     ) {
         BalanceCalculationInput input = stats.input();
         Set<LocalDateTime> selectedDays = mode == Mode.MEDICATION_REBUILD ? null
             : days.stream().map(StatsDayWindow::dayMidnightUtc).collect(Collectors.toSet());
-        boolean hourlyUpdated = false;
         for (Group group : stats.groups()) {
             boolean intake = group.meta().getBalanceRole() == MonEnums.BALANCE_TYPE_IN;
             String hourlyCode = intake ? MonEnums.NET_HOURLY_IN_CODE : MonEnums.NET_HOURLY_OUT_CODE;
             TimeSeries series = group.series();
-            hourlyUpdated |= records.saveBalanceSumRecordsInTransaction(
+            records.saveBalanceSumRecordsInTransaction(
                 input.range().startUtc(), input.range().endExclusiveUtc(), accountId,
                 input.pid(), deptId, hourlyCode, series.meta(), hourlyTotals(group));
 
@@ -90,7 +81,6 @@ public class BalanceStatsWriter {
                 days.getFirst().dayMidnightUtc(), nextMidnight(days.getLast()), accountId,
                 input.pid(), deptId, dailyCode, daily.getValueMeta(), totals, selectedDays);
         }
-        return hourlyUpdated;
     }
 
     // 差量写入按 HashMap 遍历顺序分配新记录 ID。按原项目顺序建键，保留哈希冲突时的
@@ -120,5 +110,4 @@ public class BalanceStatsWriter {
     private final String zoneId;
     private final DeptMonMetaReader metadata;
     private final MonitoringRecordUtils records;
-    private final PatientNursingReportInvalidationService reports;
 }

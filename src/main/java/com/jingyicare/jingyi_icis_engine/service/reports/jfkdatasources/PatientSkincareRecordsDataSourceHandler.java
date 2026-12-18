@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.springframework.core.io.Resource;
@@ -21,7 +22,6 @@ import lombok.extern.slf4j.Slf4j;
 
 import com.jingyicare.jingyi_icis_engine.entity.skincares.PatientSkincarePlan;
 import com.jingyicare.jingyi_icis_engine.entity.skincares.PatientSkincarePlanAttr;
-import com.jingyicare.jingyi_icis_engine.entity.skincares.PatientSkincareRecord;
 import com.jingyicare.jingyi_icis_engine.entity.skincares.PatientSkincareRecordAttr;
 import com.jingyicare.jingyi_icis_engine.entity.skincares.SkincareType;
 import com.jingyicare.jingyi_icis_engine.entity.skincares.SkincareTypeAttribute;
@@ -30,6 +30,9 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkDataSourcePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkFieldDataPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSkincare.PatientSkincarePlanPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSkincare.PatientSkincareRecordPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
@@ -52,7 +55,8 @@ import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 
 @Component
 @Slf4j
-public class PatientSkincareRecordsDataSourceHandler extends AbstractJfkDataSourceHandler {
+public class PatientSkincareRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
+    implements JfkDataSourceHandler.WithSnapshot {
     public PatientSkincareRecordsDataSourceHandler(
         JfkDataSourceSupport support,
         PatientSkincareRecordRepository skincareRecordRepo,
@@ -84,6 +88,13 @@ public class PatientSkincareRecordsDataSourceHandler extends AbstractJfkDataSour
 
     @Override
     public Pair<ReturnCode, JfkDataSourcePB> handle(JfkDataSourcePB input) {
+        return handleWithSnapshot(input, null, false);
+    }
+
+    @Override
+    public Pair<ReturnCode, JfkDataSourcePB> handleWithSnapshot(
+        JfkDataSourcePB input, CompactReportDay day, boolean groupLockHeld
+    ) {
         Long pid = getInt64Input(input, FIELD_PID);
         String requestDeptId = getDeptIdInput(input, FIELD_DEPT_ID);
         String queryStartIso = getStringInput(input, FIELD_QUERY_START);
@@ -117,14 +128,24 @@ public class PatientSkincareRecordsDataSourceHandler extends AbstractJfkDataSour
         }
 
         JfkDataSourcePB.Builder outputBuilder = newOutputBuilder(input);
-        List<PatientSkincareRecord> records = skincareRecordRepo.findReportSkincareRecords(
-            pid, window.monitoringStartUtc(), window.monitoringEndUtc());
+        PatientSnapshotPB snapshot = day == null ? null : day.snapshot(pid, deptId, window);
+        List<CareRecord> records = snapshot == null
+            ? skincareRecordRepo.findReportSkincareRecords(pid, window.monitoringStartUtc(),
+                window.monitoringEndUtc()).stream()
+                .map(row -> new CareRecord(row.getId(), row.getPid(),
+                    row.getPatientSkincarePlanId(), row.getCreatedAt(), row.getModifiedBy()))
+                .toList()
+            : snapshot.getSkincareRecordsList().stream()
+                .map(row -> new CareRecord(row.getId(), row.getPid(),
+                    row.getPatientSkincarePlanId(),
+                    TimeUtils.fromIso8601String(row.getCreatedAtIso8601(), "UTC"),
+                    row.getModifiedBy())).toList();
         if (records.isEmpty()) {
             addEmptyOutputs(outputBuilder);
             return new Pair<>(returnCode(StatusCode.OK), outputBuilder.build());
         }
 
-        SkincareData data = loadSkincareData(records);
+        SkincareData data = loadSkincareData(records, snapshot);
         Set<String> attrCodeWhitelist = attrCodeWhitelist();
         SkincareRows rows;
         try (PDDocument document = new PDDocument()) {
@@ -143,7 +164,7 @@ public class PatientSkincareRecordsDataSourceHandler extends AbstractJfkDataSour
     }
 
     private SkincareRows buildRows(
-        List<PatientSkincareRecord> records,
+        List<CareRecord> records,
         SkincareData data,
         Set<String> attrCodeWhitelist,
         List<Double> colWidths,
@@ -153,140 +174,115 @@ public class PatientSkincareRecordsDataSourceHandler extends AbstractJfkDataSour
         double hPadding
     ) throws IOException {
         SkincareRows rows = new SkincareRows();
-        for (PatientSkincareRecord record : records.stream()
+        for (CareRecord record : records.stream()
             .sorted(Comparator
-                .comparing(PatientSkincareRecord::getCreatedAt, Comparator.nullsLast(LocalDateTime::compareTo))
-                .thenComparing(PatientSkincareRecord::getId, Comparator.nullsLast(Long::compareTo)))
+                .comparing(CareRecord::createdAt, Comparator.nullsLast(LocalDateTime::compareTo))
+                .thenComparing(CareRecord::id, Comparator.nullsLast(Long::compareTo)))
             .toList()) {
-            PatientSkincarePlan plan = data.planById().get(record.getPatientSkincarePlanId());
-            if (plan == null) {
+            Integer typeId = data.planTypes().get(record.planId());
+            if (typeId == null) {
                 log.warn(
                     "Compact skincare plan not found, pid={}, recordId={}, planId={}",
-                    record.getPid(), record.getId(), record.getPatientSkincarePlanId()
+                    record.pid(), record.id(), record.planId()
                 );
                 continue;
             }
-            SkincareType type = data.typeById().get(plan.getSkincareTypeId());
+            SkincareType type = data.typeById().get(typeId);
             if (type == null) {
                 log.warn(
                     "Compact skincare type not found, pid={}, recordId={}, planId={}, skincareTypeId={}",
-                    record.getPid(), record.getId(), plan.getId(), plan.getSkincareTypeId()
+                    record.pid(), record.id(), record.planId(), typeId
                 );
                 continue;
             }
 
             String planAttrsText = attrsText(
-                data.planAttrsByPlanId().getOrDefault(plan.getId(), List.of()),
-                data.attrById(), attrCodeWhitelist, "plan", record.getId());
+                data.planAttrsByPlanId().getOrDefault(record.planId(), List.of()),
+                data.attrById(), attrCodeWhitelist, "plan", record.id());
             String recordAttrsText = attrsText(
-                data.recordAttrsByRecordId().getOrDefault(record.getId(), List.of()),
-                data.attrById(), attrCodeWhitelist, "record", record.getId());
+                data.recordAttrsByRecordId().getOrDefault(record.id(), List.of()),
+                data.attrById(), attrCodeWhitelist, "record", record.id());
             String content = content(type.getName(), planAttrsText, recordAttrsText);
 
             rows.add(
-                stringsVal(wrap(formatLocal(record.getCreatedAt()), RECORD_TIME_COL_INDEX, colWidths, font, fontSize, charSpacing, hPadding)),
-                stringsVal(wrap(content, CONTENT_COL_INDEX, colWidths, font, fontSize, charSpacing, hPadding)),
-                strVal(signatureResolver.resolve(record.getModifiedBy(), data.accounts())
+                stringsVal(wrap(formatLocal(record.createdAt()), RECORD_TIME_COL_INDEX, colWidths,
+                    font, fontSize, charSpacing, hPadding)),
+                stringsVal(wrap(content, CONTENT_COL_INDEX, colWidths, font, fontSize,
+                    charSpacing, hPadding)),
+                strVal(signatureResolver.resolve(record.modifiedBy(), data.accounts())
                     .displayValue())
             );
         }
         return rows;
     }
 
-    private SkincareData loadSkincareData(List<PatientSkincareRecord> records) {
-        List<Long> recordIds = records.stream()
-            .map(PatientSkincareRecord::getId)
-            .filter(id -> id != null)
-            .distinct()
-            .toList();
-        List<Long> planIds = records.stream()
-            .map(PatientSkincareRecord::getPatientSkincarePlanId)
-            .filter(id -> id != null)
-            .distinct()
-            .toList();
+    private SkincareData loadSkincareData(List<CareRecord> records, PatientSnapshotPB snapshot) {
+        Set<Long> planIds = records.stream().map(CareRecord::planId)
+            .collect(Collectors.toCollection(LinkedHashSet::new));
+        Map<Long, Integer> planTypes = new LinkedHashMap<>();
+        Map<Long, List<SkincareAttrValue>> planAttrs = new LinkedHashMap<>();
+        Map<Long, List<SkincareAttrValue>> recordAttrs = new LinkedHashMap<>();
+        if (snapshot == null) {
+            List<Long> ids = List.copyOf(planIds);
+            for (PatientSkincarePlan plan : skincarePlanRepo.findByIdInAndIsDeletedFalse(ids)) {
+                planTypes.put(plan.getId(), plan.getSkincareTypeId());
+            }
+            for (PatientSkincarePlanAttr attr :
+                skincarePlanAttrRepo.findByPatientSkincarePlanIdInAndIsDeletedFalse(ids)) {
+                planAttrs.computeIfAbsent(attr.getPatientSkincarePlanId(), k -> new ArrayList<>())
+                    .add(new SkincareAttrValue(attr.getSkincareAttrId(),
+                        ProtoUtils.decodeGenericValue(attr.getValue()), attr.getId()));
+            }
+            List<Long> recordIds = records.stream().map(CareRecord::id).distinct().toList();
+            for (PatientSkincareRecordAttr attr : skincareRecordAttrRepo
+                .findByPatientSkincareRecordIdInAndIsDeletedFalse(recordIds)) {
+                recordAttrs.computeIfAbsent(attr.getPatientSkincareRecordId(),
+                    k -> new ArrayList<>()).add(new SkincareAttrValue(attr.getSkincareAttrId(),
+                        ProtoUtils.decodeGenericValue(attr.getValue()), attr.getId()));
+            }
+        } else {
+            // 兼容计划有效期外的历史维护，使用其引用的补充计划。
+            Stream<PatientSkincarePlanPB> plans = Stream.concat(
+                snapshot.getSkincarePlansList().stream(),
+                snapshot.getSkincareRecordPlansList().stream());
+            plans.filter(plan -> planIds.contains(plan.getId())).forEach(plan -> {
+                planTypes.put(plan.getId(), plan.getSkincareTypeId());
+                planAttrs.put(plan.getId(), plan.getAttrList().stream()
+                    .map(attr -> new SkincareAttrValue(attr.getSkincareAttrId(),
+                        attr.getValue(), attr.getId())).toList());
+            });
+            for (PatientSkincareRecordPB row : snapshot.getSkincareRecordsList()) {
+                recordAttrs.put(row.getId(), row.getAttrList().stream()
+                    .map(attr -> new SkincareAttrValue(attr.getSkincareAttrId(),
+                        attr.getValue(), attr.getId())).toList());
+            }
+        }
 
-        Map<Long, PatientSkincarePlan> planById = planIds.isEmpty()
-            ? Map.of()
-            : skincarePlanRepo.findByIdInAndIsDeletedFalse(planIds).stream()
-                .collect(Collectors.toMap(
-                    PatientSkincarePlan::getId,
-                    plan -> plan,
-                    (left, right) -> left,
-                    LinkedHashMap::new
-                ));
-
-        List<Integer> typeIds = planById.values().stream()
-            .map(PatientSkincarePlan::getSkincareTypeId)
-            .filter(id -> id != null)
-            .distinct()
-            .toList();
-        Map<Integer, SkincareType> typeById = typeIds.isEmpty()
-            ? Map.of()
+        // 类型、属性配置和签名保持实时读取。
+        List<Integer> typeIds = planTypes.values().stream().distinct().toList();
+        Map<Integer, SkincareType> typeById = typeIds.isEmpty() ? Map.of()
             : skincareTypeRepo.findByIdInAndIsDeletedFalse(typeIds).stream()
-                .collect(Collectors.toMap(
-                    SkincareType::getId,
-                    type -> type,
-                    (left, right) -> left,
-                    LinkedHashMap::new
-                ));
-
-        Map<Long, List<PatientSkincarePlanAttr>> planAttrsByPlanId = planIds.isEmpty()
-            ? Map.of()
-            : skincarePlanAttrRepo.findByPatientSkincarePlanIdInAndIsDeletedFalse(planIds).stream()
-                .collect(Collectors.groupingBy(
-                    PatientSkincarePlanAttr::getPatientSkincarePlanId,
-                    LinkedHashMap::new,
-                    Collectors.toList()
-                ));
-        Map<Long, List<PatientSkincareRecordAttr>> recordAttrsByRecordId = recordIds.isEmpty()
-            ? Map.of()
-            : skincareRecordAttrRepo.findByPatientSkincareRecordIdInAndIsDeletedFalse(recordIds).stream()
-                .collect(Collectors.groupingBy(
-                    PatientSkincareRecordAttr::getPatientSkincareRecordId,
-                    LinkedHashMap::new,
-                    Collectors.toList()
-                ));
-
-        List<Integer> attrIds = new ArrayList<>();
-        planAttrsByPlanId.values().forEach(attrs -> attrs.stream()
-            .map(PatientSkincarePlanAttr::getSkincareAttrId)
-            .filter(id -> id != null)
-            .forEach(attrIds::add));
-        recordAttrsByRecordId.values().forEach(attrs -> attrs.stream()
-            .map(PatientSkincareRecordAttr::getSkincareAttrId)
-            .filter(id -> id != null)
-            .forEach(attrIds::add));
-
-        Map<Integer, SkincareTypeAttribute> attrById = attrIds.isEmpty()
-            ? Map.of()
-            : skincareTypeAttrRepo.findByIdInAndIsDeletedFalse(attrIds.stream().distinct().toList()).stream()
-                .collect(Collectors.toMap(
-                    SkincareTypeAttribute::getId,
-                    attr -> attr,
-                    (left, right) -> left,
-                    LinkedHashMap::new
-                ));
-
-        return new SkincareData(
-            planById,
-            typeById,
-            planAttrsByPlanId,
-            recordAttrsByRecordId,
-            attrById,
-            signatureResolver.loadAccounts(skincareSignatureAccountRefs(records))
-        );
+                .collect(Collectors.toMap(SkincareType::getId, type -> type));
+        List<Integer> attrIds = Stream.concat(planAttrs.values().stream(),
+            recordAttrs.values().stream()).flatMap(List::stream)
+            .map(SkincareAttrValue::attrId).distinct().toList();
+        Map<Integer, SkincareTypeAttribute> attrById = attrIds.isEmpty() ? Map.of()
+            : skincareTypeAttrRepo.findByIdInAndIsDeletedFalse(attrIds).stream()
+                .collect(Collectors.toMap(SkincareTypeAttribute::getId, attr -> attr));
+        List<String> signers = records.stream().map(CareRecord::modifiedBy)
+            .filter(id -> !StrUtils.isBlank(id)).toList();
+        return new SkincareData(planTypes, typeById, planAttrs, recordAttrs, attrById,
+            signatureResolver.loadAccounts(signers));
     }
 
     private String attrsText(
-        List<?> rawAttrs,
+        List<SkincareAttrValue> rawAttrs,
         Map<Integer, SkincareTypeAttribute> attrById,
         Set<String> attrCodeWhitelist,
         String sourceKind,
         Long recordId
     ) {
         List<SkincareAttrValue> values = rawAttrs.stream()
-            .map(this::toAttrValue)
-            .filter(value -> value != null)
             .sorted(attrValueComparator(attrById))
             .toList();
 
@@ -312,16 +308,6 @@ public class PatientSkincareRecordsDataSourceHandler extends AbstractJfkDataSour
         return String.join(", ", texts);
     }
 
-    private SkincareAttrValue toAttrValue(Object attr) {
-        if (attr instanceof PatientSkincarePlanAttr planAttr) {
-            return new SkincareAttrValue(planAttr.getSkincareAttrId(), planAttr.getValue(), planAttr.getId());
-        }
-        if (attr instanceof PatientSkincareRecordAttr recordAttr) {
-            return new SkincareAttrValue(recordAttr.getSkincareAttrId(), recordAttr.getValue(), recordAttr.getId());
-        }
-        return null;
-    }
-
     private Comparator<SkincareAttrValue> attrValueComparator(Map<Integer, SkincareTypeAttribute> attrById) {
         return Comparator
             .comparingInt((SkincareAttrValue value) -> {
@@ -341,7 +327,7 @@ public class PatientSkincareRecordsDataSourceHandler extends AbstractJfkDataSour
         String sourceKind,
         Long recordId
     ) {
-        GenericValuePB genericValue = ProtoUtils.decodeGenericValue(value.encodedValue());
+        GenericValuePB genericValue = value.value();
         if (genericValue == null) {
             log.warn(
                 "Compact skincare attribute value decode failed, sourceKind={}, recordId={}, attrId={}, sourceId={}",
@@ -374,16 +360,6 @@ public class PatientSkincareRecordsDataSourceHandler extends AbstractJfkDataSour
             builder.append(recordAttrsText);
         }
         return builder.toString();
-    }
-
-    private List<String> skincareSignatureAccountRefs(List<PatientSkincareRecord> records) {
-        List<String> result = new ArrayList<>();
-        for (PatientSkincareRecord record : records) {
-            if (!StrUtils.isBlank(record.getModifiedBy())) {
-                result.add(record.getModifiedBy());
-            }
-        }
-        return result;
     }
 
     private Set<String> attrCodeWhitelist() {
@@ -482,14 +458,17 @@ public class PatientSkincareRecordsDataSourceHandler extends AbstractJfkDataSour
         return null;
     }
 
-    private record SkincareAttrValue(Integer attrId, String encodedValue, Long sourceId) {
-    }
+    private record CareRecord(
+        Long id, Long pid, Long planId, LocalDateTime createdAt, String modifiedBy
+    ) {}
+
+    private record SkincareAttrValue(Integer attrId, GenericValuePB value, Long sourceId) {}
 
     private record SkincareData(
-        Map<Long, PatientSkincarePlan> planById,
+        Map<Long, Integer> planTypes,
         Map<Integer, SkincareType> typeById,
-        Map<Long, List<PatientSkincarePlanAttr>> planAttrsByPlanId,
-        Map<Long, List<PatientSkincareRecordAttr>> recordAttrsByRecordId,
+        Map<Long, List<SkincareAttrValue>> planAttrsByPlanId,
+        Map<Long, List<SkincareAttrValue>> recordAttrsByRecordId,
         Map<Integer, SkincareTypeAttribute> attrById,
         Map<Long, Account> accounts
     ) {

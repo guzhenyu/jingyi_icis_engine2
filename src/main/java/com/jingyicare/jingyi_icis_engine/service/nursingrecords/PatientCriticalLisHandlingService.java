@@ -32,9 +32,9 @@ import com.jingyicare.jingyi_icis_engine.service.lis.PatientLisReader;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
-import com.jingyicare.jingyi_icis_engine.service.reports.*;
-import com.jingyicare.jingyi_icis_engine.service.reports.common.PatientNursingReportInvalidationService;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingService;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.service.users.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
@@ -47,7 +47,7 @@ public class PatientCriticalLisHandlingService {
         @Autowired PatientReader patientReader,
         @Autowired SettingService settingService,
         @Autowired NursingRecordUtils nursingRecordUtils,
-        @Autowired PatientNursingReportInvalidationService pnrUtils,
+        SnapshotService snapshots,
         @Autowired NursingRecordRepository recordRepo,
         PatientLisReader lisReader,
         @Autowired PatientCriticalLisResultRepository criticalLisResultRepo,
@@ -63,7 +63,7 @@ public class PatientCriticalLisHandlingService {
         this.patientReader = patientReader;
         this.settingService = settingService;
         this.nursingRecordUtils = nursingRecordUtils;
-        this.pnrUtils = pnrUtils;
+        this.snapshots = snapshots;
         this.recordRepo = recordRepo;
         this.lisReader = lisReader;
         this.criticalLisResultRepo = criticalLisResultRepo;
@@ -214,7 +214,7 @@ public class PatientCriticalLisHandlingService {
         }
         String criticalLisKey = LockKeys.patientCriticalLis(pid);
         List<String> keys = req.getSyncToNursingRecord()
-            ? List.of(criticalLisKey, LockKeys.patientNursingReport(pid))
+            ? List.of(criticalLisKey, LockKeys.patientSnapshot(pid))
             : List.of(criticalLisKey);
         try {
             return lockExecutor.execute(keys, () -> savePatientCriticalLisHandling(req, account));
@@ -300,6 +300,7 @@ public class PatientCriticalLisHandlingService {
         if (syncToNursingRecord) {
             NursingRecord nursingRecord = NursingRecordJdbc.lockActiveRecordByHandling(
                 jdbcTemplate, pid, handling.getId());
+            List<LocalDateTime> changedTimes = new ArrayList<>(2);
             if (nursingRecord == null) {
                 nursingRecord = NursingRecord.builder()
                     .patientId(pid)
@@ -315,16 +316,23 @@ public class PatientCriticalLisHandlingService {
                     .createdAt(now)
                     .build();
                 recordRepo.save(nursingRecord);
+                changedTimes.add(effectiveTime);
             } else {
                 NursingRecordSettingsPB settingsPb = settingService
                     .getNursingRecordSettings(deptId);
                 boolean enableUpdatingCreatedBy = settingsPb.getEnableUpdatingCreatedBy();
-                nursingRecordUtils.updateNursingRecord(nursingRecord, actions, effectiveTime,
+                LocalDateTime oldTime = nursingRecord.getEffectiveTime();
+                boolean changed = nursingRecordUtils.updateNursingRecord(
+                    nursingRecord, actions, effectiveTime,
                     account.autoAcctId(), account.acctName(), now, enableUpdatingCreatedBy);
+                if (changed) {
+                    changedTimes.add(oldTime);
+                    if (!oldTime.equals(effectiveTime)) changedTimes.add(effectiveTime);
+                }
             }
-
-            // 更新护理单的处理时间（为 打印从首页到尾页都一致的护理单 提效，省二院）
-            pnrUtils.updateLatestDataTime(pid, deptId, effectiveTime, effectiveTime, now);
+            if (!changedTimes.isEmpty()) {
+                markNursingRecords(pid, changedTimes, now);
+            }
         }
 
         return SavePatientCriticalLisHandlingResp.newBuilder()
@@ -363,7 +371,7 @@ public class PatientCriticalLisHandlingService {
                 long pid = target.patientId();
                 String criticalLisKey = LockKeys.patientCriticalLis(pid);
                 return target.hasNursingRecord()
-                    ? List.of(criticalLisKey, LockKeys.patientNursingReport(pid))
+                    ? List.of(criticalLisKey, LockKeys.patientSnapshot(pid))
                     : List.of(criticalLisKey);
             },
             target -> target.equals(findTarget.get()),
@@ -412,15 +420,21 @@ public class PatientCriticalLisHandlingService {
             nursingRecord.setDeletedBy(account.autoAcctId());
             nursingRecord.setDeletedAt(now);
             recordRepo.save(nursingRecord);
-            // AH2 护理记录包含班日结束时点，边界处同时失效相邻统计日。
-            LocalDateTime time = nursingRecord.getEffectiveTime();
-            pnrUtils.updateLatestDataTime(handling.getPid(), handling.getDeptId(),
-                time.minusNanos(1), time, now);
+            markNursingRecords(handling.getPid(),
+                List.of(nursingRecord.getEffectiveTime()), now);
         }
 
         return GenericResp.newBuilder()
             .setRt(ReturnCodeUtils.getReturnCode(statusCodeMsgList, StatusCode.OK))
             .build();
+    }
+
+    // 按实际联写的护理记录标记快照，移时需覆盖旧、新统计日。
+    private void markNursingRecords(
+        long pid, List<LocalDateTime> times, LocalDateTime now
+    ) {
+        snapshots.markModified(SnapshotModule.Kind.NURSING_RECORD, times.stream()
+            .map(time -> new SnapshotService.Change(pid, time)).toList(), now);
     }
 
     private List<PatientCriticalLisResult> getPatientCriticalLisResults(
@@ -537,7 +551,7 @@ public class PatientCriticalLisHandlingService {
     private final PatientReader patientReader;
     private final SettingService settingService;
     private final NursingRecordUtils nursingRecordUtils;
-    private final PatientNursingReportInvalidationService pnrUtils;
+    private final SnapshotService snapshots;
     private final LockExecutor lockExecutor;
     private final JdbcTemplate jdbcTemplate;
 

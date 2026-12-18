@@ -22,7 +22,6 @@ import org.springframework.transaction.IllegalTransactionStateException;
 
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecordStatsDaily;
-import com.jingyicare.jingyi_icis_engine.entity.reports.PatientNursingReport;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
@@ -31,7 +30,6 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TypeEnumPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
-import com.jingyicare.jingyi_icis_engine.repository.reports.PatientNursingReportRepository;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
@@ -45,26 +43,22 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 class BalanceStatsWriterTests extends TestsBase {
     @BeforeEach
-    void prepareDaysAndReport() {
-        LocalDate start = LocalDate.of(2025, 2, 1);
+    void prepareDays() {
         ZoneId zone = ZoneId.of(config.getZoneId());
-        days = resolver.resolve(start.datesUntil(start.plusDays(4))
+        days = resolver.resolve(START.datesUntil(START.plusDays(4))
             .map(day -> TimeUtils.getDayMidnightUtc(day, zone)).toList(), DEPT);
-        reports.save(PatientNursingReport.builder().pid(PID)
-            .effectiveTimeMidnight(days.getFirst().dayMidnightUtc()).latestDataTime(OLD).build());
     }
 
     @AfterEach
     void cleanUp() {
         jdbc.update("DELETE FROM patient_monitoring_records WHERE pid = ?", PID);
         jdbc.update("DELETE FROM patient_monitoring_record_stats_daily WHERE pid = ?", PID);
-        jdbc.update("DELETE FROM patient_nursing_reports WHERE pid = ?", PID);
-        jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?)",
-            LockKeys.patientMonitoringRecord(PID), LockKeys.patientNursingReport(PID));
+        jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key = ?",
+            LockKeys.patientMonitoringRecord(PID));
     }
 
     @Test
-    void queryPreservesExactTimesAndRetryDoesNotRewriteOrInvalidateAgain() {
+    void queryPreservesExactTimesAndRetryDoesNotRewrite() {
         LocalDateTime first = days.getFirst().balanceStartUtc().plusMinutes(14);
         LocalDateTime second = first.plusSeconds(1).plusNanos(123_000);
         BalanceStats stats = stats(row(first, 12.5f), row(second, 7));
@@ -77,14 +71,11 @@ class BalanceStatsWriterTests extends TestsBase {
             .containsExactlyInAnyOrder(tuple(MonEnums.NET_HOURLY_IN_CODE, first, 12.5f),
                 tuple(MonEnums.NET_HOURLY_IN_CODE, second, 7f));
         List<PatientMonitoringRecordStatsDaily> daily = assertDaily(total(0, 19.5f));
-        LocalDateTime invalidated = latestDataTime();
-        assertThat(invalidated).isAfter(OLD);
 
         locked(() -> writer.storeForQuery(stats, days, DEPT, ACCOUNT));
         assertThat(records.findByPidAndIsDeletedFalse(PID))
             .containsExactlyInAnyOrderElementsOf(hourly);
         assertThat(totals.findByPidAndIsDeletedFalse(PID)).isEqualTo(daily);
-        assertThat(latestDataTime()).isEqualTo(invalidated);
     }
 
     @Test
@@ -123,16 +114,14 @@ class BalanceStatsWriterTests extends TestsBase {
         locked(() -> writer.rebuildForMedication(stats, days, DEPT, ACCOUNT));
         List<PatientMonitoringRecordStatsDaily> daily =
             assertDaily(total(0, 20), total(1, 0), total(2, 0));
-        assertThat(latestDataTime()).isEqualTo(OLD);
 
-        // 查询只移除空日合计，小时行未变，护理单无需失效。
+        // 查询只移除空日合计，小时行未变。
         locked(() -> writer.storeForQuery(stats, days, DEPT, ACCOUNT));
         assertDaily(total(0, 20), total(2, 0));
         Long emptyDayId = daily.stream()
             .filter(row -> row.getEffectiveTime().equals(days.get(1).dayMidnightUtc()))
             .findFirst().orElseThrow().getId();
         assertThat(totals.findById(emptyDayId).orElseThrow().getIsDeleted()).isTrue();
-        assertThat(latestDataTime()).isEqualTo(OLD);
     }
 
     @Test
@@ -148,14 +137,13 @@ class BalanceStatsWriterTests extends TestsBase {
         assertThat(records.findByPidAndIsDeletedTrue(PID)).hasSize(4)
             .allSatisfy(row -> assertThat(row.getDeletedBy()).isEqualTo(ACCOUNT));
         assertDaily(total(1, 20), total(3, 40));
-        assertThat(latestDataTime()).isAfter(OLD);
 
         locked(() -> writer.rebuildForMedication(empty, selected, DEPT, ACCOUNT));
         assertDaily(total(3, 40));
     }
 
     @Test
-    void callerFailureRollsBackBothTablesAndReportInvalidation() {
+    void callerFailureRollsBackBothTables() {
         BalanceStats previous = stats(row(0, 5));
         locked(() -> writer.rebuildForMedication(previous, days, DEPT, ACCOUNT));
         List<PatientMonitoringRecord> hourly = records.findByPidAndIsDeletedFalse(PID);
@@ -164,13 +152,11 @@ class BalanceStatsWriterTests extends TestsBase {
         BalanceStats stats = stats(row(0, 10));
         assertThatThrownBy(() -> locked(() -> {
             writer.storeForQuery(stats, days, DEPT, ACCOUNT);
-            reports.flush();
             throw new IllegalStateException("模拟上层失败");
         })).isInstanceOf(IllegalStateException.class).hasMessage("模拟上层失败");
 
         assertThat(records.findByPidAndIsDeletedFalse(PID)).isEqualTo(hourly);
         assertThat(totals.findByPidAndIsDeletedFalse(PID)).isEqualTo(daily);
-        assertThat(latestDataTime()).isEqualTo(OLD);
     }
 
     @Test
@@ -183,15 +169,10 @@ class BalanceStatsWriterTests extends TestsBase {
     }
 
     private void locked(Runnable action) {
-        locks.execute(List.of(LockKeys.patientMonitoringRecord(PID),
-            LockKeys.patientNursingReport(PID)), () -> {
-                action.run();
-                return null;
-            });
-    }
-
-    private LocalDateTime latestDataTime() {
-        return reports.findByPid(PID).getFirst().getLatestDataTime();
+        locks.execute(List.of(LockKeys.patientMonitoringRecord(PID)), () -> {
+            action.run();
+            return null;
+        });
     }
 
     private Tuple total(int day, float ml) {
@@ -232,7 +213,7 @@ class BalanceStatsWriterTests extends TestsBase {
     private static final long PID = 9_620_561L;
     private static final String DEPT = "balance-stats-writer";
     private static final String ACCOUNT = "writer-test";
-    private static final LocalDateTime OLD = LocalDateTime.of(2000, 1, 1, 0, 0);
+    private static final LocalDate START = LocalDate.of(2025, 2, 1);
     private static final String PARAM = "test_param1_in";
     private static final ValueMetaPB META = ValueMetaPB.newBuilder().setValueType(TypeEnumPB.FLOAT)
         .setDecimalPlaces(1).setUnit("ml").build();
@@ -247,7 +228,6 @@ class BalanceStatsWriterTests extends TestsBase {
     @Autowired private LockExecutor locks;
     @Autowired private PatientMonitoringRecordRepository records;
     @Autowired private PatientMonitoringRecordStatsDailyRepository totals;
-    @Autowired private PatientNursingReportRepository reports;
     @Autowired private StatsDayWindowResolver resolver;
     private List<StatsDayWindow> days;
 }

@@ -78,7 +78,6 @@ public class Ah2TableRenderer {
             }
         }
 
-// log.info("\n\npageData:\n{}\n\n", ProtoUtils.protoToTxt(ctx.pageData.toProto()));
         if (ctx.drawLineForEmptyRows) {
             for (int rowIdx = 0; rowIdx < ctx.tblCommon.getBodyRows() - 1; rowIdx++) {
                 drawBodyRowBottomLine(ctx, rowIdx);

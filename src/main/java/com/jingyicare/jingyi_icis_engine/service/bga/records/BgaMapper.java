@@ -95,56 +95,6 @@ public final class BgaMapper {
         return values;
     }
 
-    /** 查询已按检测时间、主记录 ID、明细 ID 排序，无活动明细的主记录也保留。 */
-    static BgaReader.Report toReport(ResultSet rs) throws SQLException {
-        List<PatientBgaRecord> records = new ArrayList<>();
-        Map<Long, List<PatientBgaRecordDetail>> details = new LinkedHashMap<>();
-        while (rs.next()) {
-            long recordId = rs.getLong("id");
-            if (records.isEmpty() || records.getLast().getId() != recordId) {
-                records.add(toPatientBgaRecordEntity(rs));
-            }
-            Long detailId = rs.getObject("detail_id", Long.class);
-            if (detailId == null) continue;
-            details.computeIfAbsent(recordId, key -> new ArrayList<>())
-                .add(PatientBgaRecordDetail.builder()
-                    .id(detailId)
-                    .recordId(recordId)
-                    .monitoringParamCode(rs.getString("monitoring_param_code"))
-                    .paramValue(rs.getString("param_value"))
-                    .paramValueStr(rs.getString("param_value_str"))
-                    .modifiedBy(rs.getString("detail_modified_by"))
-                    .modifiedAt(rs.getObject("detail_modified_at", LocalDateTime.class))
-                    .isDeleted(false)
-                    .build());
-        }
-        return new BgaReader.Report(records, details);
-    }
-
-    private static PatientBgaRecord toPatientBgaRecordEntity(ResultSet rs) throws SQLException {
-        return PatientBgaRecord.builder()
-            .id(rs.getLong("id"))
-            .pid(rs.getLong("pid"))
-            .deptId(rs.getString("dept_id"))
-            .bgaCategoryId(rs.getInt("bga_category_id"))
-            .bgaCategoryName(rs.getString("bga_category_name"))
-            .effectiveTime(rs.getObject("effective_time", LocalDateTime.class))
-            .rawRecordId(rs.getObject("raw_record_id", Long.class))
-            .lisItemCode(rs.getString("lis_item_code"))
-            .fromMonitoring(rs.getBoolean("from_monitoring"))
-            .recordedBy(rs.getString("recorded_by"))
-            .recordedByAccountName(rs.getString("recorded_by_account_name"))
-            .recordedAt(rs.getObject("recorded_at", LocalDateTime.class))
-            .modifiedBy(rs.getString("modified_by"))
-            .modifiedByAccountName(rs.getString("modified_by_account_name"))
-            .modifiedAt(rs.getObject("modified_at", LocalDateTime.class))
-            .reviewedBy(rs.getString("reviewed_by"))
-            .reviewedByAccountName(rs.getString("reviewed_by_account_name"))
-            .reviewedAt(rs.getObject("reviewed_at", LocalDateTime.class))
-            .isDeleted(false)
-            .build();
-    }
-
     /** 按窗口和主记录 ID 合并联查行，不能按分钟合并已有的历史冲突。 */
     static Map<StatsDayWindow, List<PatientBgaRecordPB>> toDailyRecords(
         ResultSet rs, List<StatsDayWindow> windows
@@ -177,6 +127,9 @@ public final class BgaMapper {
             .setBgaCategoryName(text(rs, "bga_category_name"))
             .setLisItemCode(text(rs, "lis_item_code"))
             .setEffectiveTimeIso8601(minute(effectiveTime, "UTC"))
+            .setEffectiveTimeUtcIso8601(TimeUtils.toIso8601StringWithNanos(effectiveTime, "UTC"))
+            .setRecordedByAccountId(text(rs, "recorded_by"))
+            .setReviewedByAccountId(text(rs, "reviewed_by"))
             .setRecordedBy(text(rs, "recorded_by_account_name"))
             .setRecordedAtIso8601(iso(rs, "recorded_at"))
             .setModifiedBy(text(rs, "modified_by_account_name"))

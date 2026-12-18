@@ -85,13 +85,18 @@ public class PatientMonMetaReader {
 
     // 快照先按患者绑定取入、出量组，未绑定时沿用科室默认。字典与动态管道编码稍后一起校验。
     List<MonitoringGroupPB> listBalanceGroups(long pid, String deptId) {
+        return listGroups(pid, deptId, MonEnums.GROUP_TYPE_BALANCE, code -> true);
+    }
+
+    List<MonitoringGroupPB> listGroups(
+        long pid, String deptId, int type, Predicate<String> includeCode
+    ) {
         List<PatientMonitoringGroup> bindings = listActiveGroups(pid);
         List<DeptMonitoringGroup> groups = bindings.isEmpty()
-            ? deptMonMetaReader.listActiveGroups(deptId, MonEnums.GROUP_TYPE_BALANCE)
+            ? deptMonMetaReader.listActiveGroups(deptId, type)
             : deptMonMetaReader.listGroupsByIdsAndTypeIncludingDeleted(bindings.stream()
-                .map(PatientMonitoringGroup::getDeptMonitoringGroupId).toList(),
-                MonEnums.GROUP_TYPE_BALANCE);
-        return readMonitoringGroups(groups, bindings, code -> true);
+                .map(PatientMonitoringGroup::getDeptMonitoringGroupId).toList(), type);
+        return readMonitoringGroups(groups, bindings, includeCode);
     }
 
     List<MonitoringGroupPB> readMonitoringGroups(

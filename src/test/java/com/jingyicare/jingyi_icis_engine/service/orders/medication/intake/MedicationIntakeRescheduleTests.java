@@ -5,19 +5,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.any;
-import static org.mockito.Mockito.anyCollection;
 import static org.mockito.Mockito.anyList;
-import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.verify;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -68,12 +66,15 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStatsService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordLocks;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStatsService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.command.*;
-import com.jingyicare.jingyi_icis_engine.service.reports.common.PatientNursingReportInvalidationService;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.testutils.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
@@ -240,18 +241,24 @@ class MedicationIntakeRescheduleTests extends TestsBase {
         List<PatientSnapshotPB> initialSnapshots = getSnapshots(dates);
         assertThat(initialSnapshots.getFirst().getMedicationExecutionsCount()).isEqualTo(1);
         assertThat(initialSnapshots.getLast().getMedicationExecutionsList()).isEmpty();
+        assertThat(initialSnapshots.getFirst().getMedicationReport().getExecutionCount()).isOne();
+        assertThat(initialSnapshots.getLast().getMedicationReport().getExecutionCount()).isZero();
 
         saveAction(recordId, lastActionId(initial), complete, movedTo, 100, 0);
 
         assertBalance(Map.of(at(13, 0).plusDays(1), 100.0));
         for (LocalDate date : dates) {
             PatientSnapshotPB stored = storedSnapshot(date);
+            assertThat(stored.hasMedicationReport()).isFalse();
             LocalDateTime saved = TimeUtils.fromIso8601String(
                 stored.getMedicationExecutionSaIso8601(), "UTC");
             assertThat(medicationLma(stored)).isAfterOrEqualTo(saved);
         }
         List<PatientSnapshotPB> refreshed = getSnapshots(dates);
         assertThat(refreshed.getFirst().getMedicationExecutionsList()).isEmpty();
+        assertThat(refreshed.getFirst().getMedicationReport().getExecutionCount()).isZero();
+        assertThat(refreshed.getLast().getMedicationReport().getExecution(0).getExecutionId())
+            .isEqualTo(recordId);
         assertThat(refreshed.getLast().getMedicationExecutionsList())
             .extracting(MedicationExecutionDayEntryPB::getExecutionId).containsExactly(recordId);
     }
@@ -271,12 +278,73 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     }
 
     @Test
+    void firstActionWithServerTimeMarksTheActualDayBeforeAReaderCanRefreshIt() {
+        LocalDateTime start = at(14, 0);
+        LocalDate day = snapshotDate(start);
+        long id = newExecution(false, 3000);
+        AtomicLong ticks = new AtomicLong();
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            clock.when(TimeUtils::getNowUtc)
+                .thenAnswer(call -> start.plusNanos(ticks.incrementAndGet() * 1000));
+            PatientSnapshotPB before = getSnapshots(List.of(day)).getFirst();
+            assertThat(before.getMedicationExecutionLmaIso8601()).isEmpty();
+
+            saveAction(id, 0, ACTION_TYPE_COMPLETE, null, 15, 0);
+
+            PatientSnapshotPB dirty = storedSnapshot(day);
+            assertThat(dirty.hasMedicationReport()).isFalse();
+            assertThat(medicationLma(dirty))
+                .isAfterOrEqualTo(recordRepo.findById(id).orElseThrow().getStartTime());
+        }
+    }
+
+    @Test
+    void actionRoundedToTheShiftCutoffInvalidatesTheSameDayAsTheDatabase() {
+        LocalDateTime cutoff = at(8, 0).plusDays(1);
+        LocalDate day = snapshotDate(cutoff);
+        List<LocalDate> dates = List.of(day.minusDays(1), day);
+        List<PatientSnapshotPB> initial = getSnapshots(dates);
+        long id = newExecution(false, 3000);
+
+        saveAction(id, 0, ACTION_TYPE_COMPLETE, cutoff.minusNanos(400), 100, 0);
+
+        assertThat(recordRepo.findById(id).orElseThrow().getStartTime()).isEqualTo(cutoff);
+        assertThat(storedSnapshot(day.minusDays(1))).isEqualTo(initial.getFirst());
+        PatientSnapshotPB dirty = storedSnapshot(day);
+        assertThat(medicationLma(dirty)).isNotNull();
+        assertThat(dirty.hasMedicationReport()).isFalse();
+        PatientSnapshotPB refreshed = getSnapshots(dates).getLast();
+        assertThat(refreshed.getMedicationExecutions(0).getExecutionId()).isEqualTo(id);
+        assertThat(refreshed.getMedicationReport().getExecution(0).getStoredHour(0)
+            .getIntakeMl()).isEqualTo(100.0);
+    }
+
+    @Test
+    void movingAnEarlyDoseToRoundedMidnightClearsTheNextDaysReportOnly() {
+        LocalDateTime midnight = at(0, 0).plusDays(1);
+        LocalDate tomorrow = snapshotDate(midnight);
+        long id = newExecution(false, 3000);
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            clock.when(TimeUtils::getNowUtc).thenReturn(midnight.minusMinutes(30));
+            MedicationExecutionRecordViewPB first = saveAction(
+                id, 0, ACTION_TYPE_COMPLETE, midnight.minusMinutes(15), 30, 0);
+            PatientSnapshotPB cached = getSnapshots(List.of(tomorrow)).getFirst();
+            assertThat(cached.hasMedicationReport()).isTrue();
+            assertThat(cached.getMedicationReport().getExecutionList()).isEmpty();
+
+            saveAction(id, lastActionId(first), ACTION_TYPE_COMPLETE,
+                midnight.minusNanos(400), 30, 0);
+
+            assertThat(recordRepo.findById(id).orElseThrow().getStartTime()).isEqualTo(midnight);
+            assertThat(storedSnapshot(tomorrow))
+                .isEqualTo(cached.toBuilder().clearMedicationReport().build());
+        }
+    }
+
+    @Test
     void bolusExactlyAtShiftStartIsRefreshedBeforeNextQuery() {
         LocalDateTime start = at(8, 0).plusDays(1);
-        LocalDateTime previousMidnight = reportMidnight(start.minusDays(1));
-        LocalDateTime currentMidnight = reportMidnight(start);
-        insertReport(previousMidnight);
-        insertReport(currentMidnight);
+        LocalDateTime currentMidnight = statsMidnight(start);
         try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
             clock.when(TimeUtils::getNowUtc).thenReturn(start);
             saveAction(newExecution(false, 3000), 0,
@@ -284,8 +352,6 @@ class MedicationIntakeRescheduleTests extends TestsBase {
         }
 
         assertDailyIntake(Map.of(currentMidnight, 100.0));
-        assertThat(reportLatestDataTime(previousMidnight)).isEqualTo(DAY);
-        assertThat(reportLatestDataTime(currentMidnight)).isEqualTo(start);
         assertBalance(Map.of(start, 100.0));
     }
 
@@ -293,16 +359,14 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     void earlierBalanceCutoffRebuildsBothOverlappingDays() {
         LocalDateTime eventTime = at(7, 0).plusDays(1);
         LocalDateTime calculatedAt = eventTime.plusHours(2);
-        LocalDateTime previousMidnight = reportMidnight(eventTime.minusDays(1));
-        LocalDateTime currentMidnight = reportMidnight(eventTime);
+        LocalDateTime previousMidnight = statsMidnight(eventTime.minusDays(1));
+        LocalDateTime currentMidnight = statsMidnight(eventTime);
         Long shiftId = jdbc.queryForObject("""
             INSERT INTO balance_stats_shifts
                 (dept_id, start_hour, mon_start_hour, effective_time, is_deleted, modified_at)
             VALUES (?, 6, 8, ?, false, ?) RETURNING id
             """, Long.class, DEPT_ID, currentMidnight, DAY);
         try {
-            insertReport(previousMidnight);
-            insertReport(currentMidnight);
             try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
                 clock.when(TimeUtils::getNowUtc).thenReturn(calculatedAt);
                 saveAction(newExecution(false, 3000), 0, ACTION_TYPE_COMPLETE, eventTime, 100, 0);
@@ -310,26 +374,44 @@ class MedicationIntakeRescheduleTests extends TestsBase {
 
             assertStoredHourlyIntake(Map.of(eventTime, 100.0));
             assertDailyIntake(Map.of(previousMidnight, 100.0, currentMidnight, 100.0));
-            assertThat(reportLatestDataTime(previousMidnight)).isEqualTo(calculatedAt);
-            assertThat(reportLatestDataTime(currentMidnight)).isEqualTo(calculatedAt);
         } finally {
             jdbc.update("DELETE FROM balance_stats_shifts WHERE id = ?", shiftId);
         }
     }
 
     @Test
-    void movingContinuousCompletionRebuildsFromStartAndInvalidatesDaysOnce() {
+    void laterBalanceCutoffKeepsGapIntakeOutOfDailyStatistics() {
+        LocalDateTime prior = at(14, 0);
+        LocalDateTime event = at(9, 0).plusDays(1);
+        LocalDateTime current = statsMidnight(event);
+        Long shiftId = jdbc.queryForObject("""
+            INSERT INTO balance_stats_shifts
+                (dept_id, start_hour, mon_start_hour, effective_time, is_deleted, modified_at)
+            VALUES (?, 10, 8, ?, false, ?) RETURNING id
+            """, Long.class, DEPT_ID, current, DAY);
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            clock.when(TimeUtils::getNowUtc).thenReturn(event.plusMinutes(10));
+            saveAction(newExecution(false, 3000), 0, ACTION_TYPE_COMPLETE, prior, 40, 0);
+            saveAction(newExecution(false, 3000), 0, ACTION_TYPE_COMPLETE, event, 100, 0);
+
+            // 8 至 10 点的给药保留小时入量，不计入任一统计日。
+            assertStoredHourlyIntake(Map.of(prior, 40.0, event, 100.0));
+            assertDailyIntake(Map.of(statsMidnight(prior), 40.0));
+        } finally {
+            jdbc.update("DELETE FROM balance_stats_shifts WHERE id = ?", shiftId);
+        }
+    }
+
+    @Test
+    void movingContinuousCompletionRebuildsAllDaysFromStart() {
         long recordId = newExecution(true, 3000);
         LocalDateTime start = at(18, 0).minusDays(1);
         LocalDateTime previousFinish = at(14, 21);
         LocalDateTime finish = at(13, 21).plusDays(1);
         LocalDateTime calculatedAt = finish.plusMinutes(10);
-        LocalDateTime firstMidnight = reportMidnight(start);
-        LocalDateTime secondMidnight = reportMidnight(previousFinish);
-        LocalDateTime thirdMidnight = reportMidnight(finish);
-        LocalDateTime untouchedMidnight = reportMidnight(finish.plusDays(1));
-        PatientNursingReportInvalidationService invalidationTarget =
-            AopTestUtils.getUltimateTargetObject(reportInvalidation);
+        LocalDateTime firstMidnight = statsMidnight(start);
+        LocalDateTime secondMidnight = statsMidnight(previousFinish);
+        LocalDateTime thirdMidnight = statsMidnight(finish);
         try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
             clock.when(TimeUtils::getNowUtc).thenReturn(start.plusMinutes(15));
             saveAction(recordId, 0, ACTION_TYPE_START, start, 0, 60);
@@ -337,12 +419,6 @@ class MedicationIntakeRescheduleTests extends TestsBase {
             MedicationExecutionRecordViewPB previous =
                 saveAction(recordId, 0, ACTION_TYPE_COMPLETE, previousFinish, 0, 0);
             assertDailyIntake(Map.of(firstMidnight, 840.0, secondMidnight, 381.0));
-
-            insertReport(firstMidnight);
-            insertReport(secondMidnight);
-            insertReport(thirdMidnight);
-            insertReport(untouchedMidnight);
-            clearInvocations(invalidationTarget);
 
             clock.when(TimeUtils::getNowUtc).thenReturn(calculatedAt);
             saveAction(recordId, lastActionId(previous), ACTION_TYPE_COMPLETE, finish, 0, 0);
@@ -360,12 +436,6 @@ class MedicationIntakeRescheduleTests extends TestsBase {
             MedicationExecutionRecordStat::getStatsTime,
             MedicationExecutionRecordStat::getConsumedMl
         ))).containsExactlyInAnyOrderEntriesOf(hourly);
-        assertThat(reportLatestDataTime(firstMidnight)).isEqualTo(calculatedAt);
-        assertThat(reportLatestDataTime(secondMidnight)).isEqualTo(calculatedAt);
-        assertThat(reportLatestDataTime(thirdMidnight)).isEqualTo(calculatedAt);
-        assertThat(reportLatestDataTime(untouchedMidnight)).isEqualTo(DAY);
-        verify(invalidationTarget).invalidateDays(eq(patient.getId()),
-            eq(List.of(firstMidnight, secondMidnight, thirdMidnight)), eq(calculatedAt));
     }
 
     @ParameterizedTest
@@ -374,10 +444,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
         long recordId = newExecution(true, 1200);
         LocalDateTime start = at(16, 0);
         LocalDateTime calculatedAt = start.plusMinutes(elapsedMinutes);
-        LocalDateTime currentMidnight = reportMidnight(start);
-        LocalDateTime futureMidnight = reportMidnight(start.plusDays(1));
-        insertReport(currentMidnight);
-        insertReport(futureMidnight);
+        LocalDateTime currentMidnight = statsMidnight(start);
 
         MedicationExecutionRecordViewPB result;
         try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
@@ -395,8 +462,6 @@ class MedicationIntakeRescheduleTests extends TestsBase {
         assertStoredBalance(hourly);
         assertDailyIntake(Map.of(currentMidnight, (double) elapsedMinutes));
         assertThat(statRepo.findByExeRecordId(recordId)).isEmpty();
-        assertThat(reportLatestDataTime(currentMidnight)).isEqualTo(calculatedAt);
-        assertThat(reportLatestDataTime(futureMidnight)).isEqualTo(DAY);
     }
 
     @Test
@@ -440,7 +505,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
             resume.countDown();
             delayedStart.get(15, TimeUnit.SECONDS);
             assertStoredBalance(Map.of(start, 45.0));
-            assertDailyIntake(Map.of(reportMidnight(start), 45.0));
+            assertDailyIntake(Map.of(statsMidnight(start), 45.0));
             assertThat(statRepo.findByExeRecordId(recordId))
                 .extracting(MedicationExecutionRecordStat::getConsumedMl).containsExactly(45.0);
         } finally {
@@ -462,7 +527,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
 
             clock.when(TimeUtils::getNowUtc).thenReturn(completedAt);
             assertRefreshedBalance(Map.of(at(13, 0), 50.0, at(14, 0), 20.0));
-            assertDailyIntake(Map.of(reportMidnight(completedAt), 70.0));
+            assertDailyIntake(Map.of(statsMidnight(completedAt), 70.0));
         }
     }
 
@@ -481,7 +546,70 @@ class MedicationIntakeRescheduleTests extends TestsBase {
             clock.when(TimeUtils::getNowUtc).thenReturn(completedAt.plusMinutes(5));
             readBalance();
             assertStoredBalance(Map.of(at(16, 0), 100.0));
-            assertDailyIntake(Map.of(reportMidnight(completedAt), 100.0));
+            assertDailyIntake(Map.of(statsMidnight(completedAt), 100.0));
+        }
+    }
+
+    @Test
+    void snapshotReplaysLiveInfusionAtEachPrintTimeLikeTheStandaloneSummary() {
+        LocalDateTime start = at(10, 0);
+        LocalDateTime end = start.plusHours(2);
+        long execution = newExecution(true, 3000);
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            clock.when(TimeUtils::getNowUtc).thenReturn(start.plusMinutes(10));
+            saveAction(execution, 0, ACTION_TYPE_START, start, 0, 60);
+            PatientSnapshotPB snapshot = getSnapshots(List.of(snapshotDate(start))).getFirst();
+            for (int elapsed : List.of(10, 45)) {
+                LocalDateTime at = start.plusMinutes(elapsed);
+                List<MedExeRecordSummaryPB> summaries = intakeReports.reportSummaries(
+                    snapshot, DEPT_ID, start, end, at, null);
+                assertThat(summaries).isEqualTo(intakeReports.generateMedExeRecordSummaryList(
+                    patient.getId(), DEPT_ID, start, end, at, false));
+                assertThat(summaries).extracting(MedExeRecordSummaryPB::getIntakeMl)
+                    .containsExactly((double) elapsed);
+            }
+        }
+    }
+
+    @Test
+    void snapshotProjectsStoredAndPreRecordedDosesWithCurrentExclusions() {
+        LocalDateTime hour = at(16, 0);
+        LocalDateTime cutoff = hour.plusMinutes(30);
+        List<LocalDate> dates = List.of(snapshotDate(hour));
+        RecordTimeRange range = new RecordTimeRange(hour, hour.plusHours(1));
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            clock.when(TimeUtils::getNowUtc).thenReturn(cutoff);
+            long prior = newExecution(false, 3000, List.of("实记药物"));
+            saveAction(prior, 0, ACTION_TYPE_COMPLETE, hour.plusMinutes(10), 20, 0);
+            PatientSnapshotPB before = getSnapshots(dates).getFirst();
+            assertThat(before.getMedicationReport().getExecutionCount()).isOne();
+
+            long future = newExecution(false, 3000, List.of("预录药物"));
+            saveAction(future, 0, ACTION_TYPE_COMPLETE, hour.plusMinutes(45), 30, 0);
+            clock.when(TimeUtils::getNowUtc).thenReturn(cutoff.plusSeconds(1));
+            assertThat(storedSnapshot(dates.getFirst()).hasMedicationReport()).isFalse();
+            StatsDayWindow day = windows.resolve(statsMidnight(hour), DEPT_ID);
+            PatientSnapshotPB snapshot = lockExecutor.execute(
+                MonitoringRecordLocks.snapshotRead(patient.getId()), () ->
+                    snapshotService.getNursingDaysInTransaction(patient.getId(), DEPT_ID, day,
+                        day.balanceStartUtc(), day.balanceEndUtc(), cutoff.plusSeconds(1))
+                        .getFirst());
+            assertThat(snapshot.getMedicationExecutionsList())
+                .extracting(MedicationExecutionDayEntryPB::getExecutionId).containsExactly(prior);
+            assertThat(snapshot.getMedicationReport().getExecutionCount()).isEqualTo(2);
+            BalanceExclusions none = new BalanceExclusions(Set.of());
+            MedicationIntakeService.ReportFacts facts =
+                medication.projectReportIntake(snapshot, DEPT_ID, range, cutoff, none);
+            assertThat(facts.actual()).extracting(row -> Double.valueOf(row.valueText()))
+                .containsExactly(20.0);
+            assertThat(facts.replacements()).extracting(row -> Double.valueOf(row.valueText()))
+                .containsExactly(50.0);
+            assertThat(medication.projectReportIntake(snapshot, DEPT_ID, range, cutoff,
+                new BalanceExclusions(Set.of("预录药物"))).replacements()).isEmpty();
+            assertThat(medication.projectReportIntake(
+                snapshot, DEPT_ID, range, hour.plusMinutes(50), none).actual())
+                .extracting(row -> Double.valueOf(row.valueText())).containsExactly(50.0);
+            assertStoredBalance(Map.of(hour, 20.0));
         }
     }
 
@@ -498,13 +626,13 @@ class MedicationIntakeRescheduleTests extends TestsBase {
 
         MedicationExecutionRecordViewPB execution = saveAction(
             newExecution(false, 100), 0, ACTION_TYPE_COMPLETE, at(14, 21), 20, 0);
-        assertDailyIntake(Map.of(reportMidnight(hour), 50.0));
+        assertDailyIntake(Map.of(statsMidnight(hour), 50.0));
         readBalance();
         assertHourAmounts(hour, Map.of(
             "test_param1_in", 30.0, "intravenous_intake", 20.0, "hourly_intake", 50.0));
 
         withdrawAction(execution);
-        assertDailyIntake(Map.of(reportMidnight(hour), 30.0));
+        assertDailyIntake(Map.of(statsMidnight(hour), 30.0));
         readBalance();
         assertHourAmounts(hour, Map.of("test_param1_in", 30.0, "hourly_intake", 30.0));
         assertThat(monitoringRepo.findById(manual.getId())).contains(manual);
@@ -553,32 +681,36 @@ class MedicationIntakeRescheduleTests extends TestsBase {
         long pid = patient.getId();
         long recordId = newExecution(true, 100);
         LocalDateTime start = at(14, 0);
-        LocalDateTime midnight = reportMidnight(start);
         try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
             clock.when(TimeUtils::getNowUtc).thenReturn(start.plusMinutes(15));
             saveAction(recordId, 0, ACTION_TYPE_START, start, 0, 60);
             assertStoredBalance(Map.of(start, 15.0));
-            insertReport(midnight);
             DerivedRows before = readDerivedRows(pid);
 
-            // 让事务在护理单失效时失败，此时药液行及小时、日统计均已替换。
+            // 在写入日合计时失败，检查已更新的药液记录及小时合计是否一起回滚。
             clock.when(TimeUtils::getNowUtc).thenReturn(start.plusMinutes(30));
             jdbc.execute("""
-                ALTER TABLE patient_nursing_reports ADD CONSTRAINT intake_query_rollback
-                CHECK (pid <> %d OR latest_data_time = last_processed_at)
+                ALTER TABLE patient_monitoring_record_stats_daily
+                ADD CONSTRAINT intake_query_rollback CHECK (
+                    CASE WHEN pid = %d AND monitoring_param_code = 'daily_total_intake'
+                            AND is_deleted = FALSE
+                        THEN param_value_str::double precision <> 30
+                        ELSE TRUE
+                    END)
                 """.formatted(pid));
             try {
                 assertThatThrownBy(this::readBalance)
                     .hasStackTraceContaining("intake_query_rollback");
                 assertThat(readDerivedRows(pid)).isEqualTo(before);
             } finally {
-                jdbc.execute("ALTER TABLE patient_nursing_reports DROP CONSTRAINT "
-                    + "intake_query_rollback");
+                jdbc.execute("""
+                    ALTER TABLE patient_monitoring_record_stats_daily
+                    DROP CONSTRAINT intake_query_rollback
+                    """);
             }
 
             readBalance();
             assertStoredBalance(Map.of(start, 30.0));
-            assertThat(reportLatestDataTime(midnight)).isEqualTo(start.plusMinutes(30));
             DerivedRows retried = readDerivedRows(pid);
             readBalance();
             assertThat(readDerivedRows(pid)).isEqualTo(retried);
@@ -604,7 +736,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
         assertThat(deletion.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertStoredBalance(Map.of(oldHour, 50.0, laterHour, 80.0));
         assertDailyIntake(Map.of(
-            reportMidnight(oldHour), 50.0, reportMidnight(laterHour), 80.0));
+            statsMidnight(oldHour), 50.0, statsMidnight(laterHour), 80.0));
         assertThat(statRepo.findByExeRecordId(recordId)).isEmpty();
     }
 
@@ -645,7 +777,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
             setExclusions(initial);
         }
         assertRefreshedBalance(Map.of(hour, 100.0));
-        assertDailyIntake(Map.of(reportMidnight(hour), 100.0));
+        assertDailyIntake(Map.of(statsMidnight(hour), 100.0));
         assertThat(monitoringRepo.findById(original.getId()).orElseThrow().getIsDeleted()).isTrue();
     }
 
@@ -696,7 +828,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
             setExclusions(initial.toBuilder()
                 .addMedicationNamesExcludedFromBalanceIn(name).build());
             assertRefreshedBalance(Map.of(hour, 0.0));
-            assertDailyIntake(Map.of(reportMidnight(hour), 0.0));
+            assertDailyIntake(Map.of(statsMidnight(hour), 0.0));
         } finally {
             setExclusions(initial);
         }
@@ -757,6 +889,9 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     @Test
     void backfilledManualOrderEntersBalanceWhenTheListIsCleared() {
         String name = "补录测试药";
+        LocalDate day = snapshotDate(at(14, 0));
+        assertThat(getSnapshots(List.of(day)).getFirst().getMedicationReport()
+            .getExecutionList()).isEmpty();
         MedOrderGroupSettingsPB initial = settingsStore.getMedOrderGroupSettingsPB(DEPT_ID);
         try {
             setExclusions(initial.toBuilder()
@@ -769,10 +904,15 @@ class MedicationIntakeRescheduleTests extends TestsBase {
                     .addMd(MedicationDosagePB.newBuilder().setName(name)
                         .setCode("manual_exclusion").setIntakeVolMl(100)))
                 .setOrderTimeIso8601(time).setPlanTimeIso8601(time)
-                .setFinishTimeIso8601(time).setIntakeVolMl(50).build();
+                .setFinishTimeIso8601(TimeUtils.toIso8601StringWithNanos(
+                    at(14, 0).minusNanos(400), "UTC")).setIntakeVolMl(50).build();
             NewOrderGroupResp result = webApiService.newOrderGroup(ProtoUtils.protoToJson(request));
             assertThat(result.getRt().getCode()).as(result.getRt().getMsg())
                 .isEqualTo(StatusCode.OK_VALUE);
+            assertThat(storedSnapshot(day).hasMedicationReport()).isFalse();
+            PatientSnapshotPB refreshed = getSnapshots(List.of(day)).getFirst();
+            assertThat(refreshed.getMedicationReport().getExecution(0).getStartTimeIso8601())
+                .isEqualTo(TimeUtils.toIso8601StringWithNanos(at(14, 0), "UTC"));
             assertStoredBalance(Map.of());
             assertRefreshedBalance(Map.of());
         } finally {
@@ -816,6 +956,33 @@ class MedicationIntakeRescheduleTests extends TestsBase {
         }
     }
 
+    @Test
+    void failureToMarkClinicalSnapshotRollsBackTheAction() {
+        long recordId = newExecution(false, 3000);
+        LocalDateTime time = at(14, 21);
+        jdbc.execute("""
+            ALTER TABLE patient_snapshots ADD CONSTRAINT medication_action_rollback_test
+            CHECK (pid <> %d)
+            """.formatted(patient.getId()));
+        try {
+            assertThatThrownBy(() ->
+                saveAction(recordId, 0, ACTION_TYPE_COMPLETE, time, 100, 0))
+                .hasStackTraceContaining("medication_action_rollback_test");
+            assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM medication_execution_actions
+                WHERE medication_execution_record_id = ?
+                """, Long.class, recordId)).isZero();
+            assertThat(recordRepo.findById(recordId).orElseThrow().getStartTime()).isNull();
+            assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM patient_snapshots WHERE pid = ?
+                """, Long.class, patient.getId())).isZero();
+        } finally {
+            jdbc.execute("""
+                ALTER TABLE patient_snapshots DROP CONSTRAINT medication_action_rollback_test
+                """);
+        }
+    }
+
     @ParameterizedTest
     @EnumSource(DerivedWriteFailure.class)
     void failedDerivedWriteRestoresRowsAndKeepsSavedAction(DerivedWriteFailure failure) {
@@ -830,28 +997,25 @@ class MedicationIntakeRescheduleTests extends TestsBase {
         assertStoredBalance(Map.of(at(14, 0), 100.0));
         long newRecordId = newExecution(false, 3000);
         long patientId = patient.getId();
-        LocalDateTime midnight = reportMidnight(at(14, 21));
-        insertReport(midnight);
+        LocalDate date = snapshotDate(at(14, 0));
+        assertThat(getSnapshots(List.of(date)).getFirst().getMedicationReport()
+            .getExecutionCount()).isOne();
         DerivedRows before = readDerivedRows(patientId);
         assertThat(before.monitoring()).isNotEmpty();
         assertThat(before.daily()).isNotEmpty();
         assertThat(before.executionStats()).hasSize(1);
-        assertThat(before.reports()).hasSize(1);
 
         boolean failHourlyReplacement = failure == DerivedWriteFailure.HOURLY_REPLACEMENT;
         String table = failHourlyReplacement ? "patient_monitoring_records"
-            : "patient_nursing_reports";
-        String condition = failHourlyReplacement ? """
-            CASE WHEN pid = %d AND monitoring_param_code = 'hourly_intake'
-                      AND is_deleted = FALSE
-                THEN param_value_str::double precision <> 180
-                ELSE TRUE
-            END
-            """.formatted(patientId)
-            : ("pid <> %d OR latest_data_time = last_processed_at").formatted(patientId);
+            : "patient_monitoring_record_stats_daily";
+        String code = failHourlyReplacement ? "hourly_intake" : "daily_total_intake";
         jdbc.execute("""
-            ALTER TABLE %s ADD CONSTRAINT medication_derived_rollback_test CHECK (%s)
-            """.formatted(table, condition));
+            ALTER TABLE %s ADD CONSTRAINT medication_derived_rollback_test CHECK (
+                CASE WHEN pid = %d AND monitoring_param_code = '%s' AND is_deleted = FALSE
+                    THEN param_value_str::double precision <> 180
+                    ELSE TRUE
+                END)
+            """.formatted(table, patientId, code));
         long actionId;
         try {
             MedicationExecutionRecordViewPB result =
@@ -862,11 +1026,19 @@ class MedicationIntakeRescheduleTests extends TestsBase {
                 SELECT intake_vol_ml FROM medication_execution_actions
                 WHERE id = ? AND medication_execution_record_id = ? AND is_deleted = FALSE
                 """, Double.class, actionId, newRecordId)).isEqualTo(80.0);
+            // 派生事务失败时，主事务仍已移除旧明细。重新读取从动作补算新增的 80 ml。
+            assertThat(storedSnapshot(date).hasMedicationReport()).isFalse();
+            PatientSnapshotPB snapshot = getSnapshots(List.of(date)).getFirst();
+            MedicationIntakeService.ReportFacts intake = medication.projectReportIntake(
+                snapshot, DEPT_ID, new RecordTimeRange(at(14, 0), at(15, 0)),
+                at(15, 0), new BalanceExclusions(Set.of()));
+            assertThat(intake.actual()).extracting(row -> Double.valueOf(row.valueText()))
+                .containsExactly(180.0);
             assertThat(readDerivedRows(patientId)).isEqualTo(before);
             assertStoredBalance(Map.of(at(14, 0), 100.0));
         } finally {
             jdbc.execute("""
-                ALTER TABLE %s DROP CONSTRAINT medication_derived_rollback_test
+                ALTER TABLE %s DROP CONSTRAINT IF EXISTS medication_derived_rollback_test
                 """.formatted(table));
         }
 
@@ -875,7 +1047,6 @@ class MedicationIntakeRescheduleTests extends TestsBase {
         assertStoredBalance(Map.of(at(14, 0), 180.0));
         assertThat(statRepo.findByExeRecordId(newRecordId))
             .extracting(MedicationExecutionRecordStat::getConsumedMl).containsExactly(80.0);
-        assertThat(reportLatestDataTime(midnight)).isAfter(DAY);
     }
 
     @Test
@@ -998,15 +1169,68 @@ class MedicationIntakeRescheduleTests extends TestsBase {
             for (LocalDate date : List.of(yesterday, today)) {
                 assertThat(medicationLma(storedSnapshot(date))).isEqualTo(deletedAt);
             }
-            assertThat(storedSnapshot(tomorrow)).isEqualTo(cached.getLast());
+            // 已预读的未来给药明细需移除，临床已发生的事实和时间标记保持不变。
+            assertThat(storedSnapshot(tomorrow)).isEqualTo(
+                cached.getLast().toBuilder().clearMedicationReport().build());
 
             clock.when(TimeUtils::getNowUtc).thenReturn(refreshedAt);
             List<PatientSnapshotPB> refreshed = getSnapshots(dates);
             assertThat(refreshed).allSatisfy(day ->
                 assertThat(day.getMedicationExecutionsList()).isEmpty());
+            assertThat(refreshed.getLast().getMedicationExecutionSaIso8601())
+                .isEqualTo(cached.getLast().getMedicationExecutionSaIso8601());
             for (PatientSnapshotPB day : refreshed.subList(0, 2)) {
                 assertThat(TimeUtils.fromIso8601String(day.getMedicationExecutionSaIso8601(),
                     "UTC")).isEqualTo(refreshedAt);
+            }
+        }
+    }
+
+    @Test
+    void deletingAndRestoringLegacyHourlyIntakeStartedInShiftGapRefreshesTheMiddleDay() {
+        LocalDateTime started = at(7, 30);
+        LocalDateTime hour = at(13, 0).plusDays(1);
+        LocalDateTime completed = hour.plusDays(1);
+        LocalDate middle = snapshotDate(hour);
+        long id = newExecution(true, 3000);
+        MedicationExecutionRecord record = recordRepo.findById(id).orElseThrow();
+        record.setStartTime(started);
+        record.setEndTime(completed);
+        recordRepo.save(record);
+        statRepo.save(MedicationExecutionRecordStat.builder()
+            .exeRecordId(id).groupId(record.getMedicationOrderGroupId())
+            .statsTime(hour).consumedMl(42.0).isFinal(true).build());
+
+        // 交班由 6 点改到 8 点，7:30 不属于任何出入量统计日。
+        List<Long> shifts = jdbc.queryForList("""
+            INSERT INTO balance_stats_shifts
+                (dept_id, start_hour, mon_start_hour, effective_time, is_deleted, modified_at)
+            VALUES (?, 6, 6, ?, FALSE, ?), (?, 8, 8, ?, FALSE, ?) RETURNING id
+            """, Long.class, DEPT_ID, at(0, 0).minusDays(1), started,
+            DEPT_ID, at(0, 0), started);
+        try {
+            PatientSnapshotPB cached = getSnapshots(List.of(middle)).getFirst();
+            assertThat(cached.getMedicationExecutions(0).getHourlyIntake().getHour(0)
+                .getIntakeMl()).isEqualTo(42.0);
+
+            deleteExecution(id, completed.plusHours(1));
+            PatientSnapshotPB dirty = storedSnapshot(middle);
+            assertThat(dirty.hasMedicationReport()).isFalse();
+            assertThat(medicationLma(dirty)).isNotNull();
+            PatientSnapshotPB deleted = getSnapshots(List.of(middle)).getFirst();
+            assertThat(deleted.getMedicationExecutionsList()).isEmpty();
+            assertThat(deleted.getMedicationReport().getExecutionList()).isEmpty();
+
+            restoreExecution(id);
+            assertThat(storedSnapshot(middle).hasMedicationReport()).isFalse();
+            PatientSnapshotPB restored = getSnapshots(List.of(middle)).getFirst();
+            assertThat(restored.getMedicationExecutions(0).getHourlyIntake().getHour(0)
+                .getIntakeMl()).isEqualTo(42.0);
+            assertThat(restored.getMedicationReport().getExecution(0).getStoredHour(0)
+                .getIntakeMl()).isEqualTo(42.0);
+        } finally {
+            for (long shift : shifts) {
+                jdbc.update("DELETE FROM balance_stats_shifts WHERE id = ?", shift);
             }
         }
     }
@@ -1188,10 +1412,6 @@ class MedicationIntakeRescheduleTests extends TestsBase {
                 SELECT to_jsonb(r)::text FROM medication_execution_record_stats r
                 JOIN medication_execution_records e ON e.id = r.exe_record_id
                 WHERE e.patient_id = ? ORDER BY r.id
-                """, String.class, patientId),
-            jdbc.queryForList("""
-                SELECT to_jsonb(r)::text FROM patient_nursing_reports r
-                WHERE pid = ? ORDER BY id
                 """, String.class, patientId));
     }
 
@@ -1226,7 +1446,8 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     ) {
         SaveOrderExeActionResp response = commands.saveOrderExeAction(ProtoUtils.protoToJson(
             SaveOrderExeActionReq.newBuilder().setMedExeRecId(recordId).setActionId(actionId)
-                .setActionType(type).setCreatedAtIso8601(TimeUtils.toIso8601String(time, "UTC"))
+                .setActionType(type)
+                .setCreatedAtIso8601(TimeUtils.toIso8601StringWithNanos(time, "UTC"))
                 .setIntakeVolMl(volume).setAdministrationRate(rate).build()));
         assertThat(response.getRt().getCode()).as(response.getRt().getMsg()).isEqualTo(StatusCode.OK.ordinal());
         return response.getExeRecord();
@@ -1309,7 +1530,7 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     }
 
     private void assertStoredHourlyIntake(Map<LocalDateTime, Double> expected) {
-        // Both the balance table and nursing reports use these persisted hourly records.
+        // 同时核对药液入量和小时入量合计。
         List<PatientMonitoringRecord> records = monitoringRepo.findByPidAndEffectiveTimeRange(
             patient.getId(), patient.getAdmissionTime(), DAY.plusDays(4));
         for (String code : List.of("intravenous_intake", "hourly_intake")) {
@@ -1330,23 +1551,8 @@ class MedicationIntakeRescheduleTests extends TestsBase {
         assertThat(actual).containsExactlyInAnyOrderEntriesOf(expected);
     }
 
-    private LocalDateTime reportMidnight(LocalDateTime timeUtc) {
+    private LocalDateTime statsMidnight(LocalDateTime timeUtc) {
         return TimeUtils.getLocalMidnightUtc(timeUtc, protoService.getConfig().getZoneId());
-    }
-
-    private void insertReport(LocalDateTime midnight) {
-        jdbc.update("""
-            INSERT INTO patient_nursing_reports
-                (pid, effective_time_midnight, data_pb, last_processed_at, latest_data_time)
-            VALUES (?, ?, ?, ?, ?)
-            """, patient.getId(), midnight, "已有护理单缓存", DAY, DAY);
-    }
-
-    private LocalDateTime reportLatestDataTime(LocalDateTime midnight) {
-        return jdbc.queryForObject("""
-            SELECT latest_data_time FROM patient_nursing_reports
-            WHERE pid = ? AND effective_time_midnight = ?
-            """, LocalDateTime.class, patient.getId(), midnight);
     }
 
     private static String routeCode(boolean continuous) {
@@ -1357,18 +1563,19 @@ class MedicationIntakeRescheduleTests extends TestsBase {
         return TimeUtils.fromIso8601String(String.format("2025-09-17T%02d:%02d+08:00", hour, minute), "UTC");
     }
 
-    private enum DerivedWriteFailure { HOURLY_REPLACEMENT, REPORT_INVALIDATION }
+    private enum DerivedWriteFailure { HOURLY_REPLACEMENT, DAILY_REPLACEMENT }
 
     private record DerivedRows(
-        List<String> monitoring, List<String> daily, List<String> executionStats,
-        List<String> reports
+        List<String> monitoring, List<String> daily, List<String> executionStats
     ) {}
 
     @Autowired private JdbcTemplate jdbc;
     @Autowired private LockExecutor lockExecutor;
     @SpyBean private MedicationIntakeRefreshService intakeRefreshService;
-    @SpyBean private PatientNursingReportInvalidationService reportInvalidation;
     @Autowired private SettingsStore settingsStore;
     @Autowired private SnapshotService snapshotService;
+    @Autowired private MedicationIntakeService medication;
+    @Autowired private MedicationIntakeReportReader intakeReports;
+    @Autowired private StatsDayWindowResolver windows;
     @Autowired private WebApiService webApiService;
 }

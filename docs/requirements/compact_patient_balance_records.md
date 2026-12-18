@@ -52,7 +52,7 @@ message CompactReportTemplatePB {
 - 前端 Balance 页面中的分组和 compact 报表中的分组不要求完全一致，例如 `累计入量` 在前端属于 `平衡量` 组，但在报表中可以按模板配置放到其他出入量分段中
 - 引流管动态参数通过 `balance_group.param_code` 中的占位值进行原位展开，不再要求模板枚举每个患者实际存在的引流管参数
 - 占位值来自配置项 `jingyi.report.compact.patient-balance-records.drainage-tube-params`，默认规划为 `compactreportdrainagetubeparams`
-- 当 `balance_group.param_code` 等于该配置值时，数据源调用 `PatientDrainageReader.listParamCodes(pid, balanceStartUtc, balanceEndUtc)`，将该占位项替换为患者当前出入量窗口内的引流管参数列表
+- 当 `balance_group.param_code` 等于该配置值时，数据源调用 `PatientDrainageReader.listParamCodes(snapshots, balanceStartUtc, balanceEndUtc)`，将该占位项替换为患者当前出入量窗口内的引流管参数列表
 - 引流管参数必须在原占位位置展开，以保持模板中“尿量、引流管们、每小时出量、累计出量”等人工配置顺序
 - 展开后应基于完整有效参数列表做取数、计算和格式转换；占位参数本身不应输出为报表行
 - `acc_ml` 列代表“一行加总的量”
@@ -60,9 +60,9 @@ message CompactReportTemplatePB {
 - `total_intake.acc_ml` 直接使用 `BalanceRecordMapper` 返回的最后一个虚拟累计值，累计范围跟随当前请求时间窗 `[startTime, endTime)`
 - `NET_ACCUMULATED_IN_CODE`、`NET_ACCUMULATED_OUT_CODE`、`NET_ACCUMULATED_NET_CODE` 这三行的 `acc_ml` 等于该行最后一个累计值
 - 其他入量或出量参数的 `acc_ml` 复用 `BalanceRecordMapper` 返回的项目合计值
-- 生成报表时由 `BalanceStatsService.calculateAndStore` 写回选中统计日的小时和日汇总
+- 生成报表时只在内存中计算选中统计日的小时和日汇总
 - 小时列严格按照整点匹配，只接受 `effective_time` 严格落在对应整点的值
-- Compact 报表使用当前用户的 `accountId` 作为汇总记录的 `modifiedBy`
+- 打印时保留来源记录的登记人，不修改业务表
 - 需要包含患者 tube/drainage 相关动态出量参数，按前端 Balance 流程调用 `PatientDrainageReader.listParamCodes(...)`，但只在模板显式配置占位值的位置输出
 - 如果 `balance_group` 中配置的参数不在 `DeptMonMetaReader.getMonitoringParams(deptId)` 中，`log.warn` 后跳过
 - 如果没有任何出入量记录，仍渲染配置的参数行，小时值和 `acc_ml` 为空
@@ -350,9 +350,9 @@ data_sources {
   - `getPatientMonitoringRecords`
 - 后端
   - `PatientMonitoringService.getPatientMonitoringRecords`
-  - `BalanceStatsService.calculateAndStore`
+  - `NursingReportReader.readDay`
   - `BalanceStatsCalculator.aggregate`
-  - `BalanceStatsWriter.storeForQuery`
+  - `MedicationIntakeService.projectReportIntake`
   - `BalanceRecordMapper.toGroupRecords`
 
 出入量报表不能简单只查 `patient_monitoring_records` 原始记录，因为部分行是计算值：
@@ -391,13 +391,13 @@ jingyi.report.compact.patient-balance-records.drainage-tube-params
 
 1. handler 先计算与 `balance_time_range` 一致的 `balanceStartUtc`、`balanceEndUtc`
 2. 读取配置中的引流管占位参数，例如 `compactreportdrainagetubeparams`
-3. 调用 `PatientDrainageReader.listParamCodes(pid, balanceStartUtc, balanceEndUtc)` 得到 `tubeParamCodes`
+3. 调用 `PatientDrainageReader.listParamCodes(snapshots, balanceStartUtc, balanceEndUtc)` 得到 `tubeParamCodes`
 4. 遍历 `balance_param_codes`
 5. 遇到普通参数时保留原参数顺序
 6. 遇到引流管占位参数时，将 `tubeParamCodes` 原位插入结果列表
 7. 如果没有返回任何引流管参数，则该占位项展开为空，不输出占位行
 8. 对展开后的完整输出参数列表执行合法性校验
-9. 调用 `PatientMonMetaService.listPatientMonitoringGroups(...)` 时仍传入 `tubeParamCodes`，使 `hourly_output`、`total_output`、`total_balance` 等汇总/累计行包含动态引流管数据
+9. 调用 `PatientMonMetaService.reportGroups(...)` 时仍传入 `tubeParamCodes`，使 `hourly_output`、`total_output`、`total_balance` 等汇总/累计行包含动态引流管数据
 10. 基于展开后的完整输出参数列表做取数、计算和格式转换
 
 示例：
@@ -410,55 +410,16 @@ jingyi.report.compact.patient-balance-records.drainage-tube-params
 
 报表以 `balanceStartUtc` 和 `balanceEndUtc` 为查询端点。`PatientDrainageReader.listParamCodes` 只返回该范围内引流管的主项编码，按编码升序去重。
 
-即使模板没有引流管占位项，仍将 `tubeParamCodes` 传入患者分组查询，确保出量和平衡量包含动态引流管。批量生成时使用已有分组锁对应的 `listPatientMonitoringGroupsWithLock`。最终输出遵循模板展开后的参数顺序。
+即使模板没有引流管占位项，仍将 `tubeParamCodes` 传入患者分组查询，确保出量和平衡量包含动态引流管。打印时只读患者有效分组或科室默认分组。最终输出遵循模板展开后的参数顺序。
 
-## 建议实现路径
+## 护理单取数路径
 
-### 方案 A　复用监护服务和出入量计算模块
+1. 通过患者所在科室与所选日期解析 `StatsDayWindow`。
+2. `NursingReportReader` 合并相交监测日的观察实记，读取同批快照中的管路和执行动作。由 `PatientMonMetaService.reportGroups` 读取有效分组，没有患者绑定时使用科室默认分组。
+3. 按出入量日和当前排除名单计算药液，与实记合并，再用 `BalanceStatsCalculator` 汇总。提前登记的单次用药按登记时段展示。
+4. `PatientBalanceRecordsDataSourceHandler` 使用 `CompactReportDay` 中的分组计算结果和引流管编码。由 `BalanceRecordMapper.toGroupRecords` 生成参数行、合计行、平衡量行和累计行，按展开后的模板顺序输出。
 
-核心思路：
-
-1. 通过患者所在科室与所选日期解析 `StatsDayWindow`
-2. 调用 `PatientDrainageReader.listParamCodes(pid, balanceStartUtc, balanceEndUtc)` 获取引流管参数
-3. 根据 `balance_param_codes`、引流管占位配置和引流管参数展开有效输出参数列表
-4. 通过 `PatientMonMetaService` 获取 `GROUP_TYPE_BALANCE` 分组，批量生成时复用已有的患者分组锁
-5. 在外层用药、监护和护理单锁事务内调用 `BalanceStatsService.calculateAndStore`
-6. 该方法只同步药液，读取选中统计日的原始记录，写回汇总并返回整日 `BalanceStats`
-7. 调用 `balanceMapper.toGroupRecords(stats, paramMap)` 得到参数行、合计行、平衡量行和累计行
-8. 根据展开后的 `param_code` 顺序筛选输出行
-
-优点：
-
-- 复用已有前后端一致的出入量计算规则
-- 能覆盖累计量、平衡量、合计等非原始记录行
-- 后续出量、平衡量表格可继续复用
-
-注意事项：
-
-- 统计日入口已经调用 `BalanceStatsWriter.storeForQuery`，数据源不重复写入
-- `accountId` / `modifiedBy` 使用当前用户
-
-### 方案 B：在 patient_balance_records handler 中手动重算
-
-核心思路：
-
-1. 直接查询 `[balanceStartUtc, balanceEndUtc)` 内原始 `patient_monitoring_records`
-2. 识别入量、出量参数
-3. 手动按小时汇总、计算合计、累计、平衡量
-4. 生成 JFK 输出
-
-优点：
-
-- handler 自包含，不依赖 `PatientMonitoringService` 的副作用
-- accountId 问题较少
-
-风险：
-
-- 容易与前端出入量页面计算不一致
-- 需要重复实现 `BalanceStatsCalculator` 已经存在的规则
-- tube 参数、组内合计、虚拟记录、累计记录容易漏
-
-建议采用方案 A，最大化复用 `BalanceStatsService` 和 `BalanceStatsCalculator` 内已有计算逻辑。
+独立 JFK 数据源查询仍按原事务执行。生成护理单时优先走快照入口，只刷新临床快照。
 
 ## 输出组织规则
 
@@ -610,10 +571,10 @@ src/main/java/com/jingyicare/jingyi_icis_engine/service/reports/jfkdatasources/P
    - 以患者 `dept_id` 为准
 4. 计算 `balanceStartUtc` 和 `balanceEndUtc`
 5. 从 `ReportProperties` 读取 `compact.patientBalanceRecords.drainageTubeParams`
-6. 调用 `PatientDrainageReader.listParamCodes(pid, balanceStartUtc, balanceEndUtc)` 得到 `tubeParamCodes`
+6. 调用 `PatientDrainageReader.listParamCodes(snapshots, balanceStartUtc, balanceEndUtc)` 得到 `tubeParamCodes`
 7. 如果 `balance_param_codes` 中存在该占位值，则用 `tubeParamCodes` 原位展开
 8. 对展开后的完整输出参数列表做合法性校验
-9. 按 balance 规则获取或计算记录，`tubeParamCodes` 仍传入 `PatientMonMetaService.listPatientMonitoringGroups(...)`
+9. 按 balance 规则获取或计算记录，`tubeParamCodes` 仍传入 `PatientMonMetaService.reportGroups(...)`
 10. 按展开后的参数列表生成行
 11. 输出 `param_name`、`acc_ml`、`hour1` 至 `hour24`
 
@@ -674,7 +635,7 @@ src/main/java/com/jingyicare/jingyi_icis_engine/service/reports/jfkdatasources/P
 - 配置 `jingyi.report.compact.patient-balance-records.drainage-tube-params=compactreportdrainagetubeparams` 后，占位参数被原位展开
 - 模板没有配置引流管占位参数时，不输出动态引流管行
 - 引流管占位参数展开为空时，不输出占位行，其他参数行顺序不变
-- 包含 tube/drainage 动态出量参数，并且动态参数参与 `PatientMonMetaService.listPatientMonitoringGroups(...)` 和 `BalanceRecordMapper.toGroupRecords(...)`
+- 包含 tube/drainage 动态出量参数，并且动态参数参与 `PatientMonMetaService.reportGroups(...)` 和 `BalanceRecordMapper.toGroupRecords(...)`
 - 文本折行
 
 ### ReportProperties 测试
@@ -714,7 +675,7 @@ src/main/java/com/jingyicare/jingyi_icis_engine/service/reports/jfkdatasources/P
 - 约定 `compactreportdrainagetubeparams` 不作为真实观察项参数使用，运营人员不应将该 code 配置为任何观察项参数
 - 引流管展开顺序沿用 `PatientDrainageReader.listParamCodes(...)` 返回的去重、升序编码列表
 - 引流管参数查询窗口使用按 `balance_stats_shifts.start_hour` 计算出的出入量报表窗口 `[balanceStartUtc, balanceEndUtc)`，因为 `start_hour` 决定本张报表出入量起止小时
-- 动态引流管 code 需要能在 `DeptMonMetaReader.getMonitoringParams(deptId)` 或 `PatientMonMetaService.listPatientMonitoringGroups(...)` 中解析到；如果 `TubeSetting.updateMonitoringParam(...)` 未提前创建参数，动态行被跳过或无法计算符合预期，正常情况下参数会被自动创建
+- 动态引流管 code 需要能在 `DeptMonMetaReader.getMonitoringParams(deptId)` 或 `PatientMonMetaService.reportGroups(...)` 中解析到；如果 `TubeSetting.updateMonitoringParam(...)` 未提前创建参数，动态行被跳过或无法计算符合预期，正常情况下参数会被自动创建
 - `patient_balance_records` 输出动态引流管主 code，不输出 `code + "_" + tubeParam.code` 子参数行
 - 同一 `balance_group` 多次配置占位值时，默认可多次原位展开
 - 占位展开为空时表格行数减少符合预期

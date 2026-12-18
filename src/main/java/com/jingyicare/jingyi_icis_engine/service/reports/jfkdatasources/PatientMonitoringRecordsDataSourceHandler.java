@@ -22,7 +22,6 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkDataSourcePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkFieldDataPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringRecordRepository;
@@ -31,15 +30,15 @@ import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.JfkPdfUtils;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.PdfFontSet;
+import com.jingyicare.jingyi_icis_engine.service.reports.common.ReportObservationValue;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
-import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
-import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 
 @Component
 @Slf4j
-public class PatientMonitoringRecordsDataSourceHandler extends AbstractJfkDataSourceHandler {
+public class PatientMonitoringRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
+    implements JfkDataSourceHandler.WithSnapshot {
     public PatientMonitoringRecordsDataSourceHandler(
         JfkDataSourceSupport support,
         PatientMonitoringRecordRepository recordRepo,
@@ -61,6 +60,13 @@ public class PatientMonitoringRecordsDataSourceHandler extends AbstractJfkDataSo
 
     @Override
     public Pair<ReturnCode, JfkDataSourcePB> handle(JfkDataSourcePB input) {
+        return handleWithSnapshot(input, null, false);
+    }
+
+    @Override
+    public Pair<ReturnCode, JfkDataSourcePB> handleWithSnapshot(
+        JfkDataSourcePB input, CompactReportDay day, boolean groupLockHeld
+    ) {
         Long pid = getInt64Input(input, FIELD_PID);
         String requestDeptId = getDeptIdInput(input, FIELD_DEPT_ID);
         String queryStartIso = getStringInput(input, FIELD_QUERY_START);
@@ -111,9 +117,13 @@ public class PatientMonitoringRecordsDataSourceHandler extends AbstractJfkDataSo
             validParamCodes.add(paramCode);
         }
 
-        List<PatientMonitoringRecord> records = validParamCodes.isEmpty()
-            ? List.of()
-            : recordRepo.findByPidAndParamCodesAndEffectiveTimeRange(pid, validParamCodes, monStartUtc, monEndUtc);
+        List<PatientMonitoringRecord> records = List.of();
+        if (!validParamCodes.isEmpty()) {
+            records = day == null
+                ? recordRepo.findByPidAndParamCodesAndEffectiveTimeRange(
+                    pid, validParamCodes, monStartUtc, monEndUtc)
+                : day.observations(pid, deptId, window);
+        }
         Map<String, Map<Integer, PatientMonitoringRecord>> recordsByParamAndHour =
             indexRecords(records, monStartUtc);
         if (reportProperties.getCompact().getPatientMonitoringRecords().isFilterEmptyParams()) {
@@ -250,26 +260,11 @@ public class PatientMonitoringRecordsDataSourceHandler extends AbstractJfkDataSo
             PatientMonitoringRecord record = recordsByParamAndHour
                 .getOrDefault(paramCode, Map.of())
                 .get(hourIndex);
-            String value = displayValue(record, paramMap.get(paramCode).getValueMeta());
+            String value = ReportObservationValue.recordedText(
+                record, paramMap.get(paramCode).getValueMeta());
             vals.add(stringsVal(wrap(value, colIndex, colWidths, fonts, fontSize, charSpacing, hPadding)));
         }
         return vals;
-    }
-
-    private String displayValue(PatientMonitoringRecord record, ValueMetaPB valueMeta) {
-        if (record == null) return "";
-        if (!StrUtils.isBlank(record.getParamValueStr())) {
-            return record.getParamValueStr();
-        }
-        if (StrUtils.isBlank(record.getParamValue())) {
-            return "";
-        }
-        MonitoringValuePB monitoringValue = ProtoUtils.decodeMonitoringValue(record.getParamValue());
-        if (monitoringValue == null) {
-            return "";
-        }
-        return ValueMetaUtils.extractAndFormatParamValue(
-            monitoringValue.getValue(), monitoringValue.getValuesList(), valueMeta);
     }
 
     private List<String> wrap(

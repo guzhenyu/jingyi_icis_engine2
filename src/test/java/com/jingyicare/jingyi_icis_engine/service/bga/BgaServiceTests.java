@@ -725,7 +725,7 @@ public class BgaServiceTests extends TestsBase {
     }
 
     @Test
-    public void testUpdateBgaRequiresOwnerAndKeepsDetailsAndReportsAtomic() {
+    public void testUpdateBgaRequiresOwnerAndKeepsDetailsAndSnapshotsAtomic() {
         setCurrentUser();
         String deptId = initDepartment("bga-atomic-update");
         String zoneId = protoService.getConfig().getZoneId();
@@ -754,18 +754,6 @@ public class BgaServiceTests extends TestsBase {
 
         assertThat(markedDays(patient.getId())).containsExactly("2025-06-10");
         jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", patient.getId());
-        LocalDateTime oldDay = TimeUtils.getLocalMidnightUtc(oldTime, zoneId);
-        LocalDateTime newDay = TimeUtils.getLocalMidnightUtc(newTime, zoneId);
-        List<LocalDateTime> affectedDays =
-            List.of(oldDay.minusDays(1), oldDay, newDay.minusDays(1), newDay);
-        for (LocalDateTime day : List.of(oldDay.minusDays(1), oldDay, oldDay.plusDays(1),
-            newDay.minusDays(1), newDay)) {
-            jdbc.update("""
-                INSERT INTO patient_nursing_reports
-                    (pid, effective_time_midnight, last_processed_at, latest_data_time)
-                VALUES (?, ?, ?, ?)
-                """, patient.getId(), day, initial, initial);
-        }
         PatientBgaRecordPB update = record.toBuilder().setId(recordId)
             .setEffectiveTimeIso8601(TimeUtils.toIso8601String(newTime, "UTC"))
             .setBgaResult(0, record.getBgaResult(0).toBuilder()
@@ -799,7 +787,6 @@ public class BgaServiceTests extends TestsBase {
                 assertThat(patientBgaRecordDetailRepository
                     .findByRecordIdAndIsDeletedFalse(recordId))
                     .extracting(PatientBgaRecordDetail::getParamValueStr).containsExactly("10.1");
-                assertThat(changedReportDays(patient.getId(), initial)).isEmpty();
                 assertThat(markedDays(patient.getId())).isEmpty();
             } finally {
                 jdbc.execute("""
@@ -814,8 +801,6 @@ public class BgaServiceTests extends TestsBase {
                 .getEffectiveTime()).isEqualTo(newTime);
             assertThat(patientBgaRecordDetailRepository.findByRecordIdAndIsDeletedFalse(recordId))
                 .extracting(PatientBgaRecordDetail::getParamValueStr).containsExactly("12.3");
-            assertThat(changedReportDays(patient.getId(), initial)).containsExactlyElementsOf(
-                affectedDays);
             assertThat(markedDays(patient.getId())).containsExactly("2025-06-10", "2025-06-14");
         } finally {
             jdbc.execute("DROP INDEX bga_update_test_active_details");
@@ -824,7 +809,8 @@ public class BgaServiceTests extends TestsBase {
 
     private List<String> markedDays(long pid) {
         return jdbc.query("""
-            SELECT payload FROM patient_snapshots WHERE pid = ? ORDER BY statistics_date
+            SELECT payload FROM patient_snapshots
+            WHERE pid = ? AND payload IS NOT NULL ORDER BY statistics_date
             """, (rs, i) -> {
                 PatientSnapshotPB day = ProtoUtils.decodePatientSnapshot(rs.getString("payload"));
                 assertThat(day.getBgaRecordLmaIso8601()).isNotBlank();
@@ -929,13 +915,6 @@ public class BgaServiceTests extends TestsBase {
             WHERE r.pid = ? AND r.bga_category_id = 1 AND r.effective_time < ?
             ORDER BY r.id, d.id
             """, String.class, pid, endExclusive);
-    }
-
-    private List<LocalDateTime> changedReportDays(long pid, LocalDateTime previousUpdate) {
-        return jdbc.queryForList("""
-            SELECT effective_time_midnight FROM patient_nursing_reports
-            WHERE pid = ? AND latest_data_time > ? ORDER BY effective_time_midnight
-            """, LocalDateTime.class, pid, previousUpdate);
     }
 
     private void setCurrentUser() {

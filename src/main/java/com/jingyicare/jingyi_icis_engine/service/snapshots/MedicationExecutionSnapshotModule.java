@@ -36,7 +36,7 @@ public class MedicationExecutionSnapshotModule implements SnapshotModule {
 
     @Override
     public void markModified(PatientSnapshotPB.Builder snapshot, String modifiedAt) {
-        snapshot.setMedicationExecutionLmaIso8601(modifiedAt);
+        snapshot.setMedicationExecutionLmaIso8601(modifiedAt).clearMedicationReport();
     }
 
     @Override
@@ -88,12 +88,20 @@ public class MedicationExecutionSnapshotModule implements SnapshotModule {
     }
 
     @Override
+    public boolean needsReportRefresh(Context context, PatientSnapshotPB snapshot) {
+        // 护理单已保留预录和运行中动作，时间推进时无需重查执行表。
+        return SnapshotModule.super.needsRefresh(context, snapshot)
+            || !snapshot.hasMedicationReport()
+            || !snapshot.getMedicationReport().getLoadedAtIso8601().equals(snapshotAt(snapshot));
+    }
+
+    @Override
     public void refresh(Context context, /* OUT */ PatientSnapshotPB.Builder snapshot) {
-        List<MedicationExecutionDayEntryPB> records = reader.getDayRecords(
-            context.pid(), context.window().balanceStartUtc(), context.window().balanceEndUtc(),
-            context.snapshotAt());
+        MedicationExecutionReader.SnapshotData data = reader.getSnapshot(
+            context.pid(), context.window(), context.snapshotAt());
         String refreshedAt = TimeUtils.toIso8601StringWithNanos(context.snapshotAt(), "UTC");
-        snapshot.clearMedicationExecutions().addAllMedicationExecutions(records)
+        snapshot.clearMedicationExecutions().addAllMedicationExecutions(data.records())
+            .setMedicationReport(data.report())
             .setMedicationExecutionSaIso8601(refreshedAt)
             .setMedicationExecutionHourlySaIso8601(refreshedAt);
     }

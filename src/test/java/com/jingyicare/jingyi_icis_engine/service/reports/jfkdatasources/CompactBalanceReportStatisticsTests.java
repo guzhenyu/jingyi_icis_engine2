@@ -32,6 +32,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ResourceLoader;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -62,6 +63,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValMetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValTypePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosageGroupPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosagePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportCommon.ReportMonGroupPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportCompact.CompactReportTemplatePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisTube.TubeTypePB;
@@ -95,6 +97,7 @@ import com.jingyicare.jingyi_icis_engine.service.tubes.TubeService;
 import com.jingyicare.jingyi_icis_engine.testutils.MedicationTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
+import com.jingyicare.jingyi_icis_engine.testutils.ValueMetaTestUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
@@ -109,6 +112,73 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
     @AfterEach
     void clearAuthentication() {
         SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    void compactTablesShareSnapshotAndRefreshAfterManualRecording(@TempDir Path temp)
+        throws IOException {
+        PatientRecord patient = seedPatientWithCutover(9, 637L);
+        String meta = ProtoUtils.encodeValueMeta(ValueMetaTestUtils.newValueMetaFloat(1, false)
+            .toBuilder().setUnit("bpm").build());
+        int added = jdbc.update("""
+            INSERT INTO monitoring_params (code, name, type_pb, balance_type, display_order)
+            VALUES ('respiratory_rate', '呼吸频率', ?, 0, 9999) ON CONFLICT (code) DO NOTHING
+            """, meta);
+        try {
+            jdbc.update("""
+                INSERT INTO dept_monitoring_params (dept_id, code, type_pb) VALUES (?, ?, ?)
+                ON CONFLICT (dept_id, code) DO UPDATE SET type_pb = EXCLUDED.type_pb
+                """, patient.getDeptId(), "respiratory_rate", meta);
+            printHistoricalRates(patient, temp);
+        } finally {
+            jdbc.update("DELETE FROM dept_monitoring_params WHERE dept_id = ? AND code = ?",
+                patient.getDeptId(), "respiratory_rate");
+            if (added == 1) {
+                jdbc.update("DELETE FROM monitoring_params WHERE code = ?", "respiratory_rate");
+            }
+        }
+    }
+
+    private void printHistoricalRates(PatientRecord patient, Path temp) throws IOException {
+        LocalDateTime hour = at(CUTOVER_DAY, 13);
+        saveHistoricalRate(patient, hour, "18", "018");
+        saveHistoricalRate(patient, hour.plusMinutes(12), "R", "");
+        CompactReportService reports = compactReports(temp, List.of(FIXED_OUTPUT), true);
+        Path first = temp.resolve("first.pdf");
+        printDay(reports, patient, CUTOVER_DAY, first);
+        assertThat(pdfText(first)).contains("018", "R bpm");
+        String payload = jdbc.queryForObject("""
+            SELECT payload FROM patient_snapshots WHERE pid = ? AND statistics_date = ?
+            """, String.class, patient.getId(), CUTOVER_DAY);
+        assertThat(ProtoUtils.decodePatientSnapshot(payload).getObservation().getRecordList())
+            .hasSize(2).allSatisfy(row -> {
+                assertThat(row.getModifiedBy()).isEqualTo("admin");
+                assertThat(row.hasModifiedAtIso8601()).isTrue();
+            });
+
+        // 直接插入不触发失效，验证两张表复用同一份历史快照。
+        saveHistoricalRate(patient, hour.plusMinutes(30), "HIDDEN", "HIDDEN");
+        Path cached = temp.resolve("cached.pdf");
+        printDay(reports, patient, CUTOVER_DAY, cached);
+        assertThat(pdfText(cached)).contains("018", "R bpm").doesNotContain("HIDDEN");
+
+        recordOutput(patient, "respiratory_rate", 27, hour.plusHours(1));
+        Path updated = temp.resolve("updated.pdf");
+        printDay(reports, patient, CUTOVER_DAY, updated);
+        assertThat(pdfText(updated)).contains("018", "27", "R bpm", "HIDDEN");
+    }
+
+    private void saveHistoricalRate(
+        PatientRecord patient, LocalDateTime time, String value, String text
+    ) {
+        String encoded = ProtoUtils.encodeMonitoringValue(MonitoringValuePB.newBuilder()
+            .setValue(GenericValuePB.newBuilder().setStrVal(value)).build());
+        jdbc.update("""
+            INSERT INTO patient_monitoring_records (pid, dept_id, monitoring_param_code,
+                effective_time, modified_at, modified_by, param_value, param_value_str,
+                source, is_deleted)
+            VALUES (?, ?, 'respiratory_rate', ?, ?, 'admin', ?, ?, 'manual', false)
+            """, patient.getId(), patient.getDeptId(), time, time, encoded, text);
     }
 
     @ParameterizedTest
@@ -148,31 +218,16 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
         assertThat(hourlyOutput(pid, previousOutputTime, cutoverStart)).isEmpty();
         assertThat(dailyOutput(pid, PREVIOUS_DAY)).isEmpty();
 
-        List<Tuple> expectedCutover = new ArrayList<>(List.of(tuple(cutoverStart, 22f),
-            tuple(cutoverTubeOutputTime, 95f), tuple(cutoverLast, 17f)));
-        if (overlaps) {
-            expectedCutover.addAll(List.of(tuple(previousLast, 31f), tuple(previousEnd, 40f)));
-        }
-        List<PatientMonitoringRecord> cutoverHours =
-            hourlyOutput(pid, cutoverStart, cutoverEnd.plusHours(1));
-        assertHourlyValues(cutoverHours, expectedCutover);
-        PatientMonitoringRecordStatsDaily cutoverTotal =
-            assertDailyOutput(pid, CUTOVER_DAY, cutoverFixedTotal + 80);
+        assertThat(hourlyOutput(pid, cutoverStart, cutoverEnd.plusHours(1))).isEmpty();
+        assertThat(dailyOutput(pid, CUTOVER_DAY)).isEmpty();
 
         Path previousPdf = temp.resolve("previous.pdf");
         printDay(reports, patient, PREVIOUS_DAY, previousPdf);
         assertThat(pdfText(previousPdf)).contains(Integer.toString(previousTotal))
             .doesNotContain(TUBE_NAME);
-        List<Tuple> expectedPrevious = new ArrayList<>(List.of(tuple(previousOutputTime, 25f),
-            tuple(previousLast, 31f)));
-        if (overlaps) expectedPrevious.add(tuple(cutoverStart, 22f));
-        assertHourlyValues(hourlyOutput(pid, at(PREVIOUS_DAY, 8), previousEnd), expectedPrevious);
-        assertDailyOutput(pid, PREVIOUS_DAY, previousTotal);
-        if (!overlaps) assertThat(hourlyOutput(pid, previousEnd, cutoverStart)).isEmpty();
-        assertThat(hourlyOutput(pid, cutoverStart, cutoverEnd.plusHours(1)))
-            .containsExactlyInAnyOrderElementsOf(cutoverHours);
-        assertThat(assertDailyOutput(pid, CUTOVER_DAY, cutoverFixedTotal + 80))
-            .isEqualTo(cutoverTotal);
+        assertThat(hourlyOutput(pid, at(PREVIOUS_DAY, 8), cutoverEnd.plusHours(1))).isEmpty();
+        assertThat(dailyOutput(pid, PREVIOUS_DAY)).isEmpty();
+        assertThat(dailyOutput(pid, CUTOVER_DAY)).isEmpty();
     }
 
     @Test
@@ -213,11 +268,12 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
             assertActualIntake(patient.getId(),
                 List.of(tuple(firstHour, 70f), tuple(secondHour, 80f)), 150f);
 
+            // 时间推进到登记完成时刻也不应由打印更新实际小时量或日统计。
             clock.when(TimeUtils::getNowUtc).thenReturn(completionTime);
             printDay(reports, patient, CUTOVER_DAY, pdf);
             assertThat(pdfText(pdf)).containsPattern("\\b170\\s+70\\s+100\\b");
             assertActualIntake(patient.getId(),
-                List.of(tuple(firstHour, 70f), tuple(secondHour, 100f)), 170f);
+                List.of(tuple(firstHour, 70f), tuple(secondHour, 80f)), 150f);
         }
     }
 
@@ -307,6 +363,12 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
     }
 
     private CompactReportService compactReports(Path temp, List<String> codes) throws IOException {
+        return compactReports(temp, codes, false);
+    }
+
+    private CompactReportService compactReports(
+        Path temp, List<String> codes, boolean includeObservations
+    ) throws IOException {
         JfkTablePB table = JfkTablePB.newBuilder().setId(TABLE_ID).setType("table")
             .setDataSourceMetaId(JfkDataSourceIds.PATIENT_BALANCE_RECORDS)
             .setX(20).setY(500).setRows(2).setCols(4).setFontSize(10)
@@ -314,14 +376,26 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
             .addCellWidths(60).addCellWidths(60)
             .addColumnMetas(column("param_name")).addColumnMetas(column("acc_ml"))
             .addColumnMetas(column("hour6")).addColumnMetas(column("hour7")).build();
-        CompactReportTemplatePB template = CompactReportTemplatePB.newBuilder()
+        CompactReportTemplatePB.Builder template = CompactReportTemplatePB.newBuilder()
             .setTemplate(JfkTemplatePB.newBuilder().setName("出入量单").setPageSizeId(2)
                 .addPages(JfkPagePB.newBuilder().addTables(table)))
             .addBalanceGroup(ReportMonGroupPB.newBuilder().setTableId(TABLE_ID)
-                .addAllParamCode(codes))
-            .build();
+                .addAllParamCode(codes));
+        if (includeObservations) {
+            template.addMonGroup(ReportMonGroupPB.newBuilder().setTableId("monitoring")
+                .addParamCode("respiratory_rate"));
+            template.getTemplateBuilder().getPagesBuilder(0)
+                .addTables(table.toBuilder().setId("monitoring").setY(400)
+                    .setDataSourceMetaId(JfkDataSourceIds.PATIENT_MONITORING_RECORDS)
+                    .setColumnMetas(1, column("param_unit")))
+                .addTables(JfkTablePB.newBuilder().setId("other-times").setType("table")
+                    .setDataSourceMetaId(JfkDataSourceIds.PATIENT_NON_HOURLY_MONITORING_RECORDS)
+                    .setX(20).setY(300).setRows(2).setCols(2).setFontSize(10)
+                    .addCellHeights(18).addCellHeights(18).addCellWidths(150).addCellWidths(220)
+                    .addColumnMetas(column("record_time")).addColumnMetas(column("content")));
+        }
         Path templatePath = Files.writeString(temp.resolve("balance-template.pb.txt"),
-            template.toString());
+            template.build().toString());
         ReportProperties properties = new ReportProperties();
         properties.getCompact().setTemplate(templatePath.toUri().toString());
         properties.getCompact().setFont(reportProperties.getCompact().getFont());
@@ -332,6 +406,16 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
             .setId(JfkDataSourceIds.PATIENT_BALANCE_RECORDS)
             .addOutputFields(outputField("param_name")).addOutputFields(outputField("acc_ml"))
             .addOutputFields(outputField("hour6")).addOutputFields(outputField("hour7")));
+        if (includeObservations) {
+            renderConfig.getJfkBuilder().addDataSources(JfkDataSourceMetaPB.newBuilder()
+                .setId(JfkDataSourceIds.PATIENT_MONITORING_RECORDS)
+                .addOutputFields(outputField("param_name")).addOutputFields(outputField("param_unit"))
+                .addOutputFields(outputField("hour6")).addOutputFields(outputField("hour7")))
+                .addDataSources(JfkDataSourceMetaPB.newBuilder()
+                    .setId(JfkDataSourceIds.PATIENT_NON_HOURLY_MONITORING_RECORDS)
+                    .addOutputFields(outputField("record_time"))
+                    .addOutputFields(outputField("content")));
+        }
         ConfigProtoService proto = new ConfigProtoService(renderConfig.build(), null, null, null);
         ArchiveService archive = mock(ArchiveService.class);
         when(archive.buildRelativeUrl(anyLong(), anyInt(), any(), anyString()))
@@ -390,15 +474,6 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
             pid, MonEnums.DAILY_TOTAL_OUTPUT_CODE, at(day, 0)).stream().toList();
     }
 
-    private PatientMonitoringRecordStatsDaily assertDailyOutput(
-        long pid, LocalDate day, float value
-    ) {
-        List<PatientMonitoringRecordStatsDaily> rows = dailyOutput(pid, day);
-        assertThat(rows).singleElement().satisfies(row -> assertThat(
-            ProtoUtils.decodeGenericValue(row.getParamValue()).getFloatVal()).isEqualTo(value));
-        return rows.getFirst();
-    }
-
     private LocalDateTime at(LocalDate day, int hour) {
         return TimeUtils.getUtcFromLocalDateTime(day.atTime(hour, 0), config.getZoneId());
     }
@@ -412,6 +487,7 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
     private static final LocalDate CUTOVER_DAY = PREVIOUS_DAY.plusDays(1);
 
     @Autowired private Config config;
+    @Autowired private JdbcTemplate jdbc;
     @Autowired private WebApiService api;
     @Autowired private AdministrationRouteRepository routes;
     @Autowired private ReportProperties reportProperties;

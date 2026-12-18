@@ -17,7 +17,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import com.jingyicare.jingyi_icis_engine.entity.settings.BalanceStatsShift;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2ReportDayPlanner.ReportDay;
-import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2ReportDayPlanner.ReportDays;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayConfigReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
@@ -30,22 +29,17 @@ class Ah2ReportDayPlannerTests {
         LocalDate previous = CUTOVER.minusDays(1);
         LocalDate following = CUTOVER.plusDays(1);
         LocalDateTime previousEnd = at(CUTOVER, 8);
-        LocalDateTime followingMidnight = at(following, 0);
 
-        ReportDays plan = planner.plan(DEPT, at(previous, 12), at(following, 0),
-            List.of(followingMidnight));
+        List<ReportDay> days = planner.plan(DEPT, at(previous, 12), at(following, 0));
 
-        assertThat(plan.requiredDays()).hasSize(2);
-        ReportDay first = plan.requiredDays().getFirst();
-        ReportDay second = plan.requiredDays().getLast();
+        assertThat(days).hasSize(2);
+        ReportDay first = days.getFirst();
+        ReportDay second = days.getLast();
         assertThat(first.window().balanceStartUtc()).isEqualTo(at(previous, 8));
         assertThat(first.rowEndUtc()).isEqualTo(previousEnd);
         assertThat(second.window().balanceStartUtc()).isEqualTo(at(CUTOVER, cutoverHour));
         assertThat(second.rowStartUtc()).isEqualTo(previousEnd);
         assertThat(second.halfDayEndUtc()).isEqualTo(at(CUTOVER, cutoverHour + 9));
-        assertThat(plan.cachedDays()).containsOnlyKeys(followingMidnight);
-        assertThat(plan.cachedDays().get(followingMidnight).rowStartUtc())
-            .isEqualTo(at(following, cutoverHour));
         verify(reader).listActiveByDept(DEPT);
     }
 

@@ -18,19 +18,21 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.DefaultResourceLoader;
 
-import com.jingyicare.jingyi_icis_engine.entity.nursingrecords.NursingRecord;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.entity.users.Account;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkDataSourcePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkFieldDataPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingRecord.NursingRecordPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
-import com.jingyicare.jingyi_icis_engine.repository.nursingrecords.NursingRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.users.AccountRepository;
 import com.jingyicare.jingyi_icis_engine.service.ca.CaSignatureImageService;
+import com.jingyicare.jingyi_icis_engine.service.nursingrecords.NursingRecordReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
+import com.jingyicare.jingyi_icis_engine.service.reports.common.NursingReportReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 
@@ -38,18 +40,17 @@ public class PatientNursingRecordsDataSourceHandlerTests {
     @Test
     public void handleReturnsOnlyNursingRecordRows() {
         TestContext ctx = new TestContext();
-        NursingRecord nursingRecord = NursingRecord.builder()
-            .id(10L)
-            .patientId(10001L)
-            .effectiveTime(LocalDateTime.of(2026, 4, 17, 0, 10))
-            .content("护理第一行 PaO₂\n护理第二行")
-            .createdBy("101")
-            .createdByAccountName("张护士")
-            .reviewedBy("102")
-            .reviewedByAccountName("李护士")
-            .isDeleted(false)
+        NursingRecordPB nursingRecord = NursingRecordPB.newBuilder()
+            .setId(10L)
+            .setPatientId(10001L)
+            .setEffectiveTimeIso8601("2026-04-17T00:10Z")
+            .setContent("护理第一行 PaO₂\n护理第二行")
+            .setCreatedBy("101")
+            .setCreatedByAccountName("张护士")
+            .setReviewedBy("102")
+            .setReviewedByAccountName("李护士")
             .build();
-        when(ctx.nursingRecordRepo.findReportNursingRecords(10001L, MON_START_UTC, MON_END_UTC))
+        when(ctx.nursingRecordReader.getRecords(10001L, MON_START_UTC, MON_END_UTC))
             .thenReturn(List.of(nursingRecord));
         when(ctx.accountRepo.findByIdInAndIsDeletedFalse(any())).thenReturn(List.of(
             account(101L, "张护士", SIGNATURE_PNG),
@@ -65,7 +66,7 @@ public class PatientNursingRecordsDataSourceHandlerTests {
         assertThat(output.get("recorded_by")).containsExactly(List.of(SIGNATURE_PNG));
         assertThat(output.get("reviewed_by")).containsExactly(List.of(SIGNATURE_PNG));
 
-        verify(ctx.nursingRecordRepo).findReportNursingRecords(10001L, MON_START_UTC, MON_END_UTC);
+        verify(ctx.nursingRecordReader).getRecords(10001L, MON_START_UTC, MON_END_UTC);
 
         verifyNoInteractions(ctx.ca);
         when(ctx.ca.getPng(101L)).thenReturn(caPngResult());
@@ -82,9 +83,10 @@ public class PatientNursingRecordsDataSourceHandlerTests {
     @Test
     public void missingReviewerSkipsLookupAndCreatorFallsBackToRecordedName() {
         TestContext ctx = new TestContext();
-        NursingRecord record = NursingRecord.builder().id(11L).effectiveTime(MON_START_UTC)
-            .createdBy("55").createdByAccountName("记录人").content("护理记录").build();
-        when(ctx.nursingRecordRepo.findReportNursingRecords(10001L, MON_START_UTC, MON_END_UTC))
+        NursingRecordPB record = NursingRecordPB.newBuilder().setId(11L)
+            .setEffectiveTimeIso8601("2026-04-17T07:00+08:00")
+            .setCreatedBy("55").setCreatedByAccountName("记录人").setContent("护理记录").build();
+        when(ctx.nursingRecordReader.getRecords(10001L, MON_START_UTC, MON_END_UTC))
             .thenReturn(List.of(record));
         when(ctx.accountRepo.findByIdInAndIsDeletedFalse(any()))
             .thenReturn(List.of(account(55L, "账号姓名", null)));
@@ -100,6 +102,35 @@ public class PatientNursingRecordsDataSourceHandlerTests {
     }
 
     @Test
+    void snapshotKeepsSourceOrderWithinMinuteAndBothSignaturesWithoutQueryingRecords() {
+        TestContext ctx = new TestContext();
+        NursingRecordPB first = NursingRecordPB.newBuilder().setId(12L)
+            .setPatientId(10001L).setEffectiveTimeIso8601("2026-04-17T08:10+08:00")
+            .setContent("首行\r\n次行").setCreatedBy("101").setCreatedByAccountName("记录人")
+            .setReviewedBy("102").setReviewedByAccountName("审核人").build();
+        // 第一条记录 ID 较大，但实际时间更早，快照仅保留到分钟。
+        NursingRecordPB second = first.toBuilder().setId(10L).setContent("稍后")
+            .clearReviewedBy().clearReviewedByAccountName().build();
+        CompactReportDay day = day(PatientSnapshotPB.newBuilder()
+            .addNursingRecords(first).addNursingRecords(second).build());
+        when(ctx.ca.getPng(101L)).thenReturn(caPngResult());
+        when(ctx.ca.getPng(102L)).thenReturn(new Pair<>(false, new byte[0]));
+
+        Pair<ReturnCode, JfkDataSourcePB> result = ctx.signatures.withCompactSignatures(
+            () -> ctx.handler().handleWithSnapshot(input(), day, true));
+
+        assertThat(result.getFirst().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        Map<String, List<List<String>>> output = toOutputMap(result.getSecond());
+        assertThat(output.get("record_time")).containsExactly(
+            List.of("2026-04-17 08:10"), List.of("2026-04-17 08:10"));
+        assertThat(output.get("content")).containsExactly(List.of("首行", "次行"), List.of("稍后"));
+        assertThat(output.get("recorded_by")).containsExactly(List.of(CA_PNG), List.of(CA_PNG));
+        assertThat(output.get("reviewed_by")).containsExactly(List.of("审核人"), List.of(""));
+        verifyNoInteractions(ctx.nursingRecordReader);
+        verify(ctx.ca).getPng(101L);
+    }
+
+    @Test
     public void handleReturnsEmptyRowsWhenNoRecordsExist() {
         TestContext ctx = new TestContext();
 
@@ -111,6 +142,16 @@ public class PatientNursingRecordsDataSourceHandlerTests {
         assertThat(output.get("content")).isEmpty();
         assertThat(output.get("recorded_by")).isEmpty();
         assertThat(output.get("reviewed_by")).isEmpty();
+        CompactReportDay day = day(PatientSnapshotPB.getDefaultInstance());
+        assertThat(ctx.handler().handleWithSnapshot(input(), day, false).getSecond())
+            .isEqualTo(result.getSecond());
+        verify(ctx.nursingRecordReader).getRecords(10001L, MON_START_UTC, MON_END_UTC);
+        verifyNoInteractions(ctx.accountRepo, ctx.ca);
+    }
+
+    private static CompactReportDay day(PatientSnapshotPB snapshot) {
+        return new CompactReportDay(10001L, "patient-dept", WINDOW,
+            new NursingReportReader.Day(List.of(snapshot), List.of(), null, List.of()));
     }
 
     static Pair<Boolean, byte[]> caPngResult() {
@@ -187,10 +228,6 @@ public class PatientNursingRecordsDataSourceHandlerTests {
     }
 
     private static class TestContext {
-        private final JfkDataSourceSupport support = mock(JfkDataSourceSupport.class);
-        private final NursingRecordRepository nursingRecordRepo = mock(NursingRecordRepository.class);
-        private final AccountRepository accountRepo = mock(AccountRepository.class);
-
         private TestContext() {
             PatientRecord patient = new PatientRecord();
             patient.setId(10001L);
@@ -207,14 +244,8 @@ public class PatientNursingRecordsDataSourceHandlerTests {
             when(support.resolvePatientDayContext(10001L, "2026-04-17T00:00Z"))
                 .thenReturn(new Pair<>(
                     ReturnCode.newBuilder().setCode(StatusCode.OK.ordinal()).build(),
-                    new JfkDataSourceSupport.PatientDayContext(
-                        patient, new StatsDayWindow(
-                            MON_START_UTC, MON_END_UTC, MON_START_UTC, MON_END_UTC,
-                            7, 7, 12)
-                    )
+                    new JfkDataSourceSupport.PatientDayContext(patient, WINDOW)
                 ));
-            when(nursingRecordRepo.findReportNursingRecords(10001L, MON_START_UTC, MON_END_UTC))
-                .thenReturn(List.of());
         }
 
         private PatientNursingRecordsDataSourceHandler handler() {
@@ -222,13 +253,16 @@ public class PatientNursingRecordsDataSourceHandlerTests {
             properties.getCompact().setFont("classpath:/fonts/msyh.ttf");
             return new PatientNursingRecordsDataSourceHandler(
                 support,
-                nursingRecordRepo,
+                nursingRecordReader,
                 signatures,
                 properties,
                 new DefaultResourceLoader()
             );
         }
 
+        private final JfkDataSourceSupport support = mock(JfkDataSourceSupport.class);
+        private final NursingRecordReader nursingRecordReader = mock(NursingRecordReader.class);
+        private final AccountRepository accountRepo = mock(AccountRepository.class);
         private final CaSignatureImageService ca = mock(CaSignatureImageService.class);
         private final JfkSignatureValueResolver signatures =
             new JfkSignatureValueResolver(accountRepo, ca);
@@ -236,8 +270,8 @@ public class PatientNursingRecordsDataSourceHandlerTests {
 
     private static final LocalDateTime MON_START_UTC = LocalDateTime.of(2026, 4, 16, 23, 0);
     private static final LocalDateTime MON_END_UTC = LocalDateTime.of(2026, 4, 17, 23, 0);
-    private static final LocalDateTime MON_START_LOCAL = LocalDateTime.of(2026, 4, 17, 7, 0);
-    private static final LocalDateTime MON_END_LOCAL = LocalDateTime.of(2026, 4, 18, 7, 0);
+    private static final StatsDayWindow WINDOW = new StatsDayWindow(
+        MON_START_UTC, MON_END_UTC, MON_START_UTC, MON_END_UTC, 7, 7, 12);
     static final String CA_PNG = "data:image/png;base64,"
         + "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGg"
         + "AAAAASUVORK5CYII=";

@@ -86,13 +86,12 @@ class BgaEditConcurrencyTests extends TestsBase {
             """, pid);
         jdbc.update("DELETE FROM patient_bga_records WHERE pid = ?", pid);
         jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", pid);
-        jdbc.update("DELETE FROM patient_nursing_reports WHERE pid = ?", pid);
         jdbc.update("DELETE FROM patient_records WHERE id = ?", pid);
         jdbc.update("DELETE FROM bga_params WHERE dept_id IN (?, ?)", CURRENT, PREVIOUS);
         jdbc.update("DELETE FROM dept_monitoring_params WHERE dept_id = ?", CURRENT);
         jdbc.update("DELETE FROM monitoring_params WHERE code IN (?, ?)", VISIBLE, LEGACY);
-        jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?, ?, ?)",
-            LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid),
+        jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?, ?)",
+            LockKeys.patientSnapshot(pid),
             LockKeys.bgaParam(CURRENT), LockKeys.bgaParam(PREVIOUS));
     }
 
@@ -115,12 +114,12 @@ class BgaEditConcurrencyTests extends TestsBase {
             this::transfer);
         assertThat(status).isEqualTo(StatusCode.OK_VALUE);
         assertThat(activeValue(LEGACY)).isEqualTo("7.5");
-        // 三个锁行均为首次创建。相同的 xmin 验证它们来自同一次成功提交。
+        // 两个锁行均为首次创建。相同的 xmin 表示同次提交。
         List<String> transactions = jdbc.queryForList("""
-            SELECT xmin::text FROM app_transaction_locks WHERE resource_key IN (?, ?, ?)
-            """, String.class, LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid),
+            SELECT xmin::text FROM app_transaction_locks WHERE resource_key IN (?, ?)
+            """, String.class, LockKeys.patientSnapshot(pid),
             LockKeys.bgaParam(PREVIOUS));
-        assertThat(transactions).hasSize(3).containsOnly(transactions.getFirst());
+        assertThat(transactions).hasSize(2).containsOnly(transactions.getFirst());
     }
 
     @Test

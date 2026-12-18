@@ -2,8 +2,10 @@ package com.jingyicare.jingyi_icis_engine.service.tubes;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 
@@ -14,6 +16,9 @@ import lombok.extern.slf4j.Slf4j;
 import com.jingyicare.jingyi_icis_engine.entity.tubes.PatientTubeRecord;
 import com.jingyicare.jingyi_icis_engine.entity.tubes.TubeType;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
+import com.jingyicare.jingyi_icis_engine.proto.IcisTubeViews.PatientTubeRecordPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientTubeDayEntryPB;
 import com.jingyicare.jingyi_icis_engine.repository.tubes.PatientTubeRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.tubes.TubeTypeRepository;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
@@ -34,25 +39,38 @@ public class PatientDrainageReader {
     public List<String> listParamCodes(
         Long patientId, LocalDateTime startUtc, LocalDateTime endUtc
     ) {
-        return List.copyOf(queryTubeNamesByCode(patientId, startUtc, endUtc).keySet());
+        return List.copyOf(namesByCode(listSegments(patientId, startUtc, endUtc)).keySet());
     }
 
     /** 返回按编码排序的引流管主项及管道名称，换管沿用根管道名称。 */
     public List<DrainageParam> listParams(
         Long patientId, LocalDateTime startUtc, LocalDateTime endUtc
     ) {
-        return queryTubeNamesByCode(patientId, startUtc, endUtc).entrySet().stream()
-            .map(entry -> new DrainageParam(entry.getKey(), entry.getValue()))
-            .toList();
+        return params(listSegments(patientId, startUtc, endUtc));
     }
 
     public record DrainageParam(String paramCode, String tubeName) {}
 
-    private Map<String, String> queryTubeNamesByCode(
-        Long patientId, LocalDateTime startUtc, LocalDateTime endUtc
+    public List<String> listParamCodes(
+        List<PatientSnapshotPB> snapshots, LocalDateTime startUtc, LocalDateTime endUtc
     ) {
+        return List.copyOf(namesByCode(listSegments(snapshots, startUtc, endUtc)).keySet());
+    }
+
+    public List<DrainageParam> listParams(
+        List<PatientSnapshotPB> snapshots, LocalDateTime startUtc, LocalDateTime endUtc
+    ) {
+        return params(listSegments(snapshots, startUtc, endUtc));
+    }
+
+    private static List<DrainageParam> params(List<DrainageSegment> segments) {
+        return namesByCode(segments).entrySet().stream()
+            .map(entry -> new DrainageParam(entry.getKey(), entry.getValue())).toList();
+    }
+
+    private static Map<String, String> namesByCode(List<DrainageSegment> segments) {
         Map<String, String> namesByCode = new TreeMap<>();
-        for (DrainageSegment segment : listSegments(patientId, startUtc, endUtc)) {
+        for (DrainageSegment segment : segments) {
             namesByCode.put(segment.paramCode(), segment.tubeName());
         }
         return namesByCode;
@@ -67,6 +85,35 @@ public class PatientDrainageReader {
             return insertedAt.isBefore(endUtc)
                 && (removedAt == null || !removedAt.isBefore(startUtc));
         }
+    }
+
+    /** 按出入量窗口裁剪监测日快照；换管沿用有效根管名称，管道分类取当前字典。 */
+    public List<DrainageSegment> listSegments(
+        List<PatientSnapshotPB> snapshots, LocalDateTime startUtc, LocalDateTime endUtc
+    ) {
+        List<Integer> ids = snapshots.stream().flatMap(day -> day.getTubeRecordsList().stream())
+            .map(entry -> entry.getRecord().getTubeTypeId()).distinct().toList();
+        if (ids.isEmpty()) return List.of();
+        Set<Integer> drainageTypes = tubeTypeRepository.findByIdInAndIsDeletedFalse(ids).stream()
+            .filter(type -> drainageTubeType.equals(type.getType()))
+            .map(TubeType::getId).collect(Collectors.toSet());
+        List<DrainageSegment> segments = new ArrayList<>();
+        Set<Long> seen = new HashSet<>();
+        for (PatientSnapshotPB day : snapshots) {
+            for (PatientTubeDayEntryPB entry : day.getTubeRecordsList()) {
+                PatientTubeRecordPB tube = entry.getRecord();
+                if (!drainageTypes.contains(tube.getTubeTypeId())
+                    || !seen.add(tube.getPatientTubeRecordId())) continue;
+                String name = entry.getRootTubeName().isEmpty()
+                    ? tube.getTubeName() : entry.getRootTubeName();
+                String code = DrainageParamCode.getMonitoringParamCode(drainageTubeType, name);
+                DrainageSegment segment = new DrainageSegment(code, name,
+                    TimeUtils.fromIso8601String(tube.getInsertedAtIso8601(), "UTC"),
+                    TimeUtils.fromIso8601String(tube.getRemovedAtIso8601(), "UTC"));
+                if (segment.overlaps(startUtc, endUtc)) segments.add(segment);
+            }
+        }
+        return segments;
     }
 
     public List<DrainageSegment> listSegments(

@@ -7,7 +7,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -21,6 +23,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ResourceLoader;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecord;
 import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecordDetail;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
@@ -30,9 +33,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkDataSourcePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkFieldDataPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.Ah2CodeValPB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.Ah2PageDataPB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.Ah2RowBlockPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingScore.ScoreGroupPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.ParamColMetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.TableCommonPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.TextStylePB;
@@ -52,7 +53,10 @@ import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2PageData;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2PdfContext;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2ReportDataProvider;
+import com.jingyicare.jingyi_icis_engine.service.reports.common.NursingReportReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.jfkdatasources.*;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.testutils.ValueMetaTestUtils;
@@ -66,7 +70,9 @@ class BgaNursingReportTests extends TestsBase {
         start = TimeUtils.getUtcFromLocalDateTime(DAY.atTime(8, 0), config.getZoneId());
         end = TimeUtils.getUtcFromLocalDateTime(DAY.plusDays(1).atTime(8, 0), config.getZoneId());
         pid = seedPatient(start);
-        for (String code : List.of(BGA_LAC, BGA_PH, BGA_PO2, BGA_PCO2, MP_BLOOD_GLUCOSE)) {
+        for (String code : List.of(
+            BGA_LAC, BGA_PH, BGA_PO2, BGA_PCO2, MP_BLOOD_GLUCOSE, MP_RESPIRATORY_RATE
+        )) {
             int count = jdbc.update("""
                 INSERT INTO monitoring_params
                     (code, name, type_pb, balance_type, display_order)
@@ -84,8 +90,8 @@ class BgaNursingReportTests extends TestsBase {
                 (SELECT id FROM patient_bga_records WHERE pid = ?)
             """, pid);
         jdbc.update("DELETE FROM patient_bga_records WHERE pid = ?", pid);
+        jdbc.update("DELETE FROM patient_scores WHERE pid = ?", pid);
         jdbc.update("DELETE FROM patient_monitoring_records WHERE pid = ?", pid);
-        jdbc.update("DELETE FROM patient_nursing_reports WHERE pid = ?", pid);
         jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", pid);
         jdbc.update("DELETE FROM accounts WHERE account_id = ?", DEPT);
         jdbc.update("DELETE FROM patient_records WHERE id = ?", pid);
@@ -95,11 +101,11 @@ class BgaNursingReportTests extends TestsBase {
                 (SELECT id FROM dept_monitoring_groups WHERE dept_id = ?)
             """, DEPT);
         jdbc.update("DELETE FROM dept_monitoring_groups WHERE dept_id = ?", DEPT);
+        jdbc.update("DELETE FROM dept_monitoring_params WHERE dept_id = ?", DEPT);
         jdbc.update("DELETE FROM rbac_departments WHERE dept_id = ?", DEPT);
-        jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?, ?, ?, ?)",
+        jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?, ?, ?)",
             LockKeys.deptMonitoringGroup(DEPT), LockKeys.patientSnapshot(pid),
-            LockKeys.patientMonitoringRecord(pid), LockKeys.patientNursingReport(pid),
-            LockKeys.medicationOrderGroup(pid));
+            LockKeys.patientMonitoringRecord(pid), LockKeys.medicationOrderGroup(pid));
         for (String code : inserted) {
             jdbc.update("DELETE FROM monitoring_params WHERE code = ?", code);
         }
@@ -124,12 +130,20 @@ class BgaNursingReportTests extends TestsBase {
             long boundary = ph(end, 1, "07.400");
 
             List<PatientBgaRecordPB> day = assertSnapshot(boundary);
-            assertCompact(day);
             assertArterialHistory(earlier, later);
+            // 直接写入不触发业务失效。三个护理单若重读血气主表，都会多出这份报告。
+            ph(start.plusHours(3), 1, "07.800");
+            assertCompact(day);
             PDType0Font pdfFont = PDType0Font.load(document, font);
+            String payloadQuery =
+                "SELECT payload FROM patient_snapshots WHERE pid = ? AND statistics_date = ?";
+            String payload = jdbc.queryForObject(payloadQuery, String.class, pid, DAY);
+            assertThat(payload).isNotBlank();
             // 安徽二院按 [班首 + 1 分钟, 班末] 读取，休宁按 [班首, 班末) 读取后按分钟分行。
             assertPrinted(anhui, pdfFont, List.of(later, start.plusHours(2), end),
                 List.of(7.5, 7.6, 7.4));
+            assertThat(jdbc.queryForObject(payloadQuery, String.class, pid, DAY))
+                .isEqualTo(payload);
             assertPrinted(xiuning, pdfFont, List.of(start, minute, start.plusHours(2)),
                 List.of(7.1, 7.5, 7.6));
             assertThat(jdbc.queryForObject("""
@@ -137,6 +151,101 @@ class BgaNursingReportTests extends TestsBase {
                 FROM patient_bga_records WHERE id = ?
                 """, Boolean.class, damaged)).isTrue();
         }
+    }
+
+    @Test
+    void bothTemplatesPrintHistoricalRespiratoryRatesWithFloatMetadata() throws IOException {
+        jdbc.update("""
+            INSERT INTO dept_monitoring_params (dept_id, code, type_pb) VALUES (?, ?, ?)
+            ON CONFLICT (dept_id, code) DO UPDATE SET type_pb = EXCLUDED.type_pb
+            """, DEPT, MP_RESPIRATORY_RATE, ProtoUtils.encodeValueMeta(
+                ValueMetaTestUtils.newValueMetaFloat(1, false)));
+        saveReading(MP_RESPIRATORY_RATE, start,
+            GenericValuePB.newBuilder().setFloatVal(16).build(), "16");
+        saveReading(MP_RESPIRATORY_RATE, start.plusHours(1),
+            GenericValuePB.newBuilder().setStrVal("18").build(), "018");
+        saveReading(MP_RESPIRATORY_RATE, start.plusHours(2),
+            GenericValuePB.newBuilder().setStrVal("20").build(), "");
+        saveReading(MP_RESPIRATORY_RATE, start.plusHours(3),
+            GenericValuePB.newBuilder().setFloatVal(22).build(), "22");
+        saveReading(MP_RESPIRATORY_RATE, end,
+            GenericValuePB.newBuilder().setFloatVal(24).build(), "24");
+        // 班末整点属于下一监测日，安徽二院需补读该条实记。
+        Pair<ReturnCode, List<PatientSnapshotPB>> cached = snapshots.get(pid, List.of(DAY), false);
+        assertThat(cached.getFirst().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(cached.getSecond().getFirst().getObservation().getRecordCount()).isEqualTo(4);
+        // 测试直接插入不触发失效。若重读窗口内实记，会多出 23。
+        saveReading(MP_RESPIRATORY_RATE, start.plusHours(4),
+            GenericValuePB.newBuilder().setFloatVal(23).build(), "23");
+        try (PDDocument document = new PDDocument(); InputStream font = resources
+            .getResource(properties.getAh2().getFont()).getInputStream()) {
+            PDType0Font pdfFont = PDType0Font.load(document, font);
+            assertThat(print(anhui, pdfFont))
+                .filteredOn(row -> row.wrappedLinesByParam.containsKey(AH2P_RESPIRATORY_RATE))
+                .flatExtracting(row -> row.wrappedLinesByParam.get(AH2P_RESPIRATORY_RATE))
+                .containsExactly("18", "20", "22", "24");
+            // 休宁优先使用实记原文，仅在缺失时按值和字典格式化。
+            String code = XiuningAh2ReportData.XN_RESPIRATORY_RATE;
+            assertThat(print(xiuning, pdfFont))
+                .filteredOn(row -> row.wrappedLinesByParam.containsKey(code))
+                .flatExtracting(row -> row.wrappedLinesByParam.get(code))
+                .containsExactly("16", "018", "20", "22");
+        }
+    }
+
+    @Test
+    void bothTemplatesReadRawNursingScoresAcrossMonitoringDayBoundary() throws IOException {
+        LocalDateTime minute = start.plusHours(1);
+        LocalDateTime earlier = minute.plusSeconds(4).plusNanos(456_000);
+        LocalDateTime later = minute.plusSeconds(4).plusNanos(789_000);
+        saveScore(start, "11分");
+        saveScore(later, "13分");
+        saveScore(earlier, "12分");
+        saveScore(minute.plusHours(1), "");
+        saveScore(end, "14分");
+        Pair<ReturnCode, List<PatientSnapshotPB>> cached =
+            snapshots.get(pid, List.of(DAY, DAY.plusDays(1)), false);
+        assertThat(cached.getFirst().getCode()).isZero();
+        assertThat(cached.getSecond().getFirst().getScoreRecordFactsCount()).isEqualTo(4);
+        // 绕过业务失效，验证当日与次日班末整点都来自已生成的快照。
+        jdbc.update("UPDATE patient_scores SET score_str = '99分' WHERE pid = ?", pid);
+        try (PDDocument document = new PDDocument(); InputStream font = resources
+            .getResource(properties.getAh2().getFont()).getInputStream()) {
+            PDType0Font pdfFont = PDType0Font.load(document, font);
+            List<Ah2PageData.RowBlock> rows = scoreRows(anhui, pdfFont);
+            assertThat(rows).extracting(row -> row.timestamp).containsExactly(earlier, later, end);
+            assertThat(rows).flatExtracting(row -> row.wrappedLinesByParam.get(AH2P_BRADEN))
+                .containsExactly("12", "13", "14");
+            List<Ah2PageData.RowBlock> merged = scoreRows(xiuning, pdfFont);
+            assertThat(merged).extracting(row -> row.timestamp).containsExactly(start, minute);
+            assertThat(merged).flatExtracting(row -> row.wrappedLinesByParam.get(AH2P_BRADEN))
+                .containsExactly("11", "13");
+        }
+    }
+
+    private List<Ah2PageData.RowBlock> scoreRows(Ah2ReportDataProvider provider, PDType0Font font) {
+        return print(provider, font).stream()
+            .filter(row -> row.wrappedLinesByParam.containsKey(AH2P_BRADEN)).toList();
+    }
+
+    private void saveScore(LocalDateTime time, String text) {
+        // 旧 PB 中的编码、文本均与实记列不同，护理单按原始列打印。
+        String pb = ProtoUtils.encodeScoreGroupPB(ScoreGroupPB.newBuilder().setPid(pid)
+            .setCode("old-code").setGroupScoreText("旧文本").build());
+        jdbc.update("""
+            INSERT INTO patient_scores (pid, score_group_code, score, score_str, effective_time,
+                modified_at, is_deleted) VALUES (?, ?, ?, ?, ?, ?, false)
+            """, pid, PS_BRADEN, pb, text, time, time);
+    }
+
+    private void saveReading(String code, LocalDateTime time, GenericValuePB value, String text) {
+        String encoded = ProtoUtils.encodeMonitoringValue(
+            MonitoringValuePB.newBuilder().setValue(value).build());
+        jdbc.update("""
+            INSERT INTO patient_monitoring_records (pid, dept_id, monitoring_param_code,
+                effective_time, modified_at, param_value, param_value_str, source, is_deleted)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'manual', false)
+            """, pid, DEPT, code, time, time, encoded, text);
     }
 
     @Test
@@ -149,13 +258,8 @@ class BgaNursingReportTests extends TestsBase {
             + "WHERE record_id = ? AND monitoring_param_code = ?", arterial, BGA_LAC);
         long venous = ph(minute, 2, "7.6");
         detail(venous, BGA_LAC, encoded(1.2f), "1.2");
-        String glucose = ProtoUtils.encodeMonitoringValue(MonitoringValuePB.newBuilder()
-            .setValue(GenericValuePB.newBuilder().setFloatVal(6)).build());
-        jdbc.update("""
-            INSERT INTO patient_monitoring_records (pid, dept_id, monitoring_param_code,
-                effective_time, modified_at, param_value, param_value_str, source, is_deleted)
-            VALUES (?, ?, ?, ?, ?, ?, '6', 'manual', false)
-            """, pid, DEPT, MP_BLOOD_GLUCOSE, minute, minute, glucose);
+        saveReading(MP_BLOOD_GLUCOSE, minute, GenericValuePB.newBuilder().setFloatVal(6).build(),
+            "6");
 
         // 同类别历史冲突。较早报告有两项，包括有效零。较晚报告含非有限和模板外项。
         LocalDateTime conflict = minute.plusMinutes(1);
@@ -205,33 +309,16 @@ class BgaNursingReportTests extends TestsBase {
     }
 
     @Test
-    void oldAnhuiCacheContainingMixedBloodGasCellsIsRecomputedOnce() throws IOException {
+    void repeatAnhuiPrintsKeepOneBloodGasSourceAndReuseTheClinicalSnapshot() throws IOException {
         LocalDateTime minute = start.plusHours(1);
         ph(minute, 1, "7.2");
         long venous = ph(minute, 2, "7.6");
         detail(venous, BGA_LAC, encoded(1.2f), "1.2");
-        LocalDateTime midnight = TimeUtils.getLocalMidnightUtc(start, config.getZoneId());
-        String select = "SELECT data_pb FROM patient_nursing_reports "
-            + "WHERE pid = ? AND effective_time_midnight = ?";
         try (PDDocument document = new PDDocument(); InputStream font = resources
             .getResource(properties.getAh2().getFont()).getInputStream()) {
             PDType0Font pdfFont = PDType0Font.load(document, font);
-            print(anhui, pdfFont);
-            Ah2PageDataPB cached = ProtoUtils.decodeAh2PageData(jdbc.queryForObject(
-                select, String.class, pid, midnight));
-            assertThat(cached.getBgaRowsByRecord()).isTrue();
-            Ah2PageDataPB old = cached.toBuilder().clearBgaRowsByRecord().clearRowBlocks()
-                .addRowBlocks(Ah2RowBlockPB.newBuilder()
-                    .setTsIso8601(TimeUtils.toIso8601String(minute, "UTC"))
-                    .addWrappedLinesByParam(Ah2CodeValPB.newBuilder()
-                        .setCode(AH2P_BGA_PH).addValue("7.6"))
-                    .addWrappedLinesByParam(Ah2CodeValPB.newBuilder()
-                        .setCode(AH2P_BGA_LAC).addValue("1.2"))).build();
-            jdbc.update("""
-                UPDATE patient_nursing_reports SET data_pb = ?
-                WHERE pid = ? AND effective_time_midnight = ?
-                """, ProtoUtils.encodeAh2PageData(old), pid, midnight);
-            String versionQuery = select.replace("data_pb", "xmin::text");
+            String versionQuery =
+                "SELECT xmin::text FROM patient_snapshots WHERE pid = ? AND statistics_date = ?";
             String version = null;
             for (int pass = 0; pass < 2; pass++) {
                 assertThat(print(anhui, pdfFont)).filteredOn(row -> minute.equals(row.timestamp))
@@ -239,7 +326,7 @@ class BgaNursingReportTests extends TestsBase {
                         assertThat(cell(row, AH2P_BGA_PH)).isEqualTo(7.2);
                         assertThat(cell(row, AH2P_BGA_LAC)).isNull();
                     });
-                String current = jdbc.queryForObject(versionQuery, String.class, pid, midnight);
+                String current = jdbc.queryForObject(versionQuery, String.class, pid, DAY);
                 if (pass == 0) version = current;
                 else assertThat(current).isEqualTo(version);
             }
@@ -268,13 +355,18 @@ class BgaNursingReportTests extends TestsBase {
         assertThat(result.getSecond().getLast().getBgaRecordsList())
             .extracting(PatientBgaRecordPB::getId).containsExactly(boundary);
 
-        BgaReader.Report source = reader.readReport(pid, start, end);
-        assertThat(day).hasSize(5).zipSatisfy(source.records(), (snapshot, row) -> {
+        List<PatientBgaRecord> source = reader.pageRecords(pid, start, end.minusNanos(1000))
+            .stream().sorted(Comparator.comparing(PatientBgaRecord::getEffectiveTime)
+                .thenComparing(PatientBgaRecord::getId)).toList();
+        Map<Long, List<PatientBgaRecordDetail>> grouped = reader.detailsByRecord(source);
+        assertThat(day).hasSize(5).zipSatisfy(source, (snapshot, row) -> {
             assertThat(snapshot.getId()).isEqualTo(row.getId());
             assertThat(snapshot.getBgaCategoryId()).isEqualTo(row.getBgaCategoryId());
             assertThat(snapshot.getEffectiveTimeIso8601())
                 .isEqualTo(TimeUtils.toIso8601String(row.getEffectiveTime(), "UTC"));
-            List<PatientBgaRecordDetail> details = source.detailsByRecord().get(row.getId());
+            assertThat(snapshot.getEffectiveTimeUtcIso8601())
+                .isEqualTo(TimeUtils.toIso8601StringWithNanos(row.getEffectiveTime(), "UTC"));
+            List<PatientBgaRecordDetail> details = grouped.get(row.getId());
             assertThat(snapshot.getBgaResultList()).zipSatisfy(details, (value, detail) -> {
                 assertThat(value.getId()).isEqualTo(detail.getId());
                 assertThat(value.getParamCode()).isEqualTo(detail.getMonitoringParamCode());
@@ -286,7 +378,7 @@ class BgaNursingReportTests extends TestsBase {
         assertThat(day.getFirst().getRecordedBy()).isEqualTo("录入姓名");
         assertThat(day.getFirst().getReviewedBy()).isEqualTo("审核姓名");
         assertThat(day.getFirst().getReviewedAtIso8601()).isEqualTo(
-            TimeUtils.toIso8601StringWithNanos(source.records().getFirst().getReviewedAt(), "UTC"));
+            TimeUtils.toIso8601StringWithNanos(source.getFirst().getReviewedAt(), "UTC"));
         assertThat(day.get(1).getBgaResult(0).hasValue()).isTrue();
         assertThat(day.get(1).getBgaResult(1).hasValue()).isFalse();
         return day;
@@ -299,7 +391,14 @@ class BgaNursingReportTests extends TestsBase {
             .addInputData(JfkFieldDataPB.newBuilder().setId("query_start")
                 .setVal(JfkValPB.newBuilder().setStrVal(TimeUtils.toIso8601String(start, "UTC"))))
             .build();
-        Pair<ReturnCode, JfkDataSourcePB> result = compact.handle(input);
+        StatsDayWindow window = resolver.resolve(TimeUtils.getDayMidnightUtc(
+            DAY, ZoneId.of(config.getZoneId())), DEPT);
+        CompactReportDay reportDay = new CompactReportDay(
+            pid, DEPT, window, reportReader.readDay(pid, DEPT, window));
+        Pair<ReturnCode, JfkDataSourcePB> result =
+            compact.handleWithSnapshot(input, reportDay, false);
+        assertThat(compact.handle(input).getSecond().getOutputData(0).getValsCount())
+            .isEqualTo(day.size() + 1);
         assertThat(result.getFirst().getCode()).as("%s", result.getFirst().getMsg()).isZero();
         Map<String, List<JfkValPB>> columns = result.getSecond().getOutputDataList().stream()
             .collect(Collectors.toMap(JfkFieldDataPB::getId, JfkFieldDataPB::getValsList));
@@ -346,7 +445,8 @@ class BgaNursingReportTests extends TestsBase {
         ctx.tblTxtStyle = TextStylePB.newBuilder().setFontSize(8).build();
         ParamColMetaPB column = ParamColMetaPB.newBuilder().setWidth(50).build();
         ctx.colMetaMap = Map.of(AH2P_BGA_LAC, column, AH2P_BGA_PH, column, AH2P_BGA_PO2, column,
-            AH2P_BLOOD_GLUCOSE, column);
+            AH2P_BLOOD_GLUCOSE, column, AH2P_RESPIRATORY_RATE, column,
+            XiuningAh2ReportData.XN_RESPIRATORY_RATE, column, AH2P_BRADEN, column);
         Pair<ReturnCode, List<Ah2PageData>> result = provider.collectPageData(
             ctx, pid, DEPT, start, end, "1");
         assertThat(result.getFirst().getCode()).as("%s", result.getFirst().getMsg())
@@ -442,6 +542,8 @@ class BgaNursingReportTests extends TestsBase {
     private LocalDateTime start;
     private LocalDateTime end;
     @Autowired private BgaReader reader;
+    @Autowired private NursingReportReader reportReader;
+    @Autowired private StatsDayWindowResolver resolver;
     @Autowired private DoctorFactorService factors;
     @Autowired private PatientReader patients;
     @Autowired private SnapshotService snapshots;

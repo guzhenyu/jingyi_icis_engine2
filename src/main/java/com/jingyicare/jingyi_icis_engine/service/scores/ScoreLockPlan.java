@@ -24,7 +24,6 @@ record ScoreLockPlan(
         String accountId, String accountName
     ) {
         List<String> keys = new ArrayList<>();
-        keys.add(LockKeys.patientNursingReport(pid));
         keys.add(LockKeys.patientSnapshot(pid));
         if (record != null) {
             keys.add(LockKeys.patientSnapshot(record.getPid()));

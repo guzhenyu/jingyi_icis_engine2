@@ -47,7 +47,7 @@ public class BalanceSnapshotReader {
         }
         return locks.execute(MonitoringRecordLocks.snapshotRead(context.pid()), () -> {
             LocalDateTime cutoff = TimeUtils.getNowUtc();
-            List<PatientSnapshotPB> batch = snapshots.getBalanceDaysInTransaction(
+            List<PatientSnapshotPB> batch = snapshots.getDaysInTransaction(
                 context.pid(), context.deptId(), query.statsDays(), cutoff);
             boolean sync = context.preparation().getSyncMedicationIntake();
             MonitoringSnapshotFacts.Result source = facts.balance(

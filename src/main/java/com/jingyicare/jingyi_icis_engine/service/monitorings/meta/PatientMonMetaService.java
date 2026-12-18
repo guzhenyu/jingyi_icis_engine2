@@ -140,6 +140,17 @@ public class PatientMonMetaService {
         return toMonitoringGroupBetaPBs(deptId, tubeParamCodes, paramsByCode, groups);
     }
 
+    /** 护理单只读已有绑定，尚未配置的患者按科室默认分组展示，不初始化患者分组。 */
+    public List<MonitoringGroupBetaPB> reportGroups(
+        long pid, String deptId, int groupType, List<String> tubeCodes
+    ) {
+        Map<String, MonitoringParam> params =
+            deptMonMetaReader.listEffectiveMonitoringParams(deptId);
+        List<MonitoringGroupPB> groups = patientMonMetaReader.listGroups(
+            pid, deptId, groupType, params::containsKey);
+        return toMonitoringGroupBetaPBs(deptId, tubeCodes, params, groups);
+    }
+
     // 患者分组可能需要初始化，必须在取得监护记录锁之前装配。
     public List<MonitoringGroupBetaPB> loadObservationGroups(
         ObservationQuery query, int groupType

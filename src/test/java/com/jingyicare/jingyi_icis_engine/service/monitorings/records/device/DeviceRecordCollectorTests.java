@@ -13,7 +13,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.entity.patients.*;
-import com.jingyicare.jingyi_icis_engine.entity.reports.PatientNursingReport;
 import com.jingyicare.jingyi_icis_engine.entity.snapshots.PatientSnapshot;
 import com.jingyicare.jingyi_icis_engine.entity.users.RbacDepartment;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.MonitoringRecordPreparationPB;
@@ -25,7 +24,6 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TypeEnumPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.*;
-import com.jingyicare.jingyi_icis_engine.repository.reports.PatientNursingReportRepository;
 import com.jingyicare.jingyi_icis_engine.repository.snapshots.PatientSnapshotRepository;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
@@ -44,18 +42,13 @@ import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 
 class DeviceRecordCollectorTests extends TestsBase {
     @Test
-    void collectedCutoffSampleMarksOnlyItsSnapshotAndBothAffectedReportsOnce() {
+    void collectedCutoffSampleMarksOnlyItsSnapshotOnce() {
         admit(2217L);
         LocalDate day = LocalDate.of(2025, 8, 8);
         List<LocalDate> dates = List.of(day.minusDays(1), day);
         StatsDayWindow window = windows.resolveByDate(day, DEPT);
         LocalDateTime cutoff = window.monitoringStartUtc();
         assertThat(cutoff).isEqualTo(window.balanceStartUtc());
-        for (LocalDate date : dates) {
-            reports.save(PatientNursingReport.builder().pid(pid)
-                .effectiveTimeMidnight(windows.resolveByDate(date, DEPT).dayMidnightUtc())
-                .latestDataTime(START).lastProcessedAt(START).build());
-        }
         samples.save(sample(HR, cutoff, "72"));
         // 刷新快照不能主动采集设备，即使采样表已有数据。
         assertThat(snapshotService.get(pid, dates, false).getSecond()).hasSize(2)
@@ -64,9 +57,6 @@ class DeviceRecordCollectorTests extends TestsBase {
         RecordTimeRange range = new RecordTimeRange(cutoff, cutoff.plusHours(1));
         collect(SETTINGS, range, List.of(), HR);
 
-        List<PatientNursingReport> changed = reports.findByPid(pid);
-        assertThat(changed).hasSize(2).allSatisfy(report ->
-            assertThat(report.getLatestDataTime()).isAfter(START));
         List<PatientSnapshotPB> refreshed = snapshotService.get(pid, dates, false).getSecond();
         assertThat(refreshed).hasSize(2);
         assertThat(refreshed.getFirst().getObservationLmaIso8601()).isEmpty();
@@ -83,7 +73,6 @@ class DeviceRecordCollectorTests extends TestsBase {
         collect(SETTINGS, range, List.of(), HR);
         assertThat(snapshots.findByPidAndStatisticsDateIn(pid, dates))
             .containsExactlyInAnyOrderElementsOf(before);
-        assertThat(reports.findByPid(pid)).containsExactlyInAnyOrderElementsOf(changed);
     }
 
     @Test
@@ -523,7 +512,6 @@ class DeviceRecordCollectorTests extends TestsBase {
     @Autowired private DeviceRecordCollector collector;
     @Autowired private LockExecutor locks;
     @Autowired private StatsDayWindowResolver windows;
-    @Autowired private PatientNursingReportRepository reports;
     @Autowired private PatientSnapshotRepository snapshots;
     @Autowired private SnapshotService snapshotService;
     @Autowired private JdbcTemplate jdbc;

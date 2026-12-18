@@ -9,27 +9,21 @@ import lombok.RequiredArgsConstructor;
 
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
-import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.MonitoringRecordPreparationPB;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupRecordsPB;
-import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordLocks;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.ObservationRecordReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceRecordMapper;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStats;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStatsService;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceQuery;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.ObservationQuery;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordQueryContext;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientService;
 import com.jingyicare.jingyi_icis_engine.service.reports.MonitoringReportGenerator;
 import com.jingyicare.jingyi_icis_engine.service.reports.MonitoringReportRequest;
 import com.jingyicare.jingyi_icis_engine.service.reports.MonitoringReportResult;
+import com.jingyicare.jingyi_icis_engine.service.reports.common.NursingReportReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingService;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
@@ -71,21 +65,16 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
         }
         if (request.isBalanceReport()) return generateBalanceReport(request);
 
-        // 观察单只读已有记录，表头和明细共享同一套分组。
-        RecordQueryContext context = new RecordQueryContext(pid, deptId,
-            request.getAccountId(), MonitoringRecordPreparationPB.getDefaultInstance());
-        ObservationQuery query = new ObservationQuery(context,
-            new RecordTimeRange(request.getQueryStartUtc(), request.getQueryEndUtc()));
-        List<MonitoringGroupBetaPB> groups = patientMonMetaService.loadObservationGroups(
-            query, groupType);
-        return lockExecutor.execute(MonitoringRecordLocks.observation(query), () -> {
-            RecordTimeRange range =
-                query.readRange(settingService.getDeptMonitoringSettings(deptId));
-            List<MonitoringGroupRecordsPB> records =
-                observationReader.readGroups(pid, range, groups);
-            return renderer.generateMonitoringReport(request.getReportPath(),
-                request.getShiftStartTime(), patient, groups, records);
-        });
+        // 观察单按原查询范围加首尾宽限，表头和明细共用只读布局。
+        List<MonitoringGroupBetaPB> groups = patientMonMetaService.reportGroups(
+            pid, deptId, groupType, List.of());
+        RecordTimeRange range = new RecordTimeRange(
+            request.getQueryStartUtc(), request.getQueryEndUtc())
+            .withCustomTimePointGrace(settingService.getDeptMonitoringSettings(deptId));
+        List<MonitoringGroupRecordsPB> records = ObservationRecordReader.toGroupRecords(
+            reportReader.readObservations(pid, deptId, range), groups, config.getZoneId());
+        return renderer.generateMonitoringReport(request.getReportPath(),
+            request.getShiftStartTime(), patient, groups, records);
     }
 
     private MonitoringReportResult generateBalanceReport(MonitoringReportRequest request) {
@@ -107,18 +96,12 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
             day.balanceStartUtc(), day.balanceEndUtc().minusNanos(1));
         if (timeRange != StatusCode.OK) return error(timeRange);
 
-        // 平衡单按同一个统计日装配表头、写回汇总和渲染明细。
-        BalanceQuery query = BalanceQuery.forMedicationStatsDay(
-            request.getPid(), deptId, request.getAccountId(), day);
-        PatientMonMetaService.BalanceGroups groups =
-            patientMonMetaService.loadBalanceGroups(query, query.readRange());
-        return lockExecutor.execute(MonitoringRecordLocks.balance(query), () -> {
-            BalanceStats stats = balanceStatsService.calculateForDisplay(query, groups);
-            List<MonitoringGroupRecordsPB> records = balanceMapper.toGroupRecords(
-                stats, deptMonMetaReader.getMonitoringParams(deptId));
-            return renderer.generateBalanceReport(request.getReportPath(), day,
-                request.getPatientRecord(), groups.displayGroups(), records);
-        });
+        // 平衡单只展示本统计日的实际入量，打印不更新小时合计和日统计。
+        BalanceStats stats = reportReader.readStandard(request.getPid(), deptId, day).balance();
+        List<MonitoringGroupRecordsPB> records = balanceMapper.toGroupRecords(
+            stats, deptMonMetaReader.getMonitoringParams(deptId));
+        return renderer.generateBalanceReport(request.getReportPath(), day,
+            request.getPatientRecord(), stats.input().groups(), records);
     }
 
     private MonitoringReportResult error(StatusCode statusCode) {
@@ -129,12 +112,10 @@ public class StandardMonitoringReportGenerator implements MonitoringReportGenera
     private final Config config;
     private final PatientMonMetaService patientMonMetaService;
     private final DeptMonMetaReader deptMonMetaReader;
-    private final ObservationRecordReader observationReader;
     private final SettingService settingService;
-    private final BalanceStatsService balanceStatsService;
+    private final NursingReportReader reportReader;
     private final BalanceRecordMapper balanceMapper;
     private final MonitoringReportService renderer;
     private final StatsDayWindowResolver statsDayWindowResolver;
     private final PatientService patientService;
-    private final LockExecutor lockExecutor;
 }

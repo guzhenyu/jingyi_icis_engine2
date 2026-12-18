@@ -59,8 +59,8 @@ class BgaSnapshotTests extends TestsBase {
         jdbc.update("DELETE FROM patient_records WHERE id = ?", pid);
         jdbc.update("DELETE FROM balance_stats_shifts WHERE dept_id = ?", DEPT);
         jdbc.update("DELETE FROM rbac_departments WHERE dept_id = ?", DEPT);
-        jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?, ?)",
-            LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid),
+        jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?)",
+            LockKeys.patientSnapshot(pid),
             LockKeys.medicationOrderGroup(pid));
     }
 
@@ -115,6 +115,27 @@ class BgaSnapshotTests extends TestsBase {
         PatientSnapshotPB restored = read(1, false, DAY).getFirst();
         assertThat(restored.getBgaRecordsList()).isEqualTo(fresh.getBgaRecordsList());
         assertThat(read(0, false, DAY).getFirst()).isEqualTo(restored);
+    }
+
+    @Test
+    void upgradesLegacyReportTimesAndSignatureIdsOnceAndSkipsEmptyDays() {
+        LocalDateTime time = utc(DAY, 9).plusSeconds(36).plusNanos(123_000);
+        long id = record(time);
+        jdbc.update("UPDATE patient_bga_records SET recorded_by = '17' WHERE id = ?", id);
+        List<PatientSnapshotPB> fresh = read(1, false, DAY, DAY.plusDays(1));
+        PatientSnapshotPB.Builder legacy = fresh.getFirst().toBuilder();
+        legacy.getBgaRecordsBuilder(0).clearEffectiveTimeUtcIso8601()
+            .clearRecordedByAccountId().clearReviewedByAccountId();
+        store(legacy.build());
+        List<PatientSnapshotPB> restored = read(1, false, DAY, DAY.plusDays(1));
+        assertThat(restored.getLast()).isEqualTo(fresh.getLast());
+        PatientBgaRecordPB row = restored.getFirst().getBgaRecords(0);
+        assertThat(row.getEffectiveTimeUtcIso8601())
+            .isEqualTo(TimeUtils.toIso8601StringWithNanos(time, "UTC"));
+        assertThat(row.getRecordedByAccountId()).isEqualTo("17");
+        assertThat(row.hasReviewedByAccountId()).isTrue();
+        assertThat(row.getReviewedByAccountId()).isEmpty();
+        assertThat(read(0, false, DAY, DAY.plusDays(1))).isEqualTo(restored);
     }
 
     @Test

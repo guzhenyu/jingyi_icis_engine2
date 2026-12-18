@@ -3,6 +3,7 @@ package com.jingyicare.jingyi_icis_engine.service.nursingrecords;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.sql.Timestamp;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -73,19 +74,19 @@ class PatientCriticalLisHandlingLockTests extends TestsBase {
             ALTER TABLE nursing_records DROP CONSTRAINT IF EXISTS critical_lis_test_insert_failure
             """);
         jdbc.execute("""
-            ALTER TABLE patient_nursing_reports
-            DROP CONSTRAINT IF EXISTS critical_lis_test_report_failure
+            ALTER TABLE patient_snapshots
+            DROP CONSTRAINT IF EXISTS critical_lis_test_snapshot_failure
             """);
         jdbc.execute("DROP INDEX IF EXISTS idx_critical_lis_tests_nursing_active");
         jdbc.update("DELETE FROM nursing_records WHERE patient_id = ?", PID);
-        jdbc.update("DELETE FROM patient_nursing_reports WHERE pid = ?", PID);
+        jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", PID);
         jdbc.update("DELETE FROM patient_critical_lis_results WHERE pid = ?", PID);
         jdbc.update("DELETE FROM patient_critical_lis_handlings WHERE pid = ?", PID);
         jdbc.update("DELETE FROM patient_lis_results WHERE report_id = ?", REPORT_ID);
         jdbc.update("DELETE FROM patient_lis_items WHERE report_id = ?", REPORT_ID);
         jdbc.update("DELETE FROM patient_records WHERE id = ?", PID);
         jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?, ?)",
-            LockKeys.patientCriticalLis(PID), LockKeys.patientNursingReport(PID),
+            LockKeys.patientCriticalLis(PID), LockKeys.patientSnapshot(PID),
             LockKeys.nursingRecord(PID, TIME));
     }
 
@@ -106,7 +107,7 @@ class PatientCriticalLisHandlingLockTests extends TestsBase {
     }
 
     @Test
-    void savingAndDeletingLinkedNursingRecordWaitForTheReportLock() throws Exception {
+    void savingAndDeletingLinkedNursingRecordWaitForTheSnapshotLock() throws Exception {
         GetPatientCriticalLisHandlingsResp queried = asAdmin(this::query);
         assertThat(queried.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertThat(queried.getRecordCount()).isEqualTo(1);
@@ -121,36 +122,57 @@ class PatientCriticalLisHandlingLockTests extends TestsBase {
         assertThat(linkedHandlingId(resultId)).isEqualTo(handlingId);
         assertThat(jdbc.queryForObject("""
             SELECT COUNT(*) FROM app_transaction_locks WHERE resource_key = ?
-            """, Integer.class, LockKeys.patientNursingReport(PID))).isZero();
+            """, Integer.class, LockKeys.patientSnapshot(PID))).isZero();
 
-        LocalDateTime midnight = TimeUtils.getLocalMidnightUtc(TIME, protoService.getZoneId());
-        LocalDateTime initialReportTime = TIME.minusDays(2);
-        jdbc.update("""
-            INSERT INTO patient_nursing_reports (pid, effective_time_midnight, latest_data_time)
-            VALUES (?, ?, ?)
-            """, PID, midnight, initialReportTime);
+        LocalDate day = recordDay();
         SavePatientCriticalLisHandlingResp synced = runBehindLock(
-            LockKeys.patientNursingReport(PID), 1, () -> save(resultId, handlingId, true),
+            LockKeys.patientSnapshot(PID), 1, () -> save(resultId, handlingId, true),
             () -> assertThat(activeNursingRecordCount(handlingId)).isZero()).getFirst();
         assertThat(synced.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertThat(synced.getId()).isEqualTo(handlingId);
         assertThat(activeNursingRecordCount(handlingId)).isEqualTo(1);
-        LocalDateTime reportTime = latestReportTime();
-        assertThat(reportTime).isAfter(initialReportTime);
+        LocalDateTime savedAt = nursingMarkedAt(day);
 
         GenericResp deleted = runBehindLock(
-            LockKeys.patientNursingReport(PID), 1, () -> delete(handlingId), () -> {
+            LockKeys.patientSnapshot(PID), 1, () -> delete(handlingId), () -> {
                 assertThat(linkedHandlingId(resultId)).isEqualTo(handlingId);
                 assertThat(activeNursingRecordCount(handlingId)).isEqualTo(1);
             }).getFirst();
         assertThat(deleted.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         assertThat(linkedHandlingId(resultId)).isZero();
         assertThat(activeNursingRecordCount(handlingId)).isZero();
-        LocalDateTime deletedAt = latestReportTime();
-        assertThat(deletedAt).isAfter(reportTime);
+        LocalDateTime deletedAt = nursingMarkedAt(day);
+        assertThat(deletedAt).isAfter(savedAt);
         GenericResp repeated = asAdmin(() -> delete(handlingId));
         assertThat(repeated.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
-        assertThat(latestReportTime()).isEqualTo(deletedAt);
+        assertThat(nursingMarkedAt(day)).isEqualTo(deletedAt);
+    }
+
+    @Test
+    void unchangedOrUnlinkedEditsLeaveSnapshotIntactAndMovesMarkOnlyAffectedDates()
+        throws Exception {
+        SyncedFixture fixture = seedSyncedNursing();
+        LocalDate day = recordDay();
+        LocalDate middle = day.plusDays(1);
+        LocalDate next = day.plusDays(2);
+        LocalDateTime savedAt = nursingMarkedAt(day);
+        // 单独修改危急值处理时间，不应更改已关联的护理记录或其归属日。
+        assertThat(asAdmin(() -> save(fixture.resultId(), fixture.handlingId(), true))
+            .getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(asAdmin(() -> save(fixture.resultId(), fixture.handlingId(),
+            false, UPDATED_ACTIONS, TIME.plusDays(1))).getRt().getCode())
+            .isEqualTo(StatusCode.OK_VALUE);
+        assertThat(nursingMarkedAt(day)).isEqualTo(savedAt);
+        assertThat(nursingRows(fixture.handlingId())).singleElement()
+            .satisfies(row -> assertThat(row).containsEntry("id", fixture.nursingId()));
+
+        assertThat(asAdmin(() -> save(fixture.resultId(), fixture.handlingId(),
+            true, UPDATED_ACTIONS, TIME.plusDays(2))).getRt().getCode())
+            .isEqualTo(StatusCode.OK_VALUE);
+        assertThat(nursingMarkedAt(day)).isAfter(savedAt).isEqualTo(nursingMarkedAt(next));
+        assertThat(jdbc.queryForObject("""
+            SELECT COUNT(*) FROM patient_snapshots WHERE pid = ? AND statistics_date = ?
+            """, Integer.class, PID, middle)).isZero();
     }
 
     @Test
@@ -158,38 +180,35 @@ class PatientCriticalLisHandlingLockTests extends TestsBase {
         SyncedFixture fixture = seedSyncedNursing();
         LocalDateTime midnight = TimeUtils.getLocalMidnightUtc(TIME, protoService.getZoneId());
         LocalDateTime cutoff = midnight.plusHours(Consts.DEFAULT_SHIFT_START_HOUR);
-        LocalDateTime previousMidnight = midnight.minusDays(1);
-        LocalDateTime otherMidnight = midnight.plusDays(2);
+        LocalDate day = recordDay();
         jdbc.update("UPDATE nursing_records SET effective_time = ? WHERE id = ?",
             cutoff, fixture.nursingId());
         jdbc.update("UPDATE patient_critical_lis_handlings SET effective_time = ? WHERE id = ?",
             cutoff.plusDays(2), fixture.handlingId());
-        jdbc.update("""
-            INSERT INTO patient_nursing_reports (pid, effective_time_midnight)
-            VALUES (?, ?), (?, ?)
-            """, PID, previousMidnight, PID, otherMidnight);
+        jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", PID);
 
         assertThat(asAdmin(() -> delete(fixture.handlingId())).getRt().getCode())
             .isEqualTo(StatusCode.OK_VALUE);
         assertThat(jdbc.queryForList("""
-            SELECT effective_time_midnight FROM patient_nursing_reports
-            WHERE pid = ? AND latest_data_time IS NOT NULL
-            ORDER BY effective_time_midnight
-            """, LocalDateTime.class, PID)).containsExactly(previousMidnight, midnight);
+            SELECT statistics_date FROM patient_snapshots
+            WHERE pid = ? ORDER BY statistics_date
+            """, LocalDate.class, PID)).containsExactly(day);
+        assertThat(nursingMarkedAt(day)).isNotNull();
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void replacementFailureRollsBackNursingHandlingResultAndReport(boolean failAtReport)
+    void replacementFailureRollsBackNursingHandlingResultAndSnapshot(boolean failAtSnapshot)
         throws Exception {
         SyncedFixture fixture = seedSyncedNursing();
-        if (failAtReport) {
-            // 旧空护理记录也应随报告写入失败恢复。
+        if (failAtSnapshot) {
+            // 旧空护理记录也应随快照写入失败恢复。
             jdbc.update("UPDATE nursing_records SET content = '' WHERE id = ?",
                 fixture.nursingId());
+            jdbc.update("UPDATE patient_snapshots SET last_modified_at = NULL WHERE pid = ?", PID);
             jdbc.execute("""
-                ALTER TABLE patient_nursing_reports ADD CONSTRAINT critical_lis_test_report_failure
-                CHECK (pid <> %d OR latest_data_time IS NULL)
+                ALTER TABLE patient_snapshots ADD CONSTRAINT critical_lis_test_snapshot_failure
+                CHECK (pid <> %d OR last_modified_at IS NULL)
                 """.formatted(PID));
         } else {
             jdbc.execute("""
@@ -203,9 +222,8 @@ class PatientCriticalLisHandlingLockTests extends TestsBase {
             "SELECT * FROM patient_critical_lis_handlings WHERE id = ?", fixture.handlingId());
         Map<String, Object> oldResult = jdbc.queryForMap(
             "SELECT * FROM patient_critical_lis_results WHERE id = ?", fixture.resultId());
-        Map<String, Object> oldReport = jdbc.queryForMap(
-            "SELECT * FROM patient_nursing_reports WHERE pid = ?", PID);
-        assertThat(oldReport).containsEntry("latest_data_time", null);
+        Map<String, Object> oldSnapshot = jdbc.queryForMap(
+            "SELECT * FROM patient_snapshots WHERE pid = ?", PID);
 
         SavePatientCriticalLisHandlingResp response = asAdmin(
             () -> save(fixture.resultId(), fixture.handlingId(), true, UPDATED_ACTIONS));
@@ -219,7 +237,7 @@ class PatientCriticalLisHandlingLockTests extends TestsBase {
             "SELECT * FROM patient_critical_lis_results WHERE id = ?", fixture.resultId()))
             .isEqualTo(oldResult);
         assertThat(jdbc.queryForMap(
-            "SELECT * FROM patient_nursing_reports WHERE pid = ?", PID)).isEqualTo(oldReport);
+            "SELECT * FROM patient_snapshots WHERE pid = ?", PID)).isEqualTo(oldSnapshot);
     }
 
     @ParameterizedTest
@@ -251,7 +269,8 @@ class PatientCriticalLisHandlingLockTests extends TestsBase {
             assertThat(rows.getFirst()).containsEntry("id", fixture.nursingId())
                 .containsEntry("content", INITIAL_ACTIONS).containsEntry("is_deleted", true);
         }
-        assertThat(latestReportTime()).isNotNull();
+        assertThat(nursingMarkedAt(recordDay())).isEqualTo(
+            ((Timestamp) rows.getLast().get("modified_at")).toLocalDateTime());
     }
 
     private SyncedFixture seedSyncedNursing() throws Exception {
@@ -265,10 +284,6 @@ class PatientCriticalLisHandlingLockTests extends TestsBase {
             SELECT id FROM nursing_records
             WHERE patient_id = ? AND patient_critical_lis_handling_id = ? AND is_deleted = false
             """, Long.class, PID, created.getId());
-        LocalDateTime midnight = TimeUtils.getLocalMidnightUtc(TIME, protoService.getZoneId());
-        jdbc.update("""
-            INSERT INTO patient_nursing_reports (pid, effective_time_midnight) VALUES (?, ?)
-            """, PID, midnight);
         return new SyncedFixture(resultId, created.getId(), nursingId);
     }
 
@@ -298,11 +313,17 @@ class PatientCriticalLisHandlingLockTests extends TestsBase {
     private SavePatientCriticalLisHandlingResp save(
         int resultId, int handlingId, boolean sync, String actions
     ) {
+        return save(resultId, handlingId, sync, actions, TIME);
+    }
+
+    private SavePatientCriticalLisHandlingResp save(
+        int resultId, int handlingId, boolean sync, String actions, LocalDateTime time
+    ) {
         SavePatientCriticalLisHandlingReq req = SavePatientCriticalLisHandlingReq.newBuilder()
             .setPatientCriticalLisResultId(resultId)
             .setHandling(IcisNursingRecord.PatientCriticalLisHandlingPB.newBuilder()
                 .setId(handlingId).setPid(PID).setActions(actions)
-                .setEffectiveTimeIso8601(TimeUtils.toIso8601String(TIME, "UTC")))
+                .setEffectiveTimeIso8601(TimeUtils.toIso8601String(time, "UTC")))
             .setSyncToNursingRecord(sync)
             .build();
         return service.savePatientCriticalLisHandling(ProtoUtils.protoToJson(req));
@@ -332,10 +353,19 @@ class PatientCriticalLisHandlingLockTests extends TestsBase {
             """, Integer.class, PID, handlingId);
     }
 
-    private LocalDateTime latestReportTime() {
-        return jdbc.queryForObject(
-            "SELECT latest_data_time FROM patient_nursing_reports WHERE pid = ?",
-            LocalDateTime.class, PID);
+    private LocalDate recordDay() {
+        return TimeUtils.getLocalDateTimeFromUtc(TIME, protoService.getZoneId()).toLocalDate();
+    }
+
+    private LocalDateTime nursingMarkedAt(LocalDate day) {
+        return jdbc.queryForObject("""
+            SELECT payload, last_modified_at FROM patient_snapshots
+            WHERE pid = ? AND statistics_date = ?
+            """, (rs, row) -> {
+                assertThat(ProtoUtils.decodePatientSnapshot(rs.getString("payload"))
+                    .getNursingRecordLmaIso8601()).isNotBlank();
+                return rs.getObject("last_modified_at", LocalDateTime.class);
+            }, PID, day);
     }
 
     private <T> List<T> runBehindLock(

@@ -43,6 +43,11 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosageGroupPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosagePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationExecutionDayActionPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationIntakeHourPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationReportDayPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationReportExecutionPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionActionRepository;
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecutionRecordRepository;
@@ -58,8 +63,41 @@ import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayConfigReader;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
+import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 public class MedexeRecordsDataSourceHandlerTests {
+    @Test
+    void snapshotGroupsExecutionsAndUsesStoredAmountsWithoutReadingMedicationTables() {
+        TestContext ctx = new TestContext();
+        ctx.withShift(7);
+        ctx.withRoutes(route("push", "静脉推注", false, 1));
+        MedicationDosageGroupPB dosage = dosage("静推药物");
+        when(ctx.medMonitoringService.getDosageGroupPB(any(), any())).thenReturn(dosage);
+        MedicationReportDayPB.Builder raw = MedicationReportDayPB.newBuilder();
+        for (int index = 1; index <= 2; ++index) {
+            String time = TimeUtils.toIso8601String(START_UTC.plusMinutes(10L * index), "UTC");
+            raw.addExecution(MedicationReportExecutionPB.newBuilder().setExecutionId(index)
+                .setOrderGroupId(42).setGroupRouteCode("push").setIsContinuous(false)
+                .setOrderDosageGroupPb(ProtoUtils.encodeDosageGroup(dosage))
+                .setStartTimeIso8601(time).setEndTimeIso8601(time)
+                .addAction(MedicationExecutionDayActionPB.newBuilder()
+                    .setActionId(index).setActionTimeIso8601(time).setIntakeMl(10))
+                .addStoredHour(MedicationIntakeHourPB.newBuilder()
+                    .setHourStartIso8601(TimeUtils.toIso8601String(START_UTC, "UTC"))
+                    .setIntakeMl(3.5)));
+        }
+        CompactReportDay day = mock(CompactReportDay.class);
+        when(day.snapshot(eq(10001L), eq("patient-dept"), any())).thenReturn(
+            PatientSnapshotPB.newBuilder().setPid(10001L).setMedicationReport(raw).build());
+        Pair<ReturnCode, JfkDataSourcePB> result =
+            ctx.handler().handleWithSnapshot(input(), day, true);
+        assertThat(result.getFirst().getCode()).isEqualTo(StatusCode.OK.ordinal());
+        Map<String, List<List<String>>> output = toOutputMap(result.getSecond());
+        assertThat(output.get("med_order_txt")).containsExactly(List.of("静推药物"));
+        assertThat(output.get("hour1")).containsExactly(List.of("7", "7:10"));
+        verifyNoInteractions(ctx.exeRecordRepo, ctx.orderGroupRepo, ctx.statRepo, ctx.actionRepo);
+    }
+
     @Test
     public void handleBuildsContinuousAndNoncontinuousRowsFromStats() {
         TestContext ctx = new TestContext();

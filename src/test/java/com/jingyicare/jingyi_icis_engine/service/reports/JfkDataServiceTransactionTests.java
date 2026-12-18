@@ -32,6 +32,7 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.DeptMonitoringGroupRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.reports.common.NursingReportReader;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
@@ -109,20 +110,17 @@ class JfkDataServiceTransactionTests extends TestsBase {
         when(writer.getMetaId()).thenReturn(balance.getMetaId());
         String medicationKey = LockKeys.medicationOrderGroup(Long.MAX_VALUE);
         String monitoringKey = LockKeys.patientMonitoringRecord(Long.MAX_VALUE);
-        String reportKey = LockKeys.patientNursingReport(Long.MAX_VALUE);
         when(writer.transactionLockKeys(balance))
-            .thenReturn(List.of(medicationKey, monitoringKey, reportKey));
+            .thenReturn(List.of(medicationKey, monitoringKey));
         when(writer.prepare(balance)).thenAnswer(invocation -> {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
             assertThat(countRows(medicationKey)).isZero();
             assertThat(countRows(monitoringKey)).isZero();
-            assertThat(countRows(reportKey)).isZero();
             lockExecutor.execute(List.of(LAYOUT_KEY), () -> null);
             Supplier<Pair<ReturnCode, JfkDataSourcePB>> execute = () -> {
                 assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
                 assertThat(countRows(medicationKey)).isOne();
                 assertThat(countRows(monitoringKey)).isOne();
-                assertThat(countRows(reportKey)).isOne();
                 jdbc.update(
                     "INSERT INTO app_transaction_locks(resource_key) VALUES (?)", WRITE_KEY);
                 return new Pair<>(ReturnCode.getDefaultInstance(), balance);
@@ -145,7 +143,6 @@ class JfkDataServiceTransactionTests extends TestsBase {
         assertThat(countRows(WRITE_KEY)).isZero();
         assertThat(countRows(medicationKey)).isZero();
         assertThat(countRows(monitoringKey)).isZero();
-        assertThat(countRows(reportKey)).isZero();
     }
 
     @ParameterizedTest
@@ -161,8 +158,6 @@ class JfkDataServiceTransactionTests extends TestsBase {
         String laterMedicationKey = LockKeys.medicationOrderGroup(laterPid);
         String firstMonitoringKey = LockKeys.patientMonitoringRecord(firstPid);
         String laterMonitoringKey = LockKeys.patientMonitoringRecord(laterPid);
-        String firstReportKey = LockKeys.patientNursingReport(firstPid);
-        String laterReportKey = LockKeys.patientNursingReport(laterPid);
         assertThat(countPatientGroups(firstPid)).isZero();
         assertThat(countPatientGroups(laterPid)).isZero();
         assertThat(countRows(firstKey)).isZero();
@@ -175,7 +170,7 @@ class JfkDataServiceTransactionTests extends TestsBase {
             mock(JfkDataSourceHandler.Transactional.class);
         when(firstWriter.getMetaId()).thenReturn(first.getMetaId());
         when(firstWriter.transactionLockKeys(first))
-            .thenReturn(List.of(firstMedicationKey, firstMonitoringKey, firstReportKey));
+            .thenReturn(List.of(firstMedicationKey, firstMonitoringKey));
         when(firstWriter.prepare(first)).thenAnswer(invocation -> {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
             assertThat(patientMonMetaService.listPatientMonitoringGroups(
@@ -189,8 +184,6 @@ class JfkDataServiceTransactionTests extends TestsBase {
                 assertThat(countRows(laterMedicationKey)).isOne();
                 assertThat(countRows(firstMonitoringKey)).isOne();
                 assertThat(countRows(laterMonitoringKey)).isOne();
-                assertThat(countRows(firstReportKey)).isOne();
-                assertThat(countRows(laterReportKey)).isOne();
                 return new Pair<>(ReturnCode.getDefaultInstance(), first);
             };
             return execute;
@@ -200,7 +193,7 @@ class JfkDataServiceTransactionTests extends TestsBase {
         when(laterWriter.getMetaId()).thenReturn(later.getMetaId());
         when(laterWriter.monitoringGroupPatientId(later)).thenReturn(laterPid);
         when(laterWriter.transactionLockKeys(later))
-            .thenReturn(List.of(laterMedicationKey, laterMonitoringKey, laterReportKey));
+            .thenReturn(List.of(laterMedicationKey, laterMonitoringKey));
         when(laterWriter.handleWithPatientMonitoringGroupLock(later)).thenAnswer(invocation -> {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
             assertThat(patientMonMetaService.listPatientMonitoringGroupsWithLock(
@@ -239,8 +232,6 @@ class JfkDataServiceTransactionTests extends TestsBase {
         assertThat(countRows(laterMedicationKey)).isEqualTo(failBatch ? 0 : 1);
         assertThat(countRows(firstMonitoringKey)).isEqualTo(failBatch ? 0 : 1);
         assertThat(countRows(laterMonitoringKey)).isEqualTo(failBatch ? 0 : 1);
-        assertThat(countRows(firstReportKey)).isEqualTo(failBatch ? 0 : 1);
-        assertThat(countRows(laterReportKey)).isEqualTo(failBatch ? 0 : 1);
     }
 
     private long createPatientWithBalanceGroup(String deptId) {
@@ -269,7 +260,8 @@ class JfkDataServiceTransactionTests extends TestsBase {
     private JfkDataService service(JfkDataSourceHandler... handlers) {
         JfkDataSourceSupport support = mock(JfkDataSourceSupport.class);
         when(support.getStatusMsgList()).thenReturn(List.of("ok"));
-        return new JfkDataService(support, List.of(handlers), transactionManager, lockExecutor);
+        return new JfkDataService(support, List.of(handlers), transactionManager, lockExecutor,
+            mock(NursingReportReader.class));
     }
 
     private int countRows(String key) {

@@ -26,7 +26,6 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkFieldDataPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
@@ -36,19 +35,19 @@ import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.JfkPdfUtils;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.PdfFontSet;
+import com.jingyicare.jingyi_icis_engine.service.reports.common.ReportObservationValue;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
-import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
-import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 
 @Component
 @Slf4j
 public class PatientNonHourlyMonitoringRecordsDataSourceHandler
     extends AbstractJfkDataSourceHandler
-    implements JfkDataSourceHandler.WithPatientMonitoringGroups {
+    implements JfkDataSourceHandler.WithPatientMonitoringGroups,
+        JfkDataSourceHandler.WithSnapshot {
     public PatientNonHourlyMonitoringRecordsDataSourceHandler(
         JfkDataSourceSupport support,
         PatientMonitoringRecordRepository monitoringRecordRepo,
@@ -76,7 +75,7 @@ public class PatientNonHourlyMonitoringRecordsDataSourceHandler
 
     @Override
     public Pair<ReturnCode, JfkDataSourcePB> handle(JfkDataSourcePB input) {
-        return handle(input, false);
+        return handleWithSnapshot(input, null, false);
     }
 
     @Override
@@ -89,11 +88,12 @@ public class PatientNonHourlyMonitoringRecordsDataSourceHandler
     public Pair<ReturnCode, JfkDataSourcePB> handleWithPatientMonitoringGroupLock(
         JfkDataSourcePB input
     ) {
-        return handle(input, true);
+        return handleWithSnapshot(input, null, true);
     }
 
-    private Pair<ReturnCode, JfkDataSourcePB> handle(
-        JfkDataSourcePB input, boolean hasPatientMonitoringGroupLock
+    @Override
+    public Pair<ReturnCode, JfkDataSourcePB> handleWithSnapshot(
+        JfkDataSourcePB input, CompactReportDay day, boolean hasPatientMonitoringGroupLock
     ) {
         Long pid = monitoringGroupPatientId(input);
         String requestDeptId = getDeptIdInput(input, FIELD_DEPT_ID);
@@ -127,10 +127,11 @@ public class PatientNonHourlyMonitoringRecordsDataSourceHandler
             );
         }
 
-        List<PatientMonitoringRecord> nonHourlyRecords = monitoringRecordRepo
-            .findByPidAndEffectiveTimeRange(pid, window.monitoringStartUtc(), window
-                .monitoringEndUtc())
-            .stream()
+        List<PatientMonitoringRecord> records = day == null
+            ? monitoringRecordRepo.findByPidAndEffectiveTimeRange(
+                pid, window.monitoringStartUtc(), window.monitoringEndUtc())
+            : day.observations(pid, deptId, window);
+        List<PatientMonitoringRecord> nonHourlyRecords = records.stream()
             .filter(record -> record.getEffectiveTime() != null)
             .filter(record -> !isStrictHour(record.getEffectiveTime()))
             .toList();
@@ -147,7 +148,10 @@ public class PatientNonHourlyMonitoringRecordsDataSourceHandler
         }
 
         Map<String, MonitoringParamPB> paramMap = deptMonMetaReader.getMonitoringParams(deptId);
-        List<MonitoringGroupBetaPB> groups = hasPatientMonitoringGroupLock
+        List<MonitoringGroupBetaPB> groups = day != null
+            ? patientMonMetaService.reportGroups(pid, deptId, MonEnums.GROUP_TYPE_MONITORING,
+                List.of())
+            : hasPatientMonitoringGroupLock
             ? patientMonMetaService.listPatientMonitoringGroupsWithLock(
                 pid, deptId, MonEnums.GROUP_TYPE_MONITORING, List.of(), account.autoAcctId())
             : patientMonMetaService.listPatientMonitoringGroups(
@@ -216,7 +220,9 @@ public class PatientNonHourlyMonitoringRecordsDataSourceHandler
                     );
                     continue;
                 }
-                String value = displayValue(record, param);
+                String value = appendUnit(
+                    ReportObservationValue.recordedText(record, param.getValueMeta()),
+                    param.getValueMeta().getUnit());
                 if (StrUtils.isBlank(value)) {
                     continue;
                 }
@@ -287,23 +293,6 @@ public class PatientNonHourlyMonitoringRecordsDataSourceHandler
             && effectiveTime.getMinute() == 0
             && effectiveTime.getSecond() == 0
             && effectiveTime.getNano() == 0;
-    }
-
-    private String displayValue(PatientMonitoringRecord record, MonitoringParamPB param) {
-        String value;
-        if (!StrUtils.isBlank(record.getParamValueStr())) {
-            value = record.getParamValueStr();
-        } else if (StrUtils.isBlank(record.getParamValue())) {
-            return "";
-        } else {
-            MonitoringValuePB monitoringValue = ProtoUtils.decodeMonitoringValue(record.getParamValue());
-            if (monitoringValue == null) {
-                return "";
-            }
-            value = ValueMetaUtils.extractAndFormatParamValue(
-                monitoringValue.getValue(), monitoringValue.getValuesList(), param.getValueMeta());
-        }
-        return appendUnit(value, param.getValueMeta().getUnit());
     }
 
     private String appendUnit(String value, String unit) {

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.LocalDateTime;
@@ -14,12 +15,34 @@ import org.junit.jupiter.api.Test;
 import com.jingyicare.jingyi_icis_engine.entity.tubes.PatientTubeRecord;
 import com.jingyicare.jingyi_icis_engine.entity.tubes.TubeType;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
+import com.jingyicare.jingyi_icis_engine.proto.IcisTubeViews.PatientTubeRecordPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientTubeDayEntryPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisTube.TubePB;
 import com.jingyicare.jingyi_icis_engine.repository.tubes.PatientTubeRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.tubes.TubeTypeRepository;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader.DrainageParam;
 
 class PatientDrainageReaderTests {
+    @Test
+    void snapshotDeduplicatesSegmentsAndPreservesRootNameAtRemovalBoundary() {
+        when(typeRepository.findByIdInAndIsDeletedFalse(anyList()))
+            .thenReturn(List.of(type(DRAINAGE_TYPE_ID, DRAINAGE_TYPE)));
+        PatientSnapshotPB day = PatientSnapshotPB.newBuilder().setPid(PATIENT_ID)
+            .addTubeRecords(PatientTubeDayEntryPB.newBuilder()
+                .setRootTubeRecordId(10).setRootTubeName("Alpha")
+                .setRecord(PatientTubeRecordPB.newBuilder()
+                    .setPatientTubeRecordId(11).setTubeTypeId(DRAINAGE_TYPE_ID)
+                    .setTubeName("Beta").setInsertedAtIso8601("2026-12-09T23:00Z")
+                    .setRemovedAtIso8601("2026-12-10T00:00Z"))).build();
+        assertThat(reader.listSegments(List.of(day, day), START_UTC, END_UTC)).hasSize(1);
+        assertThat(reader.listParams(List.of(day, day), START_UTC, END_UTC))
+            .containsExactly(new DrainageParam("tube_ylg_Alpha", "Alpha"));
+        assertThat(reader.listParamCodes(List.of(day), START_UTC.plusSeconds(1), END_UTC))
+            .isEmpty();
+        verifyNoInteractions(recordRepository);
+    }
+
     @Test
     void listParamsUsesRootNameAndReturnsUniqueParamsSortedByCode() {
         PatientTubeRecord root = record(10L, 10L, DRAINAGE_TYPE_ID, "Zeta");

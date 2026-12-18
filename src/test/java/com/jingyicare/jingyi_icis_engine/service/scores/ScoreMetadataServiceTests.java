@@ -54,9 +54,9 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.PatientRecordWriter;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
-import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule.Kind;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
@@ -90,8 +90,7 @@ class ScoreMetadataServiceTests extends TestsBase {
             ((StringBuilder) invocation.getArgument(2)).append("15分");
             return StatusCode.OK;
         });
-        invalidation = mock(PatientNursingReportInvalidationService.class,
-            delegatesTo(realInvalidation));
+        scoreSnapshots = mock(SnapshotService.class, delegatesTo(snapshots));
         service = createService(jdbc);
     }
 
@@ -109,8 +108,8 @@ class ScoreMetadataServiceTests extends TestsBase {
         when(params.findGlobalParam(PARAM)).thenReturn(Optional.of(
             MonitoringParam.builder().code(PARAM).uiModalCode("gcs_modal").build()));
         checkedPatients = mock(PatientReader.class, delegatesTo(patients));
-        return new ScoreService(config, metadata, calculator, users, checkedPatients, invalidation,
-            scores, params, recordWriter, reader, snapshots, executor, scoreJdbc);
+        return new ScoreService(config, metadata, calculator, users, checkedPatients,
+            scores, params, recordWriter, reader, scoreSnapshots, executor, scoreJdbc);
     }
 
     @AfterEach
@@ -314,11 +313,14 @@ class ScoreMetadataServiceTests extends TestsBase {
         List<LocalDate> oldDates = dates(TIME);
         assertThat(snapshots.get(PID, oldDates, false).getFirst().getCode())
             .isEqualTo(StatusCode.OK_VALUE);
+        assertThat(snapshot(TIME).getScoreRecordFactsList()).singleElement()
+            .satisfies(fact -> assertThat(fact.getId()).isEqualTo(id));
         assertThat(snapshot(TIME).getObservation().getRecordList())
             .extracting(MonitoringRecordFactPB::getRecordId).containsExactly(linked(TIME).getId());
         clearModuleMarks(TIME);
-        clearInvocations(invalidation);
         LocalDateTime moved = TIME.plusDays(2);
+        assertThat(snapshots.get(PID, dates(moved), false).getSecond())
+            .isNotEmpty().allSatisfy(day -> assertThat(day.getScoreRecordFactsList()).isEmpty());
         assertThat(write("UPDATE", request(moved).toBuilder().setId(id).build()))
             .isEqualTo(StatusCode.OK_VALUE);
         assertThat(scores.findByPidAndScoreGroupCodeAndEffectiveTimeAndIsDeletedFalse(
@@ -330,7 +332,7 @@ class ScoreMetadataServiceTests extends TestsBase {
         assertThat(linked(moved).getSource()).isEqualTo("score:" + id);
         List<String> keys = patientLockKeys();
         assertThat(keys).contains(LockKeys.patientScore(PID, CODE, TIME),
-            LockKeys.patientScore(PID, CODE, moved), LockKeys.patientNursingReport(PID));
+            LockKeys.patientScore(PID, CODE, moved));
         assertThat(keys).filteredOn(key -> key.startsWith("patient_monitoring_record:"))
             .containsExactly(LockKeys.patientMonitoringRecord(PID));
         assertThat(keys).filteredOn(key -> key.startsWith("patient_snapshot:"))
@@ -339,16 +341,21 @@ class ScoreMetadataServiceTests extends TestsBase {
         assertMarked(moved);
         assertThat(snapshot(TIME).getObservationLmaIso8601()).isNotBlank();
         assertThat(snapshot(moved).getObservationLmaIso8601()).isNotBlank();
-        verify(invalidation).invalidateMonitoringTimes(
-            eq(PID), eq(DEPT), eq(List.of(TIME, moved)), any());
         assertThat(snapshots.get(PID, oldDates, false).getSecond())
             .allSatisfy(snapshot -> {
                 assertThat(snapshot.getScoreGroupsList()).isEmpty();
+                assertThat(snapshot.getScoreRecordFactsList()).isEmpty();
                 assertThat(snapshot.getObservation().getRecordList()).isEmpty();
             });
         assertThat(snapshots.get(PID, dates(moved), false).getSecond())
             .anySatisfy(snapshot -> assertThat(snapshot.getScoreGroupsList())
                 .extracting(ScoreGroupPB::getId).contains(id));
+        assertThat(snapshot(moved).getScoreRecordFactsList()).singleElement().satisfies(fact -> {
+            assertThat(fact.getId()).isEqualTo(id);
+            assertThat(fact.getScoreStr()).isEqualTo("15分");
+            assertThat(fact.getEffectiveTimeUtcIso8601())
+                .isEqualTo(TimeUtils.toIso8601StringWithNanos(moved, "UTC"));
+        });
         assertThat(snapshot(moved).getObservation().getRecordList())
             .extracting(MonitoringRecordFactPB::getRecordId).containsExactly(linked(moved).getId());
     }
@@ -404,6 +411,8 @@ class ScoreMetadataServiceTests extends TestsBase {
     void bothDeleteRequestsRemoveOwnedObservationAndMarkBothSnapshots(boolean byMonitoring) {
         assertThat(write("ADD", request(TIME))).isEqualTo(StatusCode.OK_VALUE);
         long id = active(TIME).getId();
+        assertThat(snapshots.get(PID, dates(TIME), false).getSecond())
+            .anySatisfy(day -> assertThat(day.getScoreRecordFactsCount()).isOne());
         clearModuleMarks(TIME);
         assertThat(delete(id, byMonitoring)).isEqualTo(StatusCode.OK_VALUE);
         assertMarked(TIME);
@@ -418,6 +427,7 @@ class ScoreMetadataServiceTests extends TestsBase {
         assertThat(snapshots.get(PID, dates(TIME), false).getSecond())
             .allSatisfy(snapshot -> {
                 assertThat(snapshot.getScoreGroupsList()).isEmpty();
+                assertThat(snapshot.getScoreRecordFactsList()).isEmpty();
                 assertThat(snapshot.getObservation().getRecordList()).isEmpty();
             });
     }
@@ -480,13 +490,14 @@ class ScoreMetadataServiceTests extends TestsBase {
     void concurrentDeletesFromBothPagesInvalidateOnce() throws Exception {
         assertThat(write("ADD", request(TIME))).isEqualTo(StatusCode.OK_VALUE);
         long id = active(TIME).getId();
-        clearInvocations(invalidation);
+        clearInvocations(scoreSnapshots);
+        clearModuleMarks(TIME);
         CountDownLatch locked = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         ExecutorService pool = Executors.newFixedThreadPool(3);
         try {
             Future<?> holder = pool.submit(() -> executor.execute(
-                List.of(LockKeys.patientNursingReport(PID)), () -> {
+                List.of(LockKeys.patientSnapshot(PID)), () -> {
                     locked.countDown();
                     await(release);
                     return null;
@@ -496,6 +507,7 @@ class ScoreMetadataServiceTests extends TestsBase {
             Future<Integer> second = pool.submit(() -> delete(id, false));
             assertTrue(waitForBlocked(2));
             assertThat(active(TIME).getIsDeleted()).isFalse();
+            assertThat(snapshot(TIME).getScoreGroupLmaIso8601()).isEmpty();
             release.countDown();
             holder.get(15, TimeUnit.SECONDS);
             assertThat(List.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS)))
@@ -505,8 +517,7 @@ class ScoreMetadataServiceTests extends TestsBase {
             assertThat(deleted.getDeletedBy()).isEqualTo("123");
             assertThat(monitoring.findByPidAndIsDeletedFalse(PID)).isEmpty();
             assertThat(count("patient_monitoring_records")).isEqualTo(1);
-            verify(invalidation).invalidateMonitoringTimes(
-                eq(PID), eq(DEPT), eq(List.of(TIME)), any());
+            verify(scoreSnapshots).markModified(eq(Kind.SCORE_GROUP), any(), any());
             assertMarked(TIME);
         } finally {
             release.countDown();
@@ -571,7 +582,6 @@ class ScoreMetadataServiceTests extends TestsBase {
         LocalDate oldDate = TIME.toLocalDate();
         LocalDate newDate = oldDate.minusDays(1);
         String oldVersion = snapshotVersion();
-        clearInvocations(invalidation);
         CountDownLatch locked = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         ExecutorService pool = Executors.newFixedThreadPool(2);
@@ -617,8 +627,6 @@ class ScoreMetadataServiceTests extends TestsBase {
             assertThat(jdbc.queryForObject("""
                 SELECT COUNT(*) FROM app_transaction_locks WHERE resource_key = ?
                 """, Integer.class, LockKeys.patientSnapshot(PID))).isEqualTo(1);
-            verify(invalidation).invalidateMonitoringTimes(
-                eq(PID), eq(targetDept), eq(List.of(TIME)), any());
             assertThat(snapshots.get(PID, List.of(newDate), false).getSecond())
                 .allSatisfy(snapshot -> assertThat(snapshot.getScoreGroupsList()).isEmpty());
         } finally {
@@ -630,19 +638,19 @@ class ScoreMetadataServiceTests extends TestsBase {
 
     @ParameterizedTest
     @ValueSource(strings = {"ADD", "UPDATE", "UPSERT", "DELETE"})
-    void lateFailureRollsBackScoresMonitoringSnapshotsAndReports(String mode) {
+    void lateFailureRollsBackScoresMonitoringAndSnapshots(String mode) {
         if (!mode.equals("ADD")) {
             assertThat(write("ADD", request(TIME))).isEqualTo(StatusCode.OK_VALUE);
         }
         List<PatientScore> beforeScores = scores.findByPidAndIsDeletedFalse(PID);
         List<PatientMonitoringRecord> beforeMonitoring = monitoring.findByPidAndIsDeletedFalse(PID);
+        clearInvocations(scoreSnapshots);
         String beforeSnapshot = snapshotVersion();
-        String beforeReport = reportVersions();
         doAnswer(invocation -> {
-            realInvalidation.invalidateMonitoringTimes(invocation.getArgument(0),
-                invocation.getArgument(1), invocation.getArgument(2), invocation.getArgument(3));
+            snapshots.markModified(invocation.getArgument(0), invocation.getArgument(1),
+                invocation.getArgument(2));
             throw new IllegalStateException("测试联写后失败");
-        }).when(invalidation).invalidateMonitoringTimes(anyLong(), any(), any(), any());
+        }).when(scoreSnapshots).markModified(eq(Kind.SCORE_GROUP), any(), any());
         int result;
         if (mode.equals("DELETE")) {
             result = delete(beforeScores.get(0).getId(), true);
@@ -654,12 +662,10 @@ class ScoreMetadataServiceTests extends TestsBase {
             result = write(mode, request);
         }
         assertThat(result).isEqualTo(StatusCode.INTERNAL_EXCEPTION_VALUE);
-        verify(invalidation, atLeastOnce())
-            .invalidateMonitoringTimes(anyLong(), any(), any(), any());
+        verify(scoreSnapshots).markModified(eq(Kind.SCORE_GROUP), any(), any());
         assertThat(scores.findByPidAndIsDeletedFalse(PID)).isEqualTo(beforeScores);
         assertThat(monitoring.findByPidAndIsDeletedFalse(PID)).isEqualTo(beforeMonitoring);
         assertThat(snapshotVersion()).isEqualTo(beforeSnapshot);
-        assertThat(reportVersions()).isEqualTo(beforeReport);
         assertThat(monitoring.findByPidAndIsDeletedTrue(PID)).isEmpty();
     }
 
@@ -678,7 +684,6 @@ class ScoreMetadataServiceTests extends TestsBase {
         assertThat(count("patient_scores")).isEqualTo(mode.equals("UPDATE") ? 1 : 0);
         if (mode.equals("UPDATE")) assertThat(active(TIME).getScoreStr()).isEqualTo("历史15分");
         assertThat(count("patient_monitoring_records")).isZero();
-        assertThat(count("patient_nursing_reports")).isZero();
         assertThat(count("patient_snapshots")).isZero();
     }
 
@@ -693,7 +698,7 @@ class ScoreMetadataServiceTests extends TestsBase {
         assertThat(snapshotVersion()).isEqualTo(version);
         assertThat(linked(TIME).getId()).isEqualTo(monitoringId);
         assertThat(count("patient_monitoring_records")).isEqualTo(1);
-        verify(invalidation).invalidateMonitoringTimes(anyLong(), any(), any(), any());
+        verify(scoreSnapshots).markModified(eq(Kind.SCORE_GROUP), any(), any());
     }
 
     @Test
@@ -819,6 +824,30 @@ class ScoreMetadataServiceTests extends TestsBase {
         assertThat(reader.getRecords(PID, window.monitoringEndUtc(),
             window.monitoringEndUtc().plusDays(1))).extracting(ScoreGroupPB::getId)
             .containsExactly(next.getId());
+    }
+
+    @Test
+    void olderScoreSnapshotsRecoverOriginalTimeAndTextOnce() {
+        LocalDateTime time = TIME.plusSeconds(32).plusNanos(123_000);
+        PatientScore row = seed(time, CODE);
+        LocalDate day = dates(time).getFirst();
+        PatientSnapshotPB fresh = snapshots.get(PID, List.of(day), true).getSecond().getFirst();
+        PatientSnapshotPB legacy = fresh.toBuilder().clearScoreRecordFacts().build();
+        jdbc.update("""
+            UPDATE patient_snapshots SET payload = ? WHERE pid = ? AND statistics_date = ?
+            """, ProtoUtils.encodePatientSnapshot(legacy), PID, day);
+        PatientSnapshotPB restored = snapshots.get(PID, List.of(day), false).getSecond().getFirst();
+        assertThat(restored.getScoreGroupsList()).isEqualTo(legacy.getScoreGroupsList());
+        assertThat(restored.getScoreRecordFactsList()).singleElement().satisfies(fact -> {
+            assertThat(fact.getId()).isEqualTo(row.getId());
+            assertThat(fact.getCode()).isEqualTo(CODE);
+            assertThat(fact.getScoreStr()).isEqualTo("历史15分");
+            assertThat(fact.getEffectiveTimeUtcIso8601())
+                .isEqualTo(TimeUtils.toIso8601StringWithNanos(time, "UTC"));
+        });
+        String version = snapshotVersion();
+        assertThat(snapshots.get(PID, List.of(day), false).getSecond()).containsExactly(restored);
+        assertThat(snapshotVersion()).isEqualTo(version);
     }
 
     @Test
@@ -1107,7 +1136,7 @@ class ScoreMetadataServiceTests extends TestsBase {
         assertThat(linked(TIME).getParamValueStr()).isEqualTo("15分");
         assertThat(patientLockKeys())
             .contains(LockKeys.patientScore(PID, CODE, TIME),
-                LockKeys.patientMonitoringRecord(PID), LockKeys.patientNursingReport(PID))
+                LockKeys.patientMonitoringRecord(PID), LockKeys.patientSnapshot(PID))
             .doesNotContain(LockKeys.patientScore(PID, CODE, oldTime));
     }
 
@@ -1229,12 +1258,6 @@ class ScoreMetadataServiceTests extends TestsBase {
             """, String.class, PID));
     }
 
-    private String reportVersions() {
-        return String.join(",", jdbc.queryForList("""
-            SELECT xmin::text FROM patient_nursing_reports WHERE pid = ? ORDER BY id
-            """, String.class, PID));
-    }
-
     private int count(String table) {
         return jdbc.queryForObject("SELECT COUNT(*) FROM " + table + " WHERE pid = ?",
             Integer.class, PID);
@@ -1267,9 +1290,9 @@ class ScoreMetadataServiceTests extends TestsBase {
     private List<String> patientLockKeys() {
         return jdbc.queryForList("""
             SELECT resource_key FROM app_transaction_locks
-            WHERE resource_key LIKE ? OR resource_key IN (?, ?, ?)
+            WHERE resource_key LIKE ? OR resource_key IN (?, ?)
             """, String.class, "%:" + PID + ":%", LockKeys.patientMonitoringRecord(PID),
-            LockKeys.patientNursingReport(PID), LockKeys.patientSnapshot(PID));
+            LockKeys.patientSnapshot(PID));
     }
 
     private void clean() {
@@ -1278,16 +1301,16 @@ class ScoreMetadataServiceTests extends TestsBase {
         jdbc.execute("ALTER TABLE patient_snapshots DROP CONSTRAINT IF EXISTS "
             + "score_tests_snapshot_fail");
         for (String table : List.of("patient_scores", "patient_monitoring_records",
-            "patient_snapshots", "patient_nursing_reports", "patient_records")) {
+            "patient_snapshots", "patient_records")) {
             jdbc.update("DELETE FROM " + table + " WHERE "
                 + (table.equals("patient_records") ? "id" : "pid") + " = ?", PID);
         }
         jdbc.execute("DROP INDEX IF EXISTS score_tests_score_unique");
         jdbc.execute("DROP INDEX IF EXISTS score_tests_monitor_unique");
         jdbc.update("DELETE FROM app_transaction_locks "
-            + "WHERE resource_key LIKE ? OR resource_key IN (?, ?, ?)",
+            + "WHERE resource_key LIKE ? OR resource_key IN (?, ?)",
             "%:" + PID + ":%", LockKeys.patientMonitoringRecord(PID),
-            LockKeys.patientNursingReport(PID), LockKeys.patientSnapshot(PID));
+            LockKeys.patientSnapshot(PID));
     }
 
     private static final long PID = 9_620_041L;
@@ -1298,14 +1321,13 @@ class ScoreMetadataServiceTests extends TestsBase {
     private UserQuery users;
     private ScoreCalculator calculator;
     private PatientReader checkedPatients;
-    private PatientNursingReportInvalidationService invalidation;
+    private SnapshotService scoreSnapshots;
     private ScoreService service;
     @Autowired private ConfigProtoService protoService;
     @Autowired private PatientReader patients;
     @Autowired private PatientScoreRepository scores;
     @Autowired private PatientMonitoringRecordRepository monitoring;
     @Autowired private PatientRecordWriter recordWriter;
-    @Autowired private PatientNursingReportInvalidationService realInvalidation;
     @Autowired private ScoreReader reader;
     @Autowired private SnapshotService snapshots;
     @Autowired private StatsDayWindowResolver resolver;

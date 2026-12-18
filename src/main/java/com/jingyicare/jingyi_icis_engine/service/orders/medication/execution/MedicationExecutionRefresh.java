@@ -22,13 +22,10 @@ import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationOrderGroup
 import com.jingyicare.jingyi_icis_engine.entity.medications.RouteDetails;
 import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.FluidIntakePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosageGroupPB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedicationIntake.IntakeRefreshPB;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.*;
-import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
-import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 @Service
@@ -39,14 +36,14 @@ public class MedicationExecutionRefresh {
         MedicationExecutionRecordStatRepository exeRecordStatRepo,
         MedicationIntakeService intakeService,
         MedicationIntakeRefreshService intakeRefreshService,
-        PatientNursingReportInvalidationService reportInvalidation,
+        MedicationSnapshotChanges snapshotChanges,
         LockExecutor lockExecutor
     ) {
         this.executionStore = executionStore;
         this.exeRecordStatRepo = exeRecordStatRepo;
         this.intakeService = intakeService;
         this.intakeRefreshService = intakeRefreshService;
-        this.reportInvalidation = reportInvalidation;
+        this.snapshotChanges = snapshotChanges;
         this.lockExecutor = lockExecutor;
     }
 
@@ -72,12 +69,14 @@ public class MedicationExecutionRefresh {
 
                 stage = "派生事务";
                 long patientId = change.orderGroup().getPatientId();
-                lockExecutor.execute(List.of(LockKeys.medicationOrderGroup(patientId),
-                    LockKeys.patientMonitoringRecord(patientId),
-                    LockKeys.patientNursingReport(patientId)), () -> {
-                        refreshLocked(change, intakeRefresh);
-                        return null;
-                    });
+                List<String> keys = new ArrayList<>(List.of(
+                    LockKeys.medicationOrderGroup(patientId),
+                    LockKeys.patientMonitoringRecord(patientId)));
+                if (completionChanged(change)) keys.add(LockKeys.patientSnapshot(patientId));
+                lockExecutor.execute(keys, () -> {
+                    refreshLocked(change, intakeRefresh);
+                    return null;
+                });
             } catch (RuntimeException e) {
                 logRefreshFailure(change, plan, calcTimeUtc, stage, e);
             }
@@ -112,25 +111,14 @@ public class MedicationExecutionRefresh {
     ) {
         // 锁内读取计算时点，避免较早准备、较晚执行的刷新覆盖新汇总。
         LocalDateTime calcTimeUtc = TimeUtils.getNowUtc();
-        boolean completionChanged = endsWithCompletion(change.oldActions())
-            || endsWithCompletion(change.newActions());
-        if (completionChanged) {
+        if (completionChanged(change)) {
             List<MedicationExecutionAction> actions =
                 executionStore.getExeActions(change.record().getId());
             actions.sort(Comparator.comparing(MedicationExecutionAction::getId));
             rebuildExeRecordStats(change, actions, calcTimeUtc);
         }
-        intakeRefresh.ifPresent(prepared -> {
-            intakeRefreshService.refreshIntake(prepared, calcTimeUtc);
-            // 统计日由入量计划一次解析，锁内统一标记现有护理单失效。
-            IntakeRefreshPB refresh = prepared.refresh();
-            List<LocalDateTime> dayMidnightsUtc = prepared.days().stream()
-                .map(StatsDayWindow::dayMidnightUtc)
-                .distinct()
-                .toList();
-            reportInvalidation.invalidateDays(
-                refresh.getPatientId(), dayMidnightsUtc, TimeUtils.getNowUtc());
-        });
+        intakeRefresh.ifPresent(prepared ->
+            intakeRefreshService.refreshIntake(prepared, calcTimeUtc));
     }
 
     private void rebuildExeRecordStats(
@@ -141,6 +129,10 @@ public class MedicationExecutionRefresh {
             .stream()
             .filter(stat -> !stat.getStatsTime().isAfter(calcTimeUtc))
             .toList();
+        // 主事务和派生事务之间可能已读过快照，也可能有更新的动作已提交。
+        // 按锁内实际删除、覆盖及新增的小时标记，不能沿用发起此次刷新的执行起止时间。
+        long pid = change.orderGroup().getPatientId();
+        snapshotChanges.markStoredHoursChanged(pid, existing);
         if (!endsWithCompletion(actions) || actions.getLast().getCreatedAt().isAfter(calcTimeUtc)) {
             // 撤销原完成统计，后续按出入量查询的时点从动作恢复。
             exeRecordStatRepo.deleteAll(existing);
@@ -183,6 +175,11 @@ public class MedicationExecutionRefresh {
             last.setRemainMl(fluidIntake.getRemainingIntake().getMl());
         }
         exeRecordStatRepo.saveAll(stats);
+        snapshotChanges.markStoredHoursChanged(pid, stats);
+    }
+
+    private static boolean completionChanged(ExecutionChange change) {
+        return endsWithCompletion(change.oldActions()) || endsWithCompletion(change.newActions());
     }
 
     private static boolean endsWithCompletion(List<MedicationExecutionAction> actions) {
@@ -203,6 +200,6 @@ public class MedicationExecutionRefresh {
     private final MedicationExecutionRecordStatRepository exeRecordStatRepo;
     private final MedicationIntakeService intakeService;
     private final MedicationIntakeRefreshService intakeRefreshService;
-    private final PatientNursingReportInvalidationService reportInvalidation;
+    private final MedicationSnapshotChanges snapshotChanges;
     private final LockExecutor lockExecutor;
 }

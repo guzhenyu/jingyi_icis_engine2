@@ -27,7 +27,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
-import com.jingyicare.jingyi_icis_engine.entity.reports.PatientNursingReport;
 import com.jingyicare.jingyi_icis_engine.entity.users.RbacDepartment;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddPatientMonitoringRecordReq;
@@ -38,7 +37,6 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.UpdatePatientMonitorin
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
-import com.jingyicare.jingyi_icis_engine.repository.reports.PatientNursingReportRepository;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
@@ -250,32 +248,31 @@ class PatientRecordWriterTests extends TestsBase {
 
     @ParameterizedTest
     @EnumSource(Operation.class)
-    void failedInvalidationRollsBackManualRecordAndHistoryThenAllowsRetry(Operation operation) {
+    void snapshotFailureRollsBackManualRecordAndHistoryThenAllowsRetry(Operation operation) {
         long pid = seedPatient(651L + operation.ordinal());
         long id = seedOriginalIfNeeded(pid, operation);
-        PatientNursingReport report = seedReport(pid);
+        long snapshotId = seedSnapshot(pid);
         List<PatientMonitoringRecord> before = records.findByPidAndIsDeletedFalse(pid);
 
-        // 在 PostgreSQL 实际写回护理单时触发错误，覆盖刷新和提交阶段的失败。
+        // 在 PostgreSQL 写入临床快照标记时触发错误，覆盖刷新和提交阶段的失败。
         jdbc.execute("""
-            ALTER TABLE patient_nursing_reports ADD CONSTRAINT reject_manual_invalidation
-            CHECK (id <> %d OR latest_data_time = last_processed_at)
-            """.formatted(report.getId()));
+            ALTER TABLE patient_snapshots ADD CONSTRAINT reject_manual_snapshot_mark
+            CHECK (id <> %d OR last_modified_at IS NULL)
+            """.formatted(snapshotId));
         try {
             assertThat(write(operation, pid, id, 30))
                 .isEqualTo(StatusCode.INTERNAL_EXCEPTION_VALUE);
         } finally {
             jdbc.execute("""
-                ALTER TABLE patient_nursing_reports DROP CONSTRAINT reject_manual_invalidation
+                ALTER TABLE patient_snapshots DROP CONSTRAINT reject_manual_snapshot_mark
                 """);
         }
         assertThat(records.findByPidAndIsDeletedFalse(pid)).containsExactlyElementsOf(before);
         assertThat(records.findByPidAndIsDeletedTrue(pid)).isEmpty();
-        assertThat(reports.findByPid(pid)).containsExactly(report);
+        assertThat(snapshotModifiedAt(snapshotId)).isNull();
 
         assertThat(write(operation, pid, id, 30)).isEqualTo(StatusCode.OK_VALUE);
-        assertThat(reports.findById(report.getId()).orElseThrow().getLatestDataTime())
-            .isAfter(report.getLatestDataTime());
+        assertThat(snapshotModifiedAt(snapshotId)).isNotNull();
         assertThat(write(operation, pid, id, 30)).isEqualTo(repeatedStatus(operation));
         if (operation == Operation.DELETE) {
             assertThat(records.findByPidAndIsDeletedFalse(pid)).isEmpty();
@@ -299,7 +296,7 @@ class PatientRecordWriterTests extends TestsBase {
     void failedReplacementInsertRestoresOriginalAndReturnsAnError() {
         long pid = seedPatient(663);
         long id = seedOriginalIfNeeded(pid, Operation.UPDATE);
-        PatientNursingReport report = seedReport(pid);
+        long snapshotId = seedSnapshot(pid);
         // 允许原行软删，拒绝随后插入的新版本。
         jdbc.execute("""
             ALTER TABLE patient_monitoring_records ADD CONSTRAINT reject_new_monitoring_version
@@ -316,7 +313,7 @@ class PatientRecordWriterTests extends TestsBase {
         assertSingleValue(pid, 10);
         assertThat(records.findByIdAndIsDeletedFalse(id)).isPresent();
         assertThat(records.findByPidAndIsDeletedTrue(pid)).isEmpty();
-        assertThat(reports.findByPid(pid)).containsExactly(report);
+        assertThat(snapshotModifiedAt(snapshotId)).isNull();
         assertThat(write(Operation.UPDATE, pid, id, 20)).isEqualTo(StatusCode.OK_VALUE);
         assertSingleValue(pid, 20);
     }
@@ -328,17 +325,17 @@ class PatientRecordWriterTests extends TestsBase {
         long pid = seedPatient(654L + next.ordinal());
         long otherPid = seedPatient(657L + next.ordinal());
         long id = seedOriginalIfNeeded(pid, next);
-        PatientNursingReport report = seedReport(pid);
+        long snapshotId = seedSnapshot(pid);
         Operation first = next == Operation.ADD ? Operation.ADD : Operation.UPDATE;
         try (ExecutorService pool = new DelegatingSecurityContextExecutorService(
             Executors.newFixedThreadPool(3))) {
             List<Future<Integer>> requests = transactions.execute(status -> {
-                // 仅锁护理单行，将首个真实写请求停在提交前，观察后续请求实际等待的 SQL。
+                // 仅锁患者日快照行，将首个真实写请求停在提交前，观察后续请求实际等待的 SQL。
                 int holder = jdbc.queryForObject("""
-                    SELECT pg_backend_pid() FROM patient_nursing_reports WHERE id = ? FOR UPDATE
-                    """, Integer.class, report.getId());
+                    SELECT pg_backend_pid() FROM patient_snapshots WHERE id = ? FOR UPDATE
+                    """, Integer.class, snapshotId);
                 Future<Integer> writing = pool.submit(() -> write(first, pid, id, 30));
-                int writer = awaitBlocked(holder, "patient_nursing_reports");
+                int writer = awaitBlocked(holder, "patient_snapshots");
                 Future<Integer> waiting = pool.submit(() -> write(next, pid, id, 40));
                 awaitBlocked(writer, "app_transaction_locks");
                 Future<Integer> other = pool.submit(() -> write(Operation.ADD, otherPid, 0, 50));
@@ -390,10 +387,18 @@ class PatientRecordWriterTests extends TestsBase {
         return records.findByPidAndIsDeletedFalse(pid).getFirst().getId();
     }
 
-    private PatientNursingReport seedReport(long pid) {
-        return reports.save(PatientNursingReport.builder().pid(pid)
-            .effectiveTimeMidnight(TimeUtils.getLocalMidnightUtc(time, config.getZoneId()))
-            .lastProcessedAt(time).latestDataTime(time).build());
+    private long seedSnapshot(long pid) {
+        return jdbc.queryForObject("""
+            INSERT INTO patient_snapshots (pid, statistics_date) VALUES (?, ?)
+            ON CONFLICT (pid, statistics_date) DO UPDATE SET last_modified_at = NULL
+            RETURNING id
+            """, Long.class, pid,
+            TimeUtils.getLocalDateTimeFromUtc(time, config.getZoneId()).toLocalDate());
+    }
+
+    private LocalDateTime snapshotModifiedAt(long id) {
+        return jdbc.queryForObject("SELECT last_modified_at FROM patient_snapshots WHERE id = ?",
+            LocalDateTime.class, id);
     }
 
     private int write(Operation operation, long pid, long id, float value) {
@@ -434,6 +439,5 @@ class PatientRecordWriterTests extends TestsBase {
     @Autowired private RbacDepartmentRepository departments;
     @Autowired private PatientRecordRepository patients;
     @Autowired private PatientMonitoringRecordRepository records;
-    @Autowired private PatientNursingReportRepository reports;
     private LocalDateTime time;
 }

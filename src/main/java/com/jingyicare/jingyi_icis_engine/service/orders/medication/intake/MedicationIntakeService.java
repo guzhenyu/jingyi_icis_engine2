@@ -28,12 +28,14 @@ import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRec
 import com.jingyicare.jingyi_icis_engine.proto.IcisMedicationViews.FluidIntakePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosageGroupPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordFact;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.PatientRecordWriter;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.query.MedicationReportData;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
@@ -218,6 +220,62 @@ public class MedicationIntakeService {
             }
         }
 
+        return projectHours(deptId, range, calcTimeUtc, suppliedExclusions, forNursingReport,
+            recordMap, groupDosageMap, groupRouteCode, recordStatMap, actionMap);
+    }
+
+    public record ReportFacts(
+        List<MonitoringRecordFact> actual, List<MonitoringRecordFact> replacements
+    ) {}
+
+    /** 只从给药快照回放动作，显示分组、药品排除名单和观察精度使用当前科室配置。 */
+    public ReportFacts projectReportIntake(
+        PatientSnapshotPB snapshot, String deptId, RecordTimeRange range,
+        LocalDateTime calcTimeUtc, BalanceExclusions exclusions
+    ) {
+        MedicationReportData data = MedicationReportData.overlapping(snapshot,
+            range.startUtc(), range.endExclusiveUtc());
+        if (data.records().isEmpty()) return new ReportFacts(List.of(), List.of());
+
+        Map<Long, MedicationExecutionRecord> records = new HashMap<>();
+        for (MedicationExecutionRecord record : data.records()) records.put(record.getId(), record);
+        Map<Long, MedicationDosageGroupPB> dosages = new HashMap<>();
+        Map<Long, String> routes = new HashMap<>();
+        data.groups().forEach((id, group) -> {
+            dosages.put(id, ProtoUtils.decodeDosageGroup(group.getMedicationDosageGroup()));
+            routes.put(id, group.getAdministrationRouteCode());
+        });
+        Map<Long, List<MedicationExecutionRecordStat>> stats = new HashMap<>();
+        data.stats().forEach((id, hours) -> {
+            LocalDateTime end = records.get(id).getEndTime();
+            if (end == null || end.isAfter(calcTimeUtc)) return;
+            List<MedicationExecutionRecordStat> actual = hours.stream()
+                .filter(hour -> !hour.getStatsTime().isAfter(calcTimeUtc)).toList();
+            if (!actual.isEmpty()) stats.put(id, actual);
+        });
+        IntakeHours batch = projectHours(deptId, range, calcTimeUtc, exclusions, true,
+            records, dosages, routes, stats, data.actions());
+        Set<String> codes = new HashSet<>();
+        batch.included().forEach(hour -> codes.add(hour.paramCode()));
+        batch.early().forEach(hour -> codes.add(hour.paramCode()));
+        if (codes.isEmpty()) return new ReportFacts(List.of(), List.of());
+        Map<String, MonitoringParamPB> params =
+            deptMonMetaReader.getMonitoringParams(deptId, codes);
+        return new ReportFacts(
+            MedicationIntakeProjection.project(range, params, batch.included()),
+            MedicationIntakeProjection.projectReportChanges(
+                range, params, batch.included(), batch.early()));
+    }
+
+    private IntakeHours projectHours(
+        String deptId, RecordTimeRange range, LocalDateTime calcTimeUtc,
+        BalanceExclusions suppliedExclusions, boolean forNursingReport,
+        Map<Long, MedicationExecutionRecord> recordMap,
+        Map<Long, MedicationDosageGroupPB> groupDosageMap, Map<Long, String> groupRouteCode,
+        Map<Long, List<MedicationExecutionRecordStat>> recordStatMap,
+        Map<Long, List<MedicationExecutionAction>> actionMap
+    ) {
+        LocalDateTime endUtc = range.endExclusiveUtc();
         Map<String, RouteDetails> routeDetailsMap =
             administrationReader.indexRouteDetailsByCode(deptId);
 

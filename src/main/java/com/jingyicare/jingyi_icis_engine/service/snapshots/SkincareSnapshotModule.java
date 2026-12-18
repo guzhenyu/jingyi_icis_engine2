@@ -24,6 +24,12 @@ public final class SkincareSnapshotModule extends MonitoringDayModule<Facts> {
     public String snapshotAt(PatientSnapshotPB data) { return data.getSkincareSaIso8601(); }
 
     @Override
+    public boolean needsRefresh(Context context, PatientSnapshotPB data) {
+        return super.needsRefresh(context, data)
+            || data.getSkincareRecordsList().stream().anyMatch(row -> !row.hasModifiedBy());
+    }
+
+    @Override
     public void markModified(PatientSnapshotPB.Builder data, String time) {
         data.setSkincareLmaIso8601(time);
     }
@@ -36,6 +42,7 @@ public final class SkincareSnapshotModule extends MonitoringDayModule<Facts> {
     @Override
     void replace(PatientSnapshotPB.Builder target, Facts data, String at) {
         target.clearSkincarePlans().addAllSkincarePlans(data.plans())
+            .clearSkincareRecordPlans().addAllSkincareRecordPlans(data.recordPlans())
             .clearSkincareRecords().addAllSkincareRecords(data.records()).setSkincareSaIso8601(at);
     }
 

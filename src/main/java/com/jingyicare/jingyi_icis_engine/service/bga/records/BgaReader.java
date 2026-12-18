@@ -86,22 +86,6 @@ public class BgaReader {
         return new Pair<>(meta, values);
     }
 
-    /** 报表仍需账号解析签名。主表与明细来自同一条 SQL，保留原始时间与原值。 */
-    public record Report(
-        List<PatientBgaRecord> records,
-        Map<Long, List<PatientBgaRecordDetail>> detailsByRecord
-    ) {}
-
-    /** 休宁护理单、紧凑报表按各自的左闭右开时间窗读取。 */
-    public Report readReport(long pid, LocalDateTime start, LocalDateTime end) {
-        return queries.report(pid, start, end, false, BgaMapper::toReport);
-    }
-
-    /** 安徽二院护理单由调用方传入班次起点加一分钟后的闭区间。 */
-    public Report readReportInclusive(long pid, LocalDateTime start, LocalDateTime end) {
-        return queries.report(pid, start, end, true, BgaMapper::toReport);
-    }
-
     /** 每个监测日使用独立的半开窗口，空日也返回空列表，重叠窗口各自保留结果。 */
     public Map<StatsDayWindow, List<PatientBgaRecordPB>> readSnapshots(
         long pid, List<StatsDayWindow> windows

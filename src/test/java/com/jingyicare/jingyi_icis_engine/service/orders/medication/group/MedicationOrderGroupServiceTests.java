@@ -4,6 +4,7 @@ import static com.jingyicare.jingyi_icis_engine.service.orders.medication.Medica
 import static com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.function.Consumer;
@@ -15,11 +16,13 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import com.jingyicare.jingyi_icis_engine.entity.medications.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedOrderGroupSettingsPB.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
@@ -27,6 +30,7 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderRules;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.testutils.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
@@ -867,6 +871,64 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
         });
     }
 
+    @Test
+    void hisDisplayNameChangeMarksOnlyClinicalSnapshotsUsingTheGroupDosage() {
+        PatientRecord patient = PatientTestUtils.newPatientRecord(
+            1104L, ADMISSION_STATUS_ADMITTED, deptId);
+        patient.setId(null);
+        patient.setAdmissionTime(TimeUtils.getLocalTime(2024, 9, 10));
+        patient = patientRecordRepo.save(patient);
+        MedicalOrder order = newOrderWithFrequency(
+            patient, "snapshot_his_display_order", DURATION_LONG_TERM, "freq_code_1");
+        order.setGroupId("snapshot_his_display_group");
+        order.setDose(1.21);
+        medOrdRepo.save(order);
+        MedicationOrderGroup original = syncFromHisWithLocks(patient,
+            medOgSettings.toBuilder().setDoseDecimalPlaces(2).build()).getFirst();
+
+        LocalDate first = LocalDate.of(2024, 9, 11);
+        LocalDate second = first.plusDays(1);
+        for (LocalDate date : List.of(first, second)) {
+            LocalDateTime time = TimeUtils.getUtcFromLocalDateTime(
+                date.atTime(14, 0), configProtoService.getZoneId());
+            MedicationExecutionRecord record = medTestUtils.newMedicationExecutionRecord(
+                original.getId(), original.getGroupId(), patient.getId(), time, time, time,
+                false, null, null, null, true, "route_code_1", "route_name_1", false,
+                "admin", time);
+            // 第二条已指定执行剂量，打印时不再读取医嘱组的展示名称。
+            if (date.equals(second)) {
+                record.setMedicationDosageGroup(original.getMedicationDosageGroup());
+            }
+            long id = executionRecords.save(record).getId();
+            actions.save(MedicationExecutionAction.builder().medicationExecutionRecordId(id)
+                .actionType(ACTION_TYPE_COMPLETE).createdAt(time).createAccountId("admin")
+                .isDeleted(false).build());
+        }
+
+        List<PatientSnapshotPB> cached =
+            snapshots.get(patient.getId(), List.of(first, second), false).getSecond();
+        assertThat(cached).hasSize(2).allSatisfy(day ->
+            assertThat(day.getMedicationReport().getExecution(0).getOrderDosageGroupPb())
+                .isEqualTo(original.getMedicationDosageGroup()));
+        MedicationOrderGroup renamed = syncFromHisWithLocks(patient,
+            medOgSettings.toBuilder().setDoseDecimalPlaces(1).build()).getFirst();
+        assertThat(renamed.getId()).isEqualTo(original.getId());
+        assertThat(renamed.getMedicationDosageGroup())
+            .isNotEqualTo(original.getMedicationDosageGroup());
+        assertThat(jdbc.queryForList("""
+            SELECT statistics_date FROM patient_snapshots
+            WHERE pid = ? AND last_modified_at IS NOT NULL
+            """, LocalDate.class, patient.getId())).containsExactly(first);
+        List<PatientSnapshotPB> stored = jdbc.queryForList("""
+            SELECT payload FROM patient_snapshots WHERE pid = ? ORDER BY statistics_date
+            """, String.class, patient.getId()).stream()
+            .map(ProtoUtils::decodePatientSnapshot).toList();
+        assertThat(stored).hasSize(2).allSatisfy(day ->
+            assertThat(day.hasMedicationReport()).isFalse());
+        assertThat(stored.getLast())
+            .isEqualTo(cached.getLast().toBuilder().clearMedicationReport().build());
+    }
+
     private void initMedOrderGroupSettings() {
         this.medOgSettings = medTestUtils.newMedOrderGroupSettings(
             new ArrayList<>(List.of("西药", "中药")) /*allowedOrderTypes*/,
@@ -996,7 +1058,8 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
 
     private static List<String> hisSyncLocks(long patientId) {
         return List.of(LockKeys.medicationOrderGroup(patientId), LockKeys.medications(),
-            LockKeys.administrationMetadata(), LockKeys.medicationFrequencies());
+            LockKeys.patientSnapshot(patientId), LockKeys.administrationMetadata(),
+            LockKeys.medicationFrequencies());
     }
 
     private static final class RollbackFixture extends RuntimeException {}
@@ -1018,4 +1081,8 @@ public class MedicationOrderGroupServiceTests extends TestsBase {
     private PatientTestUtils patientTestUtils;
     private MedicationTestUtils medTestUtils;
     @Autowired private EntityManager entityManager;
+    @Autowired private JdbcTemplate jdbc;
+    @Autowired private MedicationExecutionActionRepository actions;
+    @Autowired private MedicationExecutionRecordRepository executionRecords;
+    @Autowired private SnapshotService snapshots;
 }

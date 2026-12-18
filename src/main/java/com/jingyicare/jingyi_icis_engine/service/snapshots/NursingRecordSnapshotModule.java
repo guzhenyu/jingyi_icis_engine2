@@ -33,8 +33,16 @@ public class NursingRecordSnapshotModule implements SnapshotModule {
     }
 
     @Override
+    public boolean needsUpgrade(PatientSnapshotPB snapshot) {
+        if (snapshot.getNursingRecordsCount() == 0) return false;
+        // 整日由同一次查询写入。旧版 ISO 时间仅到分钟，无法区分同分钟内的不同记录。
+        String time = snapshot.getNursingRecords(0).getEffectiveTimeIso8601();
+        return time.length() < 19 || time.charAt(16) != ':';
+    }
+
+    @Override
     public void refresh(Context context, PatientSnapshotPB.Builder snapshot) {
-        snapshot.clearNursingRecords().addAllNursingRecords(reader.getRecords(
+        snapshot.clearNursingRecords().addAllNursingRecords(reader.getSnapshotRecords(
             context.pid(), context.window().monitoringStartUtc(),
             context.window().monitoringEndUtc()));
         snapshot.setNursingRecordSaIso8601(

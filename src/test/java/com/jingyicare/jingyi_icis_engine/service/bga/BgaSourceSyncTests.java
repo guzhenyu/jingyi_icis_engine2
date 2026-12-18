@@ -3,7 +3,10 @@ package com.jingyicare.jingyi_icis_engine.service.bga;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -16,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -79,17 +83,11 @@ class BgaSourceSyncTests extends TestsBase {
                 (dept_id, bga_category_id, lis_item_code, is_deleted, modified_at)
             VALUES (?, 2, 'GAS', false, ?)
             """, DEPT, TIME);
-        LocalDateTime midnight = TimeUtils.getLocalMidnightUtc(TIME, config.getZoneId());
         jdbc.update("""
             INSERT INTO balance_stats_shifts
                 (dept_id, start_hour, mon_start_hour, effective_time, modified_at, is_deleted)
             VALUES (?, 0, 0, ?, ?, false)
             """, DEPT, LocalDateTime.of(2024, 1, 1, 0, 0), TIME);
-        jdbc.update("""
-            INSERT INTO patient_nursing_reports
-                (pid, effective_time_midnight, last_processed_at, latest_data_time)
-            VALUES (?, ?, ?, ?)
-            """, pid, midnight, TIME, TIME);
     }
 
     @AfterEach
@@ -104,7 +102,6 @@ class BgaSourceSyncTests extends TestsBase {
         jdbc.update("DELETE FROM patient_lis_results WHERE report_id = ?", REPORT);
         jdbc.update("DELETE FROM patient_lis_items WHERE report_id = ?", REPORT);
         jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", pid);
-        jdbc.update("DELETE FROM patient_nursing_reports WHERE pid = ?", pid);
         jdbc.update("DELETE FROM patient_records WHERE id = ?", pid);
         jdbc.update("DELETE FROM balance_stats_shifts WHERE dept_id = ?", DEPT);
         jdbc.update("DELETE FROM bga_category_mappings WHERE dept_id = ?", DEPT);
@@ -112,8 +109,8 @@ class BgaSourceSyncTests extends TestsBase {
         jdbc.update("DELETE FROM monitoring_params WHERE code IN (?, ?)", PH, LAC);
         jdbc.update("DELETE FROM dept_system_settings WHERE dept_id = ?", DEPT);
         jdbc.update("DELETE FROM rbac_departments WHERE dept_id = ?", DEPT);
-        jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?, ?, ?, ?)",
-            LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid),
+        jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?, ?, ?)",
+            LockKeys.patientSnapshot(pid),
             LockKeys.bgaParam(DEPT), LockKeys.bgaSyncSource(DEPT),
             LockKeys.medicationOrderGroup(pid));
     }
@@ -177,6 +174,38 @@ class BgaSourceSyncTests extends TestsBase {
     }
 
     @Test
+    void crossDaySyncRefreshesBothSnapshotsEvenWhenWithdrawalEmptiesThePage() {
+        select(OBSERVATION);
+        LocalDate day = TimeUtils.getLocalDateTimeFromUtc(TIME, config.getZoneId()).toLocalDate();
+        List<LocalDate> days = List.of(day, day.plusDays(1));
+        LocalDateTime next = TIME.plusDays(1);
+        observe(PH, TIME, single(7.4f), "7.40");
+        observe(PH, next, single(7.3f), "7.30");
+
+        // 让首次同步的修改时间早于第二次快照，避免同秒保守重读掩盖撤回时漏标。
+        LocalDateTime now = next.plusDays(1);
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            clock.when(TimeUtils::getNowUtc).thenReturn(now);
+            assertThat(snapshots.get(pid, days, false).getSecond()).hasSize(2)
+                .allSatisfy(data -> assertThat(data.getBgaRecordsList()).isEmpty());
+            clock.when(TimeUtils::getNowUtc).thenReturn(now.plusSeconds(1));
+            assertThat(syncUntil(next).getRecordCount()).isEqualTo(2);
+            clock.when(TimeUtils::getNowUtc).thenReturn(now.plusSeconds(2));
+            assertThat(snapshots.get(pid, days, false).getSecond())
+                .extracting(data -> data.getBgaRecords(0).getBgaResult(0).getValueStr())
+                .containsExactly("7.40", "7.30");
+
+            jdbc.update("UPDATE patient_monitoring_records SET is_deleted = true WHERE pid = ?",
+                pid);
+            clock.when(TimeUtils::getNowUtc).thenReturn(now.plusSeconds(3));
+            assertThat(syncUntil(next).getRecordCount()).isZero();
+            clock.when(TimeUtils::getNowUtc).thenReturn(now.plusSeconds(4));
+            assertThat(snapshots.get(pid, days, false).getSecond()).hasSize(2)
+                .allSatisfy(data -> assertThat(data.getBgaRecordsList()).isEmpty());
+        }
+    }
+
+    @Test
     void observationMergesHiddenZeroAndLastMicrosecondThenCorrectsAndWithdraws() {
         select(OBSERVATION);
         observe(PH, TIME.plusSeconds(3), single(7.3f), "7.3");
@@ -195,10 +224,9 @@ class BgaSourceSyncTests extends TestsBase {
         assertThat(page.getRecord(0).getBgaResult(1).hasValue()).isTrue();
         assertThat(page.getRecord(0).getBgaResult(1).getValue().getFloatVal()).isZero();
         assertThat(jdbc.queryForObject("""
-            SELECT s.last_modified_at IS NOT NULL AND n.latest_data_time > ?
-            FROM patient_snapshots s JOIN patient_nursing_reports n ON n.pid = s.pid
-            WHERE s.pid = ?
-            """, Boolean.class, TIME, pid)).isTrue();
+            SELECT last_modified_at IS NOT NULL
+            FROM patient_snapshots WHERE pid = ?
+            """, Boolean.class, pid)).isTrue();
         review(page, id);
         LocalDateTime recorded = records.findById(id).orElseThrow().getRecordedAt();
 
@@ -680,13 +708,11 @@ class BgaSourceSyncTests extends TestsBase {
             UNION ALL SELECT jsonb_build_array(d.xmin::text, d)::text
             FROM patient_bga_record_details d JOIN patient_bga_records r ON r.id = d.record_id
             WHERE r.pid = ?
-            UNION ALL SELECT jsonb_build_array(n.xmin::text, n)::text
-            FROM patient_nursing_reports n WHERE n.pid = ?
             UNION ALL SELECT jsonb_build_array(s.xmin::text, s)::text
             FROM patient_snapshots s WHERE s.pid = ?
             UNION ALL SELECT jsonb_build_array(m.xmin::text, m)::text
             FROM patient_monitoring_records m WHERE m.pid = ? ORDER BY 1
-            """, String.class, pid, pid, pid, pid, pid);
+            """, String.class, pid, pid, pid, pid);
     }
 
     @Test

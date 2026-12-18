@@ -2,7 +2,6 @@ syntax = "proto3";
 
 import "config/icis_jfk.proto";
 import "config/icis_report.proto";
-import "config/icis_tube.proto";
 
 package com.jingyicare.jingyi_icis_engine.proto.config;
 
@@ -152,30 +151,4 @@ message TextStylePB {
 
     // 溢出截断时显示的省略符，比如 "..." 或空
     string ellipsis = 16;
-}
-
-message Ah2PageDataPB {
-    repeated Ah2RowBlockPB row_blocks = 1;
-    optional int32 dose_decimal_places = 2;  // 生成用药和鼻饲文本时的剂量精度。
-    string balance_start_utc_iso8601 = 3;  // 缓存使用的出入量统计起点。
-    string balance_end_utc_iso8601 = 4;  // 缓存使用的出入量统计终点。
-    string balance_half_day_end_utc_iso8601 = 5;  // 缓存使用的半日汇总切点。
-    string row_start_utc_iso8601 = 6;  // 缓存使用的正文起点。
-    bytes balance_exclusions_sha256 = 7;  // 规范化药品排除名单的摘要。缺失表示旧缓存。
-    bool bga_rows_by_record = 8;  // 每分钟选取一份完整血气，旧缓存含血气单元格时需重算。
-    TubeStatusListPB tube_status_names = 9;  // 管路维护依赖的 id 和 name。空消息表示已核对且无状态。
-    // 正文中下一次插管或维护的实际时刻。空串表示已核对且没有待生效项，缺失表示旧缓存。
-    optional string next_tube_time_utc_iso8601 = 10;
-}
-
-message Ah2RowBlockPB {
-    string ts_iso8601 = 1;  // 可以为空
-    bool is_summary_row = 2;  // 是否为汇总行
-    repeated string summary = 3;  // 仅 is_summary_row == true 时有效
-    repeated Ah2CodeValPB wrapped_lines_by_param = 4;  // is_summary_row == false 时有效
-}
-
-message Ah2CodeValPB {
-    string code = 1;  // AH2P 的观察项编码
-    repeated string value = 2;
 }

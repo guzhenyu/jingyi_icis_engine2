@@ -18,12 +18,6 @@ public interface PatientTubeRecordRepository extends JpaRepository<PatientTubeRe
     // 你可以根据需求添加其他查询方法，例如按 pid 查询
     List<PatientTubeRecord> findByPid(Long pid);  // 按病人ID查询
 
-    @Query("SELECT ptr FROM PatientTubeRecord ptr " +
-           "JOIN PatientRecord pr ON ptr.pid = pr.id " +
-           "JOIN TubeType tt ON ptr.tubeTypeId = tt.id " +
-           "WHERE pr.id = :pid AND ptr.isDeleted = :isDeleted")
-    List<PatientTubeRecord> findByPidAndIsDeleted(@Param("pid") Long pid, @Param("isDeleted") Boolean isDeleted);
-
     boolean existsByPrevTubeRecordIdAndIsDeletedFalse(Long id);
 
     boolean existsByTubeTypeIdAndIsDeletedFalse(Integer typeId);
@@ -58,6 +52,16 @@ public interface PatientTubeRecordRepository extends JpaRepository<PatientTubeRe
         @Param("queryEnd") LocalDateTime queryEnd);
 
     List<PatientTubeRecord> findByRootTubeRecordIdInAndIsDeletedFalse(List<Long> rootTubeRecordIds);
+
+    // 与 TubeSnapshotQueries 按同一根管分组。旧根管可能未回填自身 ID，
+    // 另保留直接引用当前管名的历史段，避免删除其引用后继续使用旧名称。
+    @Query("""
+        SELECT t FROM PatientTubeRecord t
+        WHERE t.pid = :pid AND t.isDeleted = false AND t.id <> :id
+          AND (coalesce(t.rootTubeRecordId, t.id) = :root OR t.rootTubeRecordId = :id)
+        """)
+    List<PatientTubeRecord> findOtherActiveChainSegments(
+        @Param("pid") long pid, @Param("id") long id, @Param("root") long root);
 
     List<PatientTubeRecord> findByPidAndIsDeletedFalseAndRemovedAtNotNullAndRemovedAtBetween(
         Long pid, LocalDateTime start, LocalDateTime end);

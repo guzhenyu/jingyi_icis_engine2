@@ -26,7 +26,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
-import com.jingyicare.jingyi_icis_engine.entity.reports.PatientNursingReport;
 import com.jingyicare.jingyi_icis_engine.entity.snapshots.PatientSnapshot;
 import com.jingyicare.jingyi_icis_engine.entity.users.RbacDepartment;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
@@ -46,7 +45,6 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
-import com.jingyicare.jingyi_icis_engine.repository.reports.PatientNursingReportRepository;
 import com.jingyicare.jingyi_icis_engine.repository.snapshots.PatientSnapshotRepository;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
@@ -67,7 +65,7 @@ import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
-/** 通过独立提交的业务入口检查源记录、旧护理单与患者快照的事务边界。 */
+/** 通过独立提交的业务入口检查源记录与患者快照的事务边界。 */
 class ObservationSnapshotTests extends TestsBase {
     @BeforeEach
     void admit() {
@@ -87,7 +85,6 @@ class ObservationSnapshotTests extends TestsBase {
             DEPT, SettingsStore.GET_DEPT_MONITORING_SETTINGS);
         jdbc.update("DELETE FROM balance_stats_shifts WHERE dept_id = ?", DEPT);
         jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", pid);
-        jdbc.update("DELETE FROM patient_nursing_reports WHERE pid = ?", pid);
         jdbc.update("DELETE FROM patient_monitoring_time_points WHERE pid = ?", pid);
         jdbc.update("DELETE FROM patient_monitoring_records WHERE pid = ?", pid);
         patients.deleteById(pid);
@@ -124,22 +121,13 @@ class ObservationSnapshotTests extends TestsBase {
         long id = add(time);
         jdbc.update("UPDATE patient_monitoring_records SET dept_id = '99999' WHERE id = ?", id);
         LocalDate yesterday = DAY.minusDays(1);
-        PatientNursingReport before = reports.save(PatientNursingReport.builder().pid(pid)
-            .effectiveTimeMidnight(midnight(yesterday)).lastProcessedAt(time).latestDataTime(time)
-            .build());
-        PatientNursingReport today = seedReport();
+        assertThat(get(yesterday).getObservation().getRecord(0).getRecordId()).isEqualTo(id);
 
         update(id, 12);
-        PatientNursingReport changed = reports.findById(before.getId()).orElseThrow();
-        assertThat(changed.getLatestDataTime()).isAfter(time);
         long replacement = get(yesterday).getObservation().getRecord(0).getRecordId();
-        changed.setLatestDataTime(time);
-        reports.save(changed);
         assertThat(writer.deleteRecord(replacement, "admin").getRt().getCode())
             .isEqualTo(StatusCode.OK_VALUE);
-        assertThat(reports.findById(before.getId()).orElseThrow().getLatestDataTime())
-            .isAfter(time);
-        assertThat(reports.findById(today.getId())).contains(today);
+        assertThat(snapshots.findByPidAndStatisticsDateIn(pid, List.of(DAY))).isEmpty();
         assertThat(get(yesterday).getObservation().getRecordCount()).isZero();
     }
 
@@ -252,11 +240,36 @@ class ObservationSnapshotTests extends TestsBase {
     }
 
     @Test
-    void unchangedValueAndLayoutOnlyEditsLeaveBothCachesAndTheActualRecordIntact() {
+    void missingObservationAuditIsRebuiltForPrintingAndThenReused() {
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            clock.when(TimeUtils::getNowUtc).thenReturn(time.plusHours(1));
+            long id = add(time);
+            clock.when(TimeUtils::getNowUtc).thenReturn(time.plusHours(2));
+            PatientSnapshotPB.Builder legacy = get(DAY).toBuilder();
+            legacy.getObservationBuilder().getRecordBuilder(0)
+                .clearModifiedBy().clearModifiedAtIso8601();
+            PatientSnapshot row = stored();
+            row.setPayload(ProtoUtils.encodePatientSnapshot(legacy.build()));
+            snapshots.save(row);
+
+            clock.when(TimeUtils::getNowUtc).thenReturn(time.plusHours(3));
+            PatientSnapshotPB refreshed = get(DAY);
+            MonitoringRecordFactPB fact = refreshed.getObservation().getRecord(0);
+            assertThat(fact.getRecordId()).isEqualTo(id);
+            assertThat(fact.getModifiedBy()).isEqualTo("admin");
+            assertThat(fact.getModifiedAtIso8601()).isNotEmpty();
+            assertThat(refreshed.getNursingRecordSaIso8601())
+                .isEqualTo(legacy.getNursingRecordSaIso8601());
+            clock.when(TimeUtils::getNowUtc).thenReturn(time.plusHours(4));
+            assertThat(get(DAY)).isEqualTo(refreshed);
+        }
+    }
+
+    @Test
+    void unchangedValueAndLayoutOnlyEditsLeaveSnapshotAndRecordIntact() {
         long id = add(time);
         get(DAY);
         PatientSnapshot before = stored();
-        PatientNursingReport report = seedReport();
 
         update(id, 50);
         AddPatientMonitoringTimePointsResp added = writer.addTimePoints(
@@ -267,7 +280,6 @@ class ObservationSnapshotTests extends TestsBase {
             .isEqualTo(StatusCode.OK_VALUE);
 
         assertThat(stored()).isEqualTo(before);
-        assertThat(reports.findByPid(pid)).containsExactly(report);
         assertThat(records.findByIdAndIsDeletedFalse(id)).isPresent();
     }
 
@@ -368,8 +380,7 @@ class ObservationSnapshotTests extends TestsBase {
     }
 
     @Test
-    void snapshotWriteFailureRollsBackTheManualRecordAndReportInvalidation() {
-        PatientNursingReport report = seedReport();
+    void snapshotWriteFailureRollsBackTheManualRecord() {
         get(DAY);
         PatientSnapshot before = stored();
         jdbc.execute("""
@@ -382,7 +393,6 @@ class ObservationSnapshotTests extends TestsBase {
             jdbc.execute("ALTER TABLE patient_snapshots DROP CONSTRAINT reject_observation_mark");
         }
         assertThat(stored()).isEqualTo(before);
-        assertThat(reports.findByPid(pid)).containsExactly(report);
         assertThat(records.findByPidAndIsDeletedFalse(pid)).isEmpty();
         assertThat(records.findByPidAndIsDeletedTrue(pid)).isEmpty();
         long id = add(time);
@@ -391,16 +401,16 @@ class ObservationSnapshotTests extends TestsBase {
 
     @Test
     void refreshWaitsForWritingAndSeesTheCommittedFact() throws Exception {
-        PatientNursingReport report = seedReport();
         get(DAY);
+        long snapshotId = stored().getId();
         try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
             List<Future<Long>> results = transactions.execute(status -> {
-                // 将业务写入停在旧护理单更新，独立连接发起刷新应等待该患者的快照锁。
+                // 将业务写入停在患者日快照更新，独立连接发起刷新应等待该患者的快照锁。
                 int holder = jdbc.queryForObject("""
-                    SELECT pg_backend_pid() FROM patient_nursing_reports WHERE id = ? FOR UPDATE
-                    """, Integer.class, report.getId());
+                    SELECT pg_backend_pid() FROM patient_snapshots WHERE id = ? FOR UPDATE
+                    """, Integer.class, snapshotId);
                 Future<Long> writing = pool.submit(() -> add(time));
-                int writingPid = awaitBlocked(holder, "patient_nursing_reports");
+                int writingPid = awaitBlocked(holder, "patient_snapshots");
                 Future<Long> reading = pool.submit(() -> {
                     PatientSnapshotPB day = get(DAY);
                     assertThat(day.getBalanceLmaIso8601()).isNotBlank();
@@ -452,12 +462,6 @@ class ObservationSnapshotTests extends TestsBase {
             .getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
     }
 
-    private PatientNursingReport seedReport() {
-        return reports.save(PatientNursingReport.builder().pid(pid)
-            .effectiveTimeMidnight(midnight(DAY)).lastProcessedAt(time).latestDataTime(time)
-            .build());
-    }
-
     private LocalDateTime midnight(LocalDate day) {
         return TimeUtils.getDayMidnightUtc(day, ZoneId.of(config.getZoneId()));
     }
@@ -480,7 +484,6 @@ class ObservationSnapshotTests extends TestsBase {
     @Autowired private TransactionTemplate transactions;
     @Autowired private RbacDepartmentRepository departments;
     @Autowired private PatientRecordRepository patients;
-    @Autowired private PatientNursingReportRepository reports;
     @Autowired private PatientSnapshotRepository snapshots;
     @Autowired private PatientMonitoringRecordRepository records;
     @Autowired private PatientRecordWriter writer;

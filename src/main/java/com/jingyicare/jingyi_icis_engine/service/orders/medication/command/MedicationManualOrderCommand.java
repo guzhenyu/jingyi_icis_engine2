@@ -235,10 +235,10 @@ public class MedicationManualOrderCommand {
             intakeService.isRouteContinuous(routeDetailsMap, deptId, routeCode);
         final Double administrationRate = req.getAdministrationRate();
         final Double intakeVolMl = req.getIntakeVolMl();
-        final LocalDateTime startTime =
-            TimeUtils.fromIso8601String(req.getStartTimeIso8601(), "UTC");
-        final LocalDateTime finishTime =
-            TimeUtils.fromIso8601String(req.getFinishTimeIso8601(), "UTC");
+        final LocalDateTime startTime = TimeUtils.roundToMicros(
+            TimeUtils.fromIso8601String(req.getStartTimeIso8601(), "UTC"));
+        final LocalDateTime finishTime = TimeUtils.roundToMicros(
+            TimeUtils.fromIso8601String(req.getFinishTimeIso8601(), "UTC"));
 
         // 3. 获取执行动作
         Map<Long, List<MedicationExecutionAction>> actionMap =
@@ -304,6 +304,7 @@ public class MedicationManualOrderCommand {
         MedicationOrderGroupViewPB orderGroupPB =
             views.composeOrderGroupPB(orderGroup, records, actionMap);
         if (!newlyAddedActions.isEmpty()) {
+            snapshotChanges.markReportChanged(medExeRec);
             snapshotChanges.markChanged(medExeRec.getPatientId(), nowUtc, List.of(),
                 MedicationSnapshotChanges.actualRanges(
                     medExeRec, newlyAddedActions, nowUtc));

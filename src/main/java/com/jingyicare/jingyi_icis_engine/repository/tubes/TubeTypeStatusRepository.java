@@ -1,6 +1,5 @@
 package com.jingyicare.jingyi_icis_engine.repository.tubes;
 
-import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -11,10 +10,6 @@ import org.springframework.data.repository.query.Param;
 import com.jingyicare.jingyi_icis_engine.entity.tubes.TubeTypeStatus;
 
 public interface TubeTypeStatusRepository extends JpaRepository<TubeTypeStatus, Integer> {
-    record StatusName(Integer id, String name) {}
-
-    List<StatusName> findNamesByIdIn(Collection<Integer> ids);
-
     Optional<TubeTypeStatus> findByIdAndIsDeletedFalse(Integer id);
 
     List<TubeTypeStatus> findByIdInAndIsDeletedFalse(List<Integer> ids);

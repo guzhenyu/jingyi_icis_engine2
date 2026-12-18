@@ -138,7 +138,7 @@ final class MedicationExecutionDayMapper {
         return !time.isBefore(start) && time.isBefore(end);
     }
 
-    private static MedicationExecutionDayActionPB toAction(MedicationExecutionAction action) {
+    static MedicationExecutionDayActionPB toAction(MedicationExecutionAction action) {
         MedicationExecutionDayActionPB.Builder builder = MedicationExecutionDayActionPB.newBuilder()
             .setActionId(action.getId())
             .setActionType(action.getActionType())

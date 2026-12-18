@@ -29,6 +29,11 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkDataSourcePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkFieldDataPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSkincare.PatientSkincarePlanAttrPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSkincare.PatientSkincarePlanPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSkincare.PatientSkincareRecordAttrPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSkincare.PatientSkincareRecordPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TypeEnumPB;
@@ -43,11 +48,48 @@ import com.jingyicare.jingyi_icis_engine.repository.users.AccountRepository;
 import com.jingyicare.jingyi_icis_engine.service.ca.CaSignatureImageService;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
+import com.jingyicare.jingyi_icis_engine.service.reports.common.NursingReportReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 
 public class PatientSkincareRecordsDataSourceHandlerTests {
+    @Test
+    void snapshotUsesReferencedPlanAndRecordSignerWithoutLoadingPatientSkincare() {
+        TestContext ctx = new TestContext();
+        when(ctx.skincareTypeRepo.findByIdInAndIsDeletedFalse(any()))
+            .thenReturn(List.of(type(5, "压疮护理")));
+        when(ctx.skincareTypeAttrRepo.findByIdInAndIsDeletedFalse(any()))
+            .thenReturn(List.of(attr(1001, "site", "部位", 2), attr(1003, "record", "处理", 3)));
+        when(ctx.accountRepo.findByIdInAndIsDeletedFalse(any()))
+            .thenReturn(List.of(account(201L, "张护士", SIGNATURE_PNG)));
+        PatientSnapshotPB snapshot = PatientSnapshotPB.newBuilder().setPid(10001)
+            .addSkincareRecordPlans(PatientSkincarePlanPB.newBuilder().setId(20)
+                .setSkincareTypeId(5).setCreatedBy("202")
+                .addAttr(PatientSkincarePlanAttrPB.newBuilder().setId(101).setSkincareAttrId(1001)
+                    .setValue(GenericValuePB.newBuilder().setStrVal("骶尾部"))))
+            .addSkincareRecords(PatientSkincareRecordPB.newBuilder().setId(30)
+                .setPid(10001).setPatientSkincarePlanId(20).setModifiedBy("201")
+                .setCreatedAtIso8601("2026-04-17T00:20:05.123456Z")
+                .addAttr(PatientSkincareRecordAttrPB.newBuilder().setId(201)
+                    .setSkincareAttrId(1003).setValue(GenericValuePB.newBuilder().setStrVal("翻身"))))
+            .build();
+        StatsDayWindow window = new StatsDayWindow(
+            MON_START_UTC, MON_END_UTC, MON_START_UTC, MON_END_UTC, 7, 7, 12);
+        CompactReportDay day = new CompactReportDay(10001L, "patient-dept", window,
+            new NursingReportReader.Day(List.of(snapshot), List.of(), null, List.of()));
+
+        Pair<ReturnCode, JfkDataSourcePB> result =
+            ctx.handler().handleWithSnapshot(input(), day, true);
+        assertThat(result.getFirst().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        Map<String, List<List<String>>> output = toOutputMap(result.getSecond());
+        assertThat(output.get("record_time")).containsExactly(List.of("2026-04-17 08:20"));
+        assertThat(output.get("content")).containsExactly(List.of("压疮护理 部位: 骶尾部; 处理: 翻身"));
+        assertThat(output.get("recorded_by")).containsExactly(List.of(SIGNATURE_PNG));
+        verifyNoInteractions(ctx.skincareRecordRepo, ctx.skincarePlanRepo,
+            ctx.skincarePlanAttrRepo, ctx.skincareRecordAttrRepo);
+    }
+
     @Test
     public void handleBuildsSkincareRowsWithWhitelistAndAccountName() {
         TestContext ctx = new TestContext();

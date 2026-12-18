@@ -66,7 +66,7 @@ public final class BalanceCalculationInput {
     }
 
     // 每个替换值已包含同小时的实际药液。沿用补写规则，手录或来源不明的记录优先。
-    BalanceCalculationInput withReportIntake(List<MonitoringRecordFact> replacements) {
+    public BalanceCalculationInput withReportIntake(List<MonitoringRecordFact> replacements) {
         Map<String, Map<LocalDateTime, MonitoringRecordFact>> byCode = new HashMap<>();
         for (MonitoringRecordFact fact : replacements) {
             byCode.computeIfAbsent(fact.paramCode(), ignored -> new HashMap<>())

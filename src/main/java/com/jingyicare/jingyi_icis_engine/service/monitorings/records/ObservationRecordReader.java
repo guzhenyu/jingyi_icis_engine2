@@ -118,9 +118,16 @@ public class ObservationRecordReader {
     public List<MonitoringGroupRecordsPB> readGroups(
         long pid, RecordTimeRange range, List<MonitoringGroupBetaPB> groups
     ) {
+        return toGroupRecords(read(pid, range), groups, zoneId);
+    }
+
+    /** 页面与标准观察单共用布局转换，输入已按实记时刻和记录 ID 升序排列。 */
+    public static List<MonitoringGroupRecordsPB> toGroupRecords(
+        List<PatientMonitoringRecord> records, List<MonitoringGroupBetaPB> groups, String zoneId
+    ) {
         // 旧数据中同一格可能同时有手录和设备记录。展示优先保留手录，同来源按时间取首条。
         Map<String, Map<LocalDateTime, PatientMonitoringRecord>> byCode = new HashMap<>();
-        for (PatientMonitoringRecord record : read(pid, range)) {
+        for (PatientMonitoringRecord record : records) {
             LocalDateTime minute = TimeUtils.truncateToMinute(record.getEffectiveTime());
             byCode.computeIfAbsent(record.getMonitoringParamCode(), key -> new LinkedHashMap<>())
                 .merge(minute, record, ObservationRecordReader::preferNonDevice);

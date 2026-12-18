@@ -34,7 +34,8 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 @Component
 @Slf4j
-public class PatientNursingOrdersDataSourceHandler extends AbstractJfkDataSourceHandler {
+public class PatientNursingOrdersDataSourceHandler extends AbstractJfkDataSourceHandler
+    implements JfkDataSourceHandler.WithSnapshot {
     public PatientNursingOrdersDataSourceHandler(
         JfkDataSourceSupport support,
         NursingOrderReader nursingOrderReader,
@@ -56,6 +57,13 @@ public class PatientNursingOrdersDataSourceHandler extends AbstractJfkDataSource
 
     @Override
     public Pair<ReturnCode, JfkDataSourcePB> handle(JfkDataSourcePB input) {
+        return handleWithSnapshot(input, null, false);
+    }
+
+    @Override
+    public Pair<ReturnCode, JfkDataSourcePB> handleWithSnapshot(
+        JfkDataSourcePB input, CompactReportDay day, boolean groupLockHeld
+    ) {
         Long pid = getInt64Input(input, FIELD_PID);
         String requestDeptId = getDeptIdInput(input, FIELD_DEPT_ID);
         String queryStartIso = getStringInput(input, FIELD_QUERY_START);
@@ -88,8 +96,17 @@ public class PatientNursingOrdersDataSourceHandler extends AbstractJfkDataSource
             );
         }
 
-        List<CompletedExecution> executionRecords = nursingOrderReader.readCompleted(
-            pid, window.monitoringStartUtc(), window.monitoringEndUtc());
+        // 快照保留 readCompleted 按完成时间、执行 ID 排列的顺序。
+        List<CompletedExecution> executionRecords = day == null
+            ? nursingOrderReader.readCompleted(pid, window.monitoringStartUtc(),
+                window.monitoringEndUtc())
+            : day.snapshot(pid, deptId, window).getNursingOrderCompletionsList().stream()
+                .map(row -> new CompletedExecution(
+                    row.getExecutionId(), row.getNursingOrderId(), row.getNursingOrderName(),
+                    TimeUtils.fromIso8601String(row.getPlanTimeIso8601(), "UTC"),
+                    TimeUtils.fromIso8601String(row.getCompletedTimeIso8601(), "UTC"),
+                    row.getCompletedBy(), row.getNote()))
+                .toList();
 
         JfkDataSourcePB.Builder outputBuilder = newOutputBuilder(input);
         if (executionRecords.isEmpty()) {

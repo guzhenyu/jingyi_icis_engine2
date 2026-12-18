@@ -22,6 +22,12 @@ public interface JfkDataSourceHandler {
         }
     }
 
+    // 紧凑护理单在进入批次事务前一次取得整日快照，独立查询仍走 handle。
+    interface WithSnapshot extends JfkDataSourceHandler {
+        Pair<ReturnCode, JfkDataSourcePB> handleWithSnapshot(
+            JfkDataSourcePB input, CompactReportDay day, boolean groupLockHeld);
+    }
+
     interface WithPatientMonitoringGroups extends JfkDataSourceHandler {
         // 只读输入中的患者 ID，批次可以提前取锁。
         Long monitoringGroupPatientId(JfkDataSourcePB input);

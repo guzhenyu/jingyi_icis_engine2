@@ -8,6 +8,4 @@ import com.jingyicare.jingyi_icis_engine.entity.tubes.PatientTubeAttr;
 
 public interface PatientTubeAttrRepository extends JpaRepository<PatientTubeAttr, Long> {
     List<PatientTubeAttr> findByPatientTubeRecordId(Long patientTubeRecordId);
-
-    List<PatientTubeAttr> findByPatientTubeRecordIdIn(List<Long> recordIds);
 }

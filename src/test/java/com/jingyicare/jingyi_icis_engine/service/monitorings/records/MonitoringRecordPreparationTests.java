@@ -34,7 +34,6 @@ import com.jingyicare.jingyi_icis_engine.entity.medications.MedicationOrderGroup
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringTimePoint;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
-import com.jingyicare.jingyi_icis_engine.entity.reports.PatientNursingReport;
 import com.jingyicare.jingyi_icis_engine.entity.users.RbacDepartment;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
@@ -49,7 +48,6 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.repository.medications.*;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
-import com.jingyicare.jingyi_icis_engine.repository.reports.PatientNursingReportRepository;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.WebApiService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
@@ -363,9 +361,6 @@ class MonitoringRecordPreparationTests extends TestsBase {
         List<PatientMonitoringTimePoint> points = timePoints.saveAll(List.of(right, left).stream()
             .map(time -> PatientMonitoringTimePoint.builder().pid(pid).deptId(DEPT)
                 .timePoint(time).isDeleted(false).modifiedAt(start).build()).toList());
-        PatientNursingReport report = reports.save(PatientNursingReport.builder().pid(pid)
-            .effectiveTimeMidnight(TimeUtils.getLocalMidnightUtc(start, config.getZoneId()))
-            .latestDataTime(start).lastProcessedAt(start).build());
 
         transactions.executeWithoutResult(status -> {
             RecordTimeRange range = new RecordTimeRange(left, right);
@@ -399,7 +394,6 @@ class MonitoringRecordPreparationTests extends TestsBase {
             .containsExactlyInAnyOrderElementsOf(stored);
         assertThat(records.findByPidAndIsDeletedTrue(pid)).isEmpty();
         assertThat(dailyStats.findByPidAndIsDeletedFalse(pid)).isEmpty();
-        assertThat(reports.findByPid(pid)).containsExactly(report);
     }
 
     @Test
@@ -543,7 +537,6 @@ class MonitoringRecordPreparationTests extends TestsBase {
     @Autowired private PatientMonitoringRecordRepository records;
     @Autowired private PatientMonitoringTimePointRepository timePoints;
     @Autowired private PatientMonitoringRecordStatsDailyRepository dailyStats;
-    @Autowired private PatientNursingReportRepository reports;
     @Autowired private AdministrationRouteRepository routes;
     @Autowired private MedicationFrequencyRepository frequencies;
     @Autowired private MedicationOrderGroupRepository groups;

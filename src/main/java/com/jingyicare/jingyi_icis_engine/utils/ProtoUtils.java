@@ -35,7 +35,6 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingRecord.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingScore.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisPatient.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.*;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSepticShock.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSettings.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisShift.*;
@@ -501,19 +500,6 @@ public class ProtoUtils {
     }
 
     static public String encodeMedicationRateCalculation(MedicationRateCalculationPB pb) {
-        return Base64.getEncoder().encodeToString(pb.toByteArray());
-    }
-
-    static public Ah2PageDataPB decodeAh2PageData(String base64) {
-        try {
-            return Ah2PageDataPB.parseFrom(Base64.getDecoder().decode(base64));
-        } catch (Exception e) {
-            log.error("Failed to decode Ah2PageDataPB from base64 string ", e);
-            return null;
-        }
-    }
-
-    static public String encodeAh2PageData(Ah2PageDataPB pb) {
         return Base64.getEncoder().encodeToString(pb.toByteArray());
     }
 

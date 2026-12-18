@@ -100,18 +100,18 @@ class MonitoringRecordsQueryTests {
 
         String records = LockKeys.patientMonitoringRecord(pid);
         String orders = LockKeys.medicationOrderGroup(pid);
-        String report = LockKeys.patientNursingReport(pid);
+        String snapshot = LockKeys.patientSnapshot(pid);
         ObservationQuery observationQuery = new ObservationQuery(observation, range);
         assertThat(MonitoringRecordLocks.observation(observationQuery))
             .containsExactlyInAnyOrderElementsOf(sync
-                ? List.of(records, report, LockKeys.patientSnapshot(pid),
-                    LockKeys.patientDeviceBindings(pid)) : List.of(records));
+                ? List.of(records, snapshot, LockKeys.patientDeviceBindings(pid))
+                : List.of(records));
         BalanceQuery query = new BalanceQuery(balance, range, List.of());
         assertThat(MonitoringRecordLocks.balance(pid, sync))
             .isEqualTo(MonitoringRecordLocks.balance(query));
         assertThat(MonitoringRecordLocks.balance(query))
             .containsExactlyInAnyOrderElementsOf(sync
-                ? List.of(records, orders, report) : List.of(records, report));
+                ? List.of(records, orders) : List.of(records));
     }
 
     @Test

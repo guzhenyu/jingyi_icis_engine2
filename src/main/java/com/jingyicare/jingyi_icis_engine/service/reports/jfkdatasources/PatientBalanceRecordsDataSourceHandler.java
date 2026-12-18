@@ -40,6 +40,7 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.Balan
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.JfkPdfUtils;
+import com.jingyicare.jingyi_icis_engine.service.reports.common.NursingReportReader.Day;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.PdfFontSet;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientDrainageReader;
@@ -52,7 +53,7 @@ import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 @Component
 @Slf4j
 public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
-    implements JfkDataSourceHandler.Transactional,
+    implements JfkDataSourceHandler.Transactional, JfkDataSourceHandler.WithSnapshot,
         JfkDataSourceHandler.WithPatientMonitoringGroups {
     public PatientBalanceRecordsDataSourceHandler(
         JfkDataSourceSupport support,
@@ -85,7 +86,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
 
     @Override
     public Pair<ReturnCode, JfkDataSourcePB> handle(JfkDataSourcePB input) {
-        PreparedBalance prepared = prepare(input, false);
+        PreparedBalance prepared = prepare(input, false, null);
         return prepared.query() == null ? prepared.execute().get()
             : lockExecutor.execute(
                 MonitoringRecordLocks.balance(prepared.query()), prepared.execute());
@@ -93,7 +94,7 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
 
     @Override
     public Supplier<Pair<ReturnCode, JfkDataSourcePB>> prepare(JfkDataSourcePB input) {
-        return prepare(input, false).execute();
+        return prepare(input, false, null).execute();
     }
 
     @Override
@@ -112,10 +113,19 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
     public Pair<ReturnCode, JfkDataSourcePB> handleWithPatientMonitoringGroupLock(
         JfkDataSourcePB input
     ) {
-        return prepare(input, true).execute().get();
+        return prepare(input, true, null).execute().get();
     }
 
-    private PreparedBalance prepare(JfkDataSourcePB input, boolean hasPatientMonitoringGroupLock) {
+    @Override
+    public Pair<ReturnCode, JfkDataSourcePB> handleWithSnapshot(
+        JfkDataSourcePB input, CompactReportDay day, boolean groupLockHeld
+    ) {
+        return prepare(input, groupLockHeld, day).execute().get();
+    }
+
+    private PreparedBalance prepare(
+        JfkDataSourcePB input, boolean hasPatientMonitoringGroupLock, CompactReportDay report
+    ) {
         Long pid = monitoringGroupPatientId(input);
         String requestDeptId = getDeptIdInput(input, FIELD_DEPT_ID);
         String queryStartIso = getStringInput(input, FIELD_QUERY_START);
@@ -157,22 +167,25 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
         }
 
         Map<String, MonitoringParamPB> paramMap = deptMonMetaReader.getMonitoringParams(deptId);
-        List<String> tubeParamCodes = patientDrainageReader.listParamCodes(
-            pid, window.balanceStartUtc(), window.balanceEndUtc());
+        Day day = report == null ? null : report.checkedData(pid, deptId, window);
+        List<String> tubeParamCodes = day != null ? day.tubeCodes()
+            : patientDrainageReader.listParamCodes(
+                pid, window.balanceStartUtc(), window.balanceEndUtc());
         List<String> expandedParamCodes = expandDrainageTubeParamCodes(paramCodes, tubeParamCodes);
         List<String> validParamCodes = validParamCodes(tableId, deptId, expandedParamCodes, paramMap);
-        List<MonitoringGroupBetaPB> groupBetaList = hasPatientMonitoringGroupLock
+        List<MonitoringGroupBetaPB> groupBetaList = day != null ? List.of()
+            : hasPatientMonitoringGroupLock
             ? patientMonMetaService.listPatientMonitoringGroupsWithLock(
                 pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, account.autoAcctId())
             : patientMonMetaService.listPatientMonitoringGroups(
                 pid, deptId, MonEnums.GROUP_TYPE_BALANCE, tubeParamCodes, account.autoAcctId());
 
-        // 布局准备完成后，由外层在用药锁事务内读取记录并写入汇总。
-        BalanceQuery query = BalanceQuery.forMedicationStatsDay(
+        // 仅独立数据源调用保留写回事务。护理单直接展示本次快照算出的登记量。
+        BalanceQuery query = day != null ? null : BalanceQuery.forMedicationStatsDay(
             pid, deptId, account.autoAcctId(), window);
         return new PreparedBalance(query, () -> {
-            BalanceStats stats =
-                balanceStatsService.calculateForNursingReport(query, groupBetaList);
+            BalanceStats stats = day != null ? day.balance()
+                : balanceStatsService.calculateForNursingReport(query, groupBetaList);
             Map<String, MonitoringCodeRecordsPB> codeRecordsByCode =
                 indexCodeRecords(balanceMapper.toGroupRecords(stats, paramMap));
             Map<String, Map<Integer, MonitoringRecordValPB>> hourValsByCode =

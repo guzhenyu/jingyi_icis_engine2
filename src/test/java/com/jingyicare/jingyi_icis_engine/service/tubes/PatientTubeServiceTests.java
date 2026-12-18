@@ -21,7 +21,6 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.test.util.AopTestUtils;
 
 import com.jingyicare.jingyi_icis_engine.proto.IcisTubeViews.*;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
@@ -41,7 +40,8 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaSer
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.*;
-import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule.Kind;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.testutils.*;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
@@ -419,12 +419,10 @@ public class PatientTubeServiceTests extends TestsBase {
             )
             .build();
         String firstStatusRequest = ProtoUtils.protoToJson(newPatientTubeStatusReq);
-        PatientNursingReportInvalidationService invalidation =
-            AopTestUtils.getUltimateTargetObject(reportInvalidation);
-        IllegalStateException failure = new IllegalStateException("护理单失效失败");
-        doThrow(failure).doCallRealMethod().when(invalidation)
-            .invalidateTubes(
-                eq(patientId), eq(deptId), eq(List.of()), eq(List.of(statusTime)), any());
+        IllegalStateException failure = new IllegalStateException("管路快照标记失败");
+        doThrow(failure).doCallRealMethod().when(snapshots)
+            .markMonitoringIntervals(eq(Kind.TUBE_RECORD), eq(patientId), eq(List.of()),
+                eq(List.of(statusTime)), any());
         assertThatThrownBy(() -> patientTubeService.newPatientTubeStatus(firstStatusRequest))
             .isSameAs(failure);
         // 失效失败后可再次用原请求新增，说明第一次的状态写入已回滚。
@@ -485,10 +483,10 @@ public class PatientTubeServiceTests extends TestsBase {
             .setRecordedAtIso8601(TimeUtils.toIso8601String(statusTime2, ZONE_ID))
             .build();
         String deletePatientTubeStatusReqJson = ProtoUtils.protoToJson(deletePatientTubeStatusReq);
-        clearInvocations(invalidation);
-        doThrow(failure).doCallRealMethod().when(invalidation)
-            .invalidateTubes(
-                eq(patientId), eq(deptId), eq(List.of()), eq(List.of(statusTime2)), any());
+        clearInvocations(snapshots);
+        doThrow(failure).doCallRealMethod().when(snapshots)
+            .markMonitoringIntervals(eq(Kind.TUBE_RECORD), eq(patientId), eq(List.of()),
+                eq(List.of(statusTime2)), any());
         assertThatThrownBy(
             () -> patientTubeService.deletePatientTubeStatus(deletePatientTubeStatusReqJson))
             .isSameAs(failure);
@@ -498,9 +496,9 @@ public class PatientTubeServiceTests extends TestsBase {
         gResp = patientTubeService.deletePatientTubeStatus(deletePatientTubeStatusReqJson);
         assertThat(gResp.getRt().getCode()).isEqualTo(StatusCode.OK.ordinal());
         // 两次删除请求各尝试一次失效，成功时不会按同一时点的状态项重复更新。
-        verify(invalidation, times(2))
-            .invalidateTubes(
-                eq(patientId), eq(deptId), eq(List.of()), eq(List.of(statusTime2)), any());
+        verify(snapshots, times(2))
+            .markMonitoringIntervals(eq(Kind.TUBE_RECORD), eq(patientId), eq(List.of()),
+                eq(List.of(statusTime2)), any());
 
         // 查询状态数据-3
         resp = patientTubeService.getPatientTubeStatus(patientTubeStatusReqJson);
@@ -880,5 +878,5 @@ public class PatientTubeServiceTests extends TestsBase {
     private final PatientTestUtils patientTestUtils;
 
     @Autowired private LockExecutor lockExecutor;
-    @SpyBean private PatientNursingReportInvalidationService reportInvalidation;
+    @SpyBean private SnapshotService snapshots;
 }

@@ -10,37 +10,44 @@ import java.util.List;
 import java.util.Map;
 
 import com.jingyicare.jingyi_icis_engine.entity.bga.BgaCategory;
-import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecord;
-import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecordDetail;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaResultPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.PatientBgaRecordPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaMinute;
-import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaReader;
 import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaValue;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2PdfContext;
-import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
+import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 
 /** 两院护理单每分钟只打印一份血气。缺项留空，不从其他记录补值。 */
 record Ah2BgaRow(LocalDateTime time, long id, boolean arterial, Map<String, String> cells) {
     static Collection<Ah2BgaRow> select(
-        BgaReader.Report report, Ah2PdfContext ctx, Map<String, String> columns
+        List<PatientSnapshotPB> snapshots, LocalDateTime start, LocalDateTime endExclusive,
+        Ah2PdfContext ctx, Map<String, String> columns
     ) {
+        Map<Long, PatientBgaRecordPB> records = new LinkedHashMap<>();
+        for (PatientSnapshotPB day : snapshots) {
+            for (PatientBgaRecordPB record : day.getBgaRecordsList()) {
+                records.putIfAbsent(record.getId(), record);
+            }
+        }
         Map<LocalDateTime, Ah2BgaRow> selected = new LinkedHashMap<>();
-        for (PatientBgaRecord record : report.records()) {
-            LocalDateTime time = record.getEffectiveTime();
-            if (time == null) continue;
+        for (PatientBgaRecordPB record : records.values()) {
+            LocalDateTime time = TimeUtils.fromIso8601String(
+                record.getEffectiveTimeUtcIso8601(), "UTC");
+            if (time == null) throw new IllegalStateException("血气快照缺少有效时间");
+            if (time.isBefore(start) || !time.isBefore(endExclusive)) continue;
             Map<String, String> cells = new LinkedHashMap<>();
-            List<PatientBgaRecordDetail> details =
-                report.detailsByRecord().getOrDefault(record.getId(), List.of());
-            for (PatientBgaRecordDetail detail : details) {
-                String code = detail.getMonitoringParamCode();
-                if (StrUtils.isBlank(code)) continue;
+            for (BgaResultPB detail : record.getBgaResultList()) {
+                String code = detail.getParamCode();
+                if (StrUtils.isBlank(code) || !detail.hasValue()) continue;
                 String column = columns.get(code);
                 if (column == null || ctx.colMetaMap.get(column) == null) continue;
                 ValueMetaPB meta = ctx.mpVmMap.get(code);
-                GenericValuePB value = ProtoUtils.decodeGenericValue(detail.getParamValue());
+                GenericValuePB value = detail.getValue();
                 if (!BgaValue.matches(value, meta)) continue;
                 String text = ValueMetaUtils.extractAndFormatParamValue(value, meta);
                 if (!StrUtils.isBlank(text)) cells.put(column, text);

@@ -12,7 +12,7 @@ import "config/orders/icis_medication.proto";
 
 package com.jingyicare.jingyi_icis_engine.proto.config;
 
-// next id: 43
+// next id: 55
 // lma = last_modified_at
 // sa = snapshot_at
 message PatientSnapshotPB {
@@ -28,6 +28,7 @@ message PatientSnapshotPB {
     repeated ScoreGroupPB score_groups = 7;
     string score_group_lma_iso8601 = 8;  // 最后修改时间，ISO 8601 格式
     string score_group_sa_iso8601 = 9;  // 快照时间，ISO 8601 格式
+    repeated ScoreRecordFactPB score_record_facts = 48;
 
     // 护理记录
     repeated NursingRecordPB nursing_records = 10;
@@ -79,6 +80,8 @@ message PatientSnapshotPB {
     repeated PatientSkincareRecordPB skincare_records = 36;
     string skincare_lma_iso8601 = 37;
     string skincare_sa_iso8601 = 38;
+    // 历史护理记录可能落在计划有效期外，供护理单回显，不计入当日有效计划。
+    repeated PatientSkincarePlanPB skincare_record_plans = 54;
 
     // 只保存已落库的评分，按评分时刻归监测日。
     DoctorScoreEntry doctor_score = 39;
@@ -87,6 +90,17 @@ message PatientSnapshotPB {
 
     // 按采集或回退时刻属于本日，但整份报告未归本日的结果。
     repeated PatientLisItemPB lis_collection_supplements = 42;
+
+    // 给药执行原始信息。独立保留预录动作和落库用量，不改变临床统计日已发生的事实。
+    MedicationReportDayPB medication_report = 43;
+}
+
+// 按 id 与 score_groups 对应。护理单使用落库编码和原文，不回退到评分 PB 中的旧文本。
+message ScoreRecordFactPB {
+    int64 id = 1;
+    string code = 2;
+    string score_str = 3;
+    string effective_time_utc_iso8601 = 4;
 }
 
 message DoctorScoreEntry {
@@ -104,6 +118,11 @@ message PatientTubeDayEntryPB {
     optional int64 root_tube_record_id = 3;
     optional int64 prev_tube_record_id = 4;
     optional bool is_unplanned_removal = 5;
+    // 分别对应 record.attributes 及 time_status 各组按顺序展开的 status。
+    repeated int64 attribute_record_ids = 6;
+    repeated int64 status_record_ids = 7;
+    string root_tube_name = 8;  // 引流主项使用未删除根管名，无有效根管时使用当前管名。
+    string chain_inserted_at_iso8601 = 9;  // 换管链中未删除段的最早置管时刻。
 }
 
 // next id: 12
@@ -120,6 +139,27 @@ message MedicationExecutionDayEntryPB {
     repeated MedicationRunningSpanPB running_span = 10;
     // 无此字段表示尚未计算。消息存在且小时列表为空表示已计算但没有可量化的小时量。
     MedicationIntakeHoursPB hourly_intake = 11;
+}
+
+// 从当地零点至出入量统计日结束。空消息也表示已完整读取。
+message MedicationReportDayPB {
+    repeated MedicationReportExecutionPB execution = 1;
+    string loaded_at_iso8601 = 2;
+}
+
+message MedicationReportExecutionPB {
+    int64 execution_id = 1;
+    int64 order_group_id = 2;
+    string start_time_iso8601 = 3;
+    string end_time_iso8601 = 4;
+    optional bool is_continuous = 5;
+    string administration_route_code = 6;
+    string group_route_code = 7;
+    // 执行覆盖剂量与医嘱原剂量分别保留，兼容仅登记显示名的历史执行。
+    string dosage_group_pb = 8;
+    optional string order_dosage_group_pb = 9;
+    repeated MedicationExecutionDayActionPB action = 10;
+    repeated MedicationIntakeHourPB stored_hour = 11;
 }
 
 message MedicationExecutionDayActionPB {
@@ -167,6 +207,9 @@ message MonitoringRecordFactPB {
     optional string recorded_value_text = 5;
     optional string unit = 6;
     string source = 7;
+    // 整点重叠记录按修改时间选取，非整点按最后修改人签名。
+    optional string modified_at_iso8601 = 8;
+    optional string modified_by = 9;
 }
 
 message ObservationDaySnapshotPB {

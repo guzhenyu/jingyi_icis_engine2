@@ -22,7 +22,6 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.NewPatientTubeStatusRe
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.repository.tubes.PatientTubeStatusRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
-import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule.Kind;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.service.tubes.meta.TubeTypeReader;
@@ -43,7 +42,7 @@ public class PatientTubeStatusWriter {
         for (TubeStatusValPB item : items) {
             if (!ids.add(item.getTubeStatusId())) return StatusCode.PATIENT_TUBE_STATUS_EXIST;
         }
-        return locks.change(id, true, true, (record, dept) -> {
+        return locks.change(id, true, (record, dept) -> {
             if (!config.checkFutureTime(dept, time)) return StatusCode.INVALID_TIME_FORMAT;
             if (time.isBefore(record.getInsertedAt()) || (record.getRemovedAt() != null
                 && !time.isBefore(record.getRemovedAt()))) {
@@ -66,7 +65,7 @@ public class PatientTubeStatusWriter {
                 .map(item -> PatientTubeMapper.toPatientTubeStatusRecordEntity(
                     id, item, time, account))
                 .toList());
-            invalidate(record.getPid(), dept, time, now);
+            invalidate(record.getPid(), time, now);
             return StatusCode.OK;
         }, StatusCode.PATIENT_TUBE_NOT_FOUND);
     }
@@ -76,7 +75,7 @@ public class PatientTubeStatusWriter {
         LocalDateTime time = TimeUtils.roundToMicros(
             TimeUtils.fromIso8601String(req.getRecordedAtIso8601(), "UTC"));
         if (time == null) return StatusCode.INVALID_TIME_FORMAT;
-        return locks.change(id, false, true, (record, dept) -> {
+        return locks.change(id, false, (record, dept) -> {
             // 越界历史记录仍可以删除，已删除行保留原删除人和时间。
             List<PatientTubeStatusRecord> active =
                 rows.findByPatientTubeRecordIdAndRecordedAtAndIsDeletedFalse(id, time);
@@ -88,14 +87,13 @@ public class PatientTubeStatusWriter {
                 value.setDeletedAt(now);
                 value.setDeleteReason("Deleted via deletePatientTubeStatus API");
             }
-            invalidate(record.getPid(), dept, time, now);
+            invalidate(record.getPid(), time, now);
             return StatusCode.OK;
         }, StatusCode.PATIENT_TUBE_NOT_FOUND);
     }
 
-    private void invalidate(long pid, String dept, LocalDateTime time, LocalDateTime now) {
+    private void invalidate(long pid, LocalDateTime time, LocalDateTime now) {
         snapshots.markMonitoringIntervals(Kind.TUBE_RECORD, pid, List.of(), List.of(time), now);
-        reports.invalidateTubes(pid, dept, List.of(), List.of(time), now);
     }
 
     private final PatientTubeLockPlan locks;
@@ -103,5 +101,4 @@ public class PatientTubeStatusWriter {
     private final TubeTypeReader types;
     private final PatientTubeStatusRecordRepository rows;
     private final SnapshotService snapshots;
-    private final PatientNursingReportInvalidationService reports;
 }

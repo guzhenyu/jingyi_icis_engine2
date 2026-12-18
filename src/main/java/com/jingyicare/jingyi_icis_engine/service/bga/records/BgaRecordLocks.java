@@ -21,12 +21,12 @@ import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 @RequiredArgsConstructor
 public class BgaRecordLocks {
     public <T> T page(long pid, boolean sync, Supplier<T> action, T missing) {
-        if (!sync) return locks.execute(List.of(LockKeys.patientSnapshot(pid)), action);
+        if (!sync) return locks.execute(write(pid), action);
         // 先取齐科室来源、参数及患者锁，再复核所属科室。转科时重新规划。
         return locks.executePlannedIfPresent(
             () -> PatientRecordJdbc.findDepartment(jdbc, pid, false),
-            dept -> List.of(LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid),
-                LockKeys.bgaParam(dept), LockKeys.bgaSyncSource(dept)),
+            dept -> List.of(LockKeys.patientSnapshot(pid), LockKeys.bgaParam(dept),
+                LockKeys.bgaSyncSource(dept)),
             dept -> dept.equals(PatientRecordJdbc.findDepartment(jdbc, pid, true)),
             dept -> action.get(), missing);
     }
@@ -67,12 +67,11 @@ public class BgaRecordLocks {
     }
 
     private static List<String> write(long pid) {
-        return List.of(LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid));
+        return List.of(LockKeys.patientSnapshot(pid));
     }
 
     private static List<String> writeValues(long pid, String dept) {
-        return List.of(LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid),
-            LockKeys.bgaParam(dept));
+        return List.of(LockKeys.patientSnapshot(pid), LockKeys.bgaParam(dept));
     }
 
     private final LockExecutor locks;

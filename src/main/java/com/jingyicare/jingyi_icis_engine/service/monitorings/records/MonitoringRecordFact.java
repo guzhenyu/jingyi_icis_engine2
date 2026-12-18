@@ -12,5 +12,15 @@ public record MonitoringRecordFact(
     MonitoringValuePB value,
     String valueText,
     String unit,
-    String source
-) {}
+    String source,
+    LocalDateTime modifiedAt,
+    String modifiedBy
+) {
+    // 临时计算出的用药投影没有登记人。
+    public MonitoringRecordFact(
+        long recordId, String paramCode, LocalDateTime effectiveTime, MonitoringValuePB value,
+        String valueText, String unit, String source
+    ) {
+        this(recordId, paramCode, effectiveTime, value, valueText, unit, source, null, null);
+    }
+}

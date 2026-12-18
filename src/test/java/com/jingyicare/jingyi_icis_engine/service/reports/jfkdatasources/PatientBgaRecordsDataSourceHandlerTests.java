@@ -3,7 +3,6 @@ package com.jingyicare.jingyi_icis_engine.service.reports.jfkdatasources;
 import static com.jingyicare.jingyi_icis_engine.testutils.StatsDayTestUtils.newStatsDayWindowResolver;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -22,8 +21,6 @@ import org.springframework.core.io.DefaultResourceLoader;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.jingyicare.jingyi_icis_engine.entity.bga.BgaParam;
-import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecord;
-import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecordDetail;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.entity.settings.BalanceStatsShift;
 import com.jingyicare.jingyi_icis_engine.entity.users.Account;
@@ -31,6 +28,8 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaEnums;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaResultPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.PatientBgaRecordPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkDataSourcePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkFieldDataPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValPB;
@@ -50,8 +49,8 @@ import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayConfigReader;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
-import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 
 public class PatientBgaRecordsDataSourceHandlerTests {
     @Test
@@ -75,17 +74,22 @@ public class PatientBgaRecordsDataSourceHandlerTests {
 
         LocalDateTime monStartUtc = LocalDateTime.of(2026, 4, 15, 23, 0);
         LocalDateTime monEndUtc = LocalDateTime.of(2026, 4, 16, 23, 0);
-        PatientBgaRecord record = record(101L, 9, "备用血气", LocalDateTime.of(2026, 4, 16, 0, 20));
-        List<PatientBgaRecordDetail> details = List.of(
-            detail(10L, 101L, "bga_ph", "7.35", ""),
-            detail(11L, 101L, "bga_po2", "", encodedIntValue(86)),
-            detail(12L, 101L, "missing", "ignored", ""),
-            detail(13L, 101L, "bga_lac", "", encodedIntValue(0)),
-            detail(14L, 101L, "bga_bad", "", "!"),
-            detail(15L, 101L, "bga_wrong", "", encodedIntValue(5))
-        );
-        when(ctx.reader.readReport(10001L, monStartUtc, monEndUtc))
-            .thenReturn(new BgaReader.Report(List.of(record), Map.of(101L, details)));
+        StatsDayWindow window = ctx.window();
+        assertThat(window.monitoringStartUtc()).isEqualTo(monStartUtc);
+        assertThat(window.monitoringEndUtc()).isEqualTo(monEndUtc);
+        PatientBgaRecordPB record = PatientBgaRecordPB.newBuilder()
+            .setId(101).setPid(10001).setBgaCategoryId(9).setBgaCategoryName("备用血气")
+            .setEffectiveTimeUtcIso8601("2026-04-16T00:20:38.123Z")
+            .setRecordedByAccountId("101").setRecordedBy("张护士")
+            .setReviewedByAccountId("102").setReviewedBy("李医生")
+            .addBgaResult(detail(10, "bga_ph", "7.35", null))
+            .addBgaResult(detail(11, "bga_po2", "", 86))
+            .addBgaResult(detail(12, "missing", "ignored", null))
+            .addBgaResult(detail(13, "bga_lac", "", 0))
+            .addBgaResult(detail(14, "bga_bad", "", null))
+            .addBgaResult(detail(15, "bga_wrong", "", 5)).build();
+        when(ctx.reader.readSnapshots(10001L, List.of(window)))
+            .thenReturn(Map.of(window, List.of(record)));
         when(ctx.bgaParamRepo.findByDeptIdAndIsDeletedFalseOrderByDisplayOrder("patient-dept")).thenReturn(List.of(
             bgaParam("bga_po2", 1),
             bgaParam("bga_ph", 2)
@@ -113,7 +117,7 @@ public class PatientBgaRecordsDataSourceHandlerTests {
         assertThat(output.get("recorded_by")).containsExactly(List.of(SIGNATURE_PNG));
         assertThat(output.get("reviewed_by")).containsExactly(List.of(SIGNATURE_PNG));
 
-        verify(ctx.reader).readReport(10001L, monStartUtc, monEndUtc);
+        verify(ctx.reader).readSnapshots(10001L, List.of(window));
 
         verifyNoInteractions(ctx.ca);
         when(ctx.ca.getPng(102L)).thenReturn(
@@ -142,8 +146,9 @@ public class PatientBgaRecordsDataSourceHandlerTests {
                 .effectiveTime(LocalDateTime.of(2026, 4, 1, 0, 0))
                 .isDeleted(false)
                 .build()));
-        when(ctx.reader.readReport(eq(10001L), any(LocalDateTime.class), any(LocalDateTime.class)))
-            .thenReturn(new BgaReader.Report(List.of(), Map.of()));
+        StatsDayWindow window = ctx.window();
+        when(ctx.reader.readSnapshots(10001L, List.of(window)))
+            .thenReturn(Map.of(window, List.of()));
         when(ctx.bgaParamRepo.findByDeptIdAndIsDeletedFalseOrderByDisplayOrder("patient-dept")).thenReturn(List.of());
         when(ctx.deptMonMetaReader.getMonitoringParams("patient-dept")).thenReturn(Map.of());
 
@@ -172,33 +177,11 @@ public class PatientBgaRecordsDataSourceHandlerTests {
             .build();
     }
 
-    private PatientBgaRecord record(Long id, Integer categoryId, String categoryName, LocalDateTime effectiveTime) {
-        return PatientBgaRecord.builder()
-            .id(id)
-            .pid(10001L)
-            .deptId("patient-dept")
-            .bgaCategoryId(categoryId)
-            .bgaCategoryName(categoryName)
-            .effectiveTime(effectiveTime)
-            .recordedBy("101")
-            .recordedByAccountName("张护士")
-            .reviewedBy("102")
-            .reviewedByAccountName("李医生")
-            .isDeleted(false)
-            .modifiedAt(LocalDateTime.of(2026, 4, 16, 1, 0))
-            .build();
-    }
-
-    private PatientBgaRecordDetail detail(Long id, Long recordId, String code, String valueStr, String value) {
-        return PatientBgaRecordDetail.builder()
-            .id(id)
-            .recordId(recordId)
-            .monitoringParamCode(code)
-            .paramValueStr(valueStr)
-            .paramValue(value)
-            .isDeleted(false)
-            .modifiedAt(LocalDateTime.of(2026, 4, 16, 1, 0))
-            .build();
+    private BgaResultPB detail(long id, String code, String text, Integer value) {
+        BgaResultPB.Builder result = BgaResultPB.newBuilder()
+            .setId(id).setParamCode(code).setValueStr(text);
+        if (value != null) result.setValue(GenericValuePB.newBuilder().setInt32Val(value));
+        return result.build();
     }
 
     private BgaParam bgaParam(String code, Integer displayOrder) {
@@ -224,12 +207,6 @@ public class PatientBgaRecordsDataSourceHandlerTests {
         return ValueMetaPB.newBuilder()
             .setValueType(type)
             .build();
-    }
-
-    private String encodedIntValue(int value) {
-        return ProtoUtils.encodeGenericValue(GenericValuePB.newBuilder()
-            .setInt32Val(value)
-            .build());
     }
 
     private Account account(Long id, String name, String signPic) {
@@ -321,6 +298,11 @@ public class PatientBgaRecordsDataSourceHandlerTests {
                         .build())
                     .build())
                 .build());
+        }
+
+        private StatsDayWindow window() {
+            return support.resolvePatientDayContext(10001L, "2026-04-16T00:00Z")
+                .getSecond().dayWindow();
         }
 
         private PatientBgaRecordsDataSourceHandler handler() {

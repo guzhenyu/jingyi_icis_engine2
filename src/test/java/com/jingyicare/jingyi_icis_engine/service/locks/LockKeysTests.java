@@ -258,20 +258,11 @@ class LockKeysTests {
     }
 
     @Test
-    void shouldScopeNursingReportLockByPatient() {
-        assertThat(LockKeys.patientNursingReport(42L))
-            .isEqualTo("patient_nursing_reports:42")
-            .isNotEqualTo(LockKeys.patientNursingReport(43L))
-            .isNotEqualTo(LockKeys.patientMonitoringRecord(42L))
-            .isNotEqualTo(LockKeys.medicationOrderGroup(42L));
-    }
-
-    @Test
     void shouldScopeCriticalLisLockByPatient() {
         assertThat(LockKeys.patientCriticalLis(42L))
             .isEqualTo("patient_critical_lis:42")
             .isNotEqualTo(LockKeys.patientCriticalLis(43L))
-            .isNotEqualTo(LockKeys.patientNursingReport(42L));
+            .isNotEqualTo(LockKeys.patientSnapshot(42L));
     }
 
     @Test
@@ -292,8 +283,6 @@ class LockKeysTests {
             LockKeys.patientMonitoringGroups(pid));
         assertThatIllegalArgumentException().isThrownBy(() ->
             LockKeys.patientMonitoringRecord(pid));
-        assertThatIllegalArgumentException().isThrownBy(() ->
-            LockKeys.patientNursingReport(pid));
         assertThatIllegalArgumentException().isThrownBy(() ->
             LockKeys.patientCriticalLis(pid));
         assertThatIllegalArgumentException().isThrownBy(() ->

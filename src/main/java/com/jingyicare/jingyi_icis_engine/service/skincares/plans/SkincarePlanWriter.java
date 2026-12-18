@@ -137,8 +137,9 @@ public class SkincarePlanWriter {
         long id = storage.apply(Subject.PLAN, plan.getId(), changes, account, now);
         touch(plan, account, now);
         Interval period = SkincarePlanPeriod.of(plan).interval();
+        // 旧数据可能有计划有效期外的维护，护理单仍需要相同的计划属性。
         snapshots.markMonitoringIntervals(Kind.SKINCARE, owner.pid(),
-            List.of(period), List.of(), now);
+            List.of(period), records.findActiveTimes(owner.pid(), owner.planId()), now);
         return id;
     }
 

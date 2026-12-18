@@ -15,7 +15,7 @@ public final class Ah2ReportCodes {
     public static final String MP_SKIN_TEMPERATURE = "skin_temperature";  // 末梢皮温 float
     public static final String MP_HEART_RATE = "hr";  // 心率 int
     public static final String MP_HEART_RHYTHM = "heart_rhythm";  // 心律 string
-    public static final String MP_RESPIRATORY_RATE = "respiratory_rate";  // 呼吸频率 | 呼吸 int
+    public static final String MP_RESPIRATORY_RATE = "respiratory_rate";  // 呼吸频率
     public static final String MP_NIBP_S = "nibp_s";  // 无创收缩压 int
     public static final String MP_NIBP_D = "nibp_d";  // 无创舒张压 int
     public static final String MP_IBP_S = "ibp_s";  // 有创收缩压 int

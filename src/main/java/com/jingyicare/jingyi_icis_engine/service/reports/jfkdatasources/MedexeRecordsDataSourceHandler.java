@@ -41,6 +41,7 @@ import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationExecut
 import com.jingyicare.jingyi_icis_engine.repository.medications.MedicationOrderGroupRepository;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderRules;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.query.MedicationReportData;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
@@ -55,7 +56,8 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 @Component
 @Slf4j
-public class MedexeRecordsDataSourceHandler extends AbstractJfkDataSourceHandler {
+public class MedexeRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
+    implements JfkDataSourceHandler.WithSnapshot {
     public MedexeRecordsDataSourceHandler(
         JfkDataSourceSupport support,
         MedicationExecutionRecordRepository exeRecordRepo,
@@ -89,6 +91,13 @@ public class MedexeRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
 
     @Override
     public Pair<ReturnCode, JfkDataSourcePB> handle(JfkDataSourcePB input) {
+        return handleWithSnapshot(input, null, false);
+    }
+
+    @Override
+    public Pair<ReturnCode, JfkDataSourcePB> handleWithSnapshot(
+        JfkDataSourcePB input, CompactReportDay day, boolean groupLockHeld
+    ) {
         Long pid = getInt64Input(input, FIELD_PID);
         String requestDeptId = getDeptIdInput(input, FIELD_DEPT_ID);
         String queryStartIso = getStringInput(input, FIELD_QUERY_START);
@@ -141,8 +150,7 @@ public class MedexeRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
 
         int intakeTypeId = intakeTypeIdInput.intValue();
         List<RowData> rows = hasValidPid
-            ? buildRows(pid, deptId, tableId, intakeTypeId, window.balanceStartUtc(), window
-                .balanceEndUtc())
+            ? buildRows(pid, deptId, tableId, intakeTypeId, window, day)
             : List.of();
 
         JfkDataSourcePB.Builder outputBuilder = newOutputBuilder(input);
@@ -172,13 +180,19 @@ public class MedexeRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
         String deptId,
         String tableId,
         int intakeTypeId,
-        LocalDateTime startUtc,
-        LocalDateTime endUtc
+        StatsDayWindow window,
+        CompactReportDay day
     ) {
-        List<MedicationExecutionRecord> records = findExecutionRecords(pid, startUtc, endUtc);
+        LocalDateTime startUtc = window.balanceStartUtc();
+        LocalDateTime endUtc = window.balanceEndUtc();
+        MedicationReportData data = day == null ? null : MedicationReportData.overlapping(
+            day.snapshot(pid, deptId, window), startUtc, endUtc);
+        List<MedicationExecutionRecord> records = data == null
+            ? findExecutionRecords(pid, startUtc, endUtc) : data.records();
         if (records.isEmpty()) return List.of();
 
-        Map<Long, MedicationOrderGroup> groupById = findGroups(records);
+        Map<Long, MedicationOrderGroup> groupById =
+            data == null ? findGroups(records) : data.groups();
         Map<Long, List<MedicationExecutionRecord>> recordsByGroupId = records.stream()
             .filter(record -> groupById.containsKey(record.getMedicationOrderGroupId()))
             .collect(Collectors.groupingBy(
@@ -189,15 +203,17 @@ public class MedexeRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
         if (recordsByGroupId.isEmpty()) return List.of();
 
         Map<String, AdministrationRoute> routeByCode = findRoutes(deptId, recordsByGroupId, groupById);
-        Map<Long, List<MedicationExecutionRecordStat>> statsByRecordId =
-            statRepo.findAllByPatientIdAndStatsTimeRange(pid, startUtc, endUtc).stream()
+        Map<Long, List<MedicationExecutionRecordStat>> statsByRecordId = data != null
+            ? data.stats()
+            : statRepo.findAllByPatientIdAndStatsTimeRange(pid, startUtc, endUtc).stream()
                 .filter(stat -> stat.getExeRecordId() != null)
                 .collect(Collectors.groupingBy(
                     MedicationExecutionRecordStat::getExeRecordId,
                     LinkedHashMap::new,
                     Collectors.toList()
                 ));
-        Map<Long, List<MedicationExecutionAction>> actionsByRecordId = findActions(records);
+        Map<Long, List<MedicationExecutionAction>> actionsByRecordId = data == null
+            ? findActions(records) : data.actions();
         MedOrderGroupSettingsPB medOrderGroupSettings =
             settingsStore.getMedOrderGroupSettingsPB(deptId);
 

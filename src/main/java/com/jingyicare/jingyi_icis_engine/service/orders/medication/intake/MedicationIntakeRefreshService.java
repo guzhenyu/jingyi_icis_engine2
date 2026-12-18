@@ -96,7 +96,6 @@ public class MedicationIntakeRefreshService {
             RouteDetails routeDetails = routeDetailsMap.get(routeCode);
             if (routeDetails != null) paramCode = routeDetails.getMonitoringParamCode();
         } else {
-            // 缺少入量配置时，仍按有效动作定位需要失效的护理单。
             log.warn("无法计算用药入量，recId={}，routeCode={}，剂量已配置={}",
                 rec.getId(), routeCode, dosageGroupPb != null);
         }

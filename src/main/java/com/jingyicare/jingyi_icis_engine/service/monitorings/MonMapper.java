@@ -40,7 +40,8 @@ public final class MonMapper {
     public static MonitoringRecordFact toMonitoringRecordFact(PatientMonitoringRecord row) {
         return new MonitoringRecordFact(row.getId(), row.getMonitoringParamCode(),
             row.getEffectiveTime(), ProtoUtils.decodeMonitoringValue(row.getParamValue()),
-            row.getParamValueStr(), row.getUnit(), row.getSource());
+            row.getParamValueStr(), row.getUnit(), row.getSource(), row.getModifiedAt(),
+            row.getModifiedBy());
     }
 
     // 两类快照只保存源记录。先剔除系统写回值，再解码，损坏的实记不能当成查空。
@@ -67,7 +68,9 @@ public final class MonMapper {
         }
         return new MonitoringRecordFact(row.getRecordId(), row.getParamCode(), time,
             row.getRecordedValue(), row.hasRecordedValueText() ? row.getRecordedValueText() : null,
-            row.hasUnit() ? row.getUnit() : null, row.getSource());
+            row.hasUnit() ? row.getUnit() : null, row.getSource(),
+            TimeUtils.fromIso8601String(row.getModifiedAtIso8601(), "UTC"),
+            row.hasModifiedBy() ? row.getModifiedBy() : null);
     }
 
     public static MonitoringRecordFactPB toMonitoringRecordFactPB(MonitoringRecordFact fact) {
@@ -78,6 +81,10 @@ public final class MonMapper {
             .setRecordedValue(fact.value()).setSource(fact.source());
         if (fact.valueText() != null) row.setRecordedValueText(fact.valueText());
         if (fact.unit() != null) row.setUnit(fact.unit());
+        if (fact.modifiedAt() != null) {
+            row.setModifiedAtIso8601(TimeUtils.toIso8601StringWithNanos(fact.modifiedAt(), "UTC"));
+        }
+        if (fact.modifiedBy() != null) row.setModifiedBy(fact.modifiedBy());
         return row.build();
     }
 

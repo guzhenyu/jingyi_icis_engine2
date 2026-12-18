@@ -35,6 +35,14 @@ public class ObservationSnapshotModule implements SnapshotModule {
         snapshot.setObservationLmaIso8601(modifiedAt);
     }
 
+    // 旧快照没有修改时间和签名依据，首次读取时用源记录补齐。
+    @Override
+    public boolean needsUpgrade(PatientSnapshotPB snapshot) {
+        return !snapshot.hasObservation()
+            || snapshot.getObservation().getRecordList().stream()
+                .anyMatch(record -> !record.hasModifiedAtIso8601());
+    }
+
     @Override
     public void refresh(Context context, /* OUT */ PatientSnapshotPB.Builder snapshot) {
         RecordTimeRange range = new RecordTimeRange(

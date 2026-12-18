@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.LocalDateTime;
@@ -19,22 +20,60 @@ import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.entity.tubes.PatientTubeRecord;
 import com.jingyicare.jingyi_icis_engine.entity.tubes.PatientTubeStatusRecord;
 import com.jingyicare.jingyi_icis_engine.entity.tubes.TubeTypeStatus;
+import com.jingyicare.jingyi_icis_engine.proto.IcisTubeViews.PatientTubeRecordPB;
+import com.jingyicare.jingyi_icis_engine.proto.IcisTubeViews.TubeStatusValPB;
+import com.jingyicare.jingyi_icis_engine.proto.IcisTubeViews.TubeTimeStatusValListPB;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkDataSourcePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkFieldDataPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisShift.ShiftSettingsPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientTubeDayEntryPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.repository.tubes.PatientTubeRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.tubes.PatientTubeStatusRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.tubes.TubeTypeStatusRepository;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
+import com.jingyicare.jingyi_icis_engine.service.reports.common.NursingReportReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 
 public class PatientTubeRecordsDataSourceHandlerTests {
+    @Test
+    void snapshotUsesRootDurationAndLiveStatusNamesWithoutLoadingPatientTubes() {
+        TestContext ctx = new TestContext(true);
+        ctx.withStatusMetas(statusMeta(1, "新名称", 1), statusMeta(2, "置入长度", 2));
+        PatientSnapshotPB snapshot = PatientSnapshotPB.newBuilder().setPid(10001)
+            .addTubeRecords(PatientTubeDayEntryPB.newBuilder()
+                .setRecord(PatientTubeRecordPB.newBuilder().setPatientTubeRecordId(20)
+                    .setTubeName("胃管").setInsertedAtIso8601("2026-04-17T00:00Z"))
+                .setRootTubeRecordId(10).setChainInsertedAtIso8601("2026-04-16T22:40Z")
+                .addStatusRecordIds(101).addStatusRecordIds(102)
+                .addTimeStatus(TubeTimeStatusValListPB.newBuilder()
+                    .setRecordedAtIso8601("2026-04-17T00:10:04.123456Z")
+                    .addStatus(TubeStatusValPB.newBuilder().setTubeStatusId(2).setValue("24cm"))
+                    .addStatus(TubeStatusValPB.newBuilder().setTubeStatusId(1).setValue("正常"))))
+            .build();
+        StatsDayWindow window = new StatsDayWindow(
+            MON_START_UTC, MON_END_UTC, MON_START_UTC, MON_END_UTC, 7, 7, 12);
+        CompactReportDay day = new CompactReportDay(10001L, "patient-dept", window,
+            new NursingReportReader.Day(List.of(snapshot), List.of(), null, List.of()));
+
+        Pair<ReturnCode, JfkDataSourcePB> result =
+            ctx.handler().handleWithSnapshot(input(), day, true);
+        assertThat(result.getFirst().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        Map<String, List<List<String>>> output = toOutputMap(result.getSecond());
+        assertThat(output.get("tube_name")).containsExactly(List.of("胃管"));
+        assertThat(output.get("inserted_at")).containsExactly(List.of("2026-04-17 06:40"));
+        assertThat(output.get("duration_days")).containsExactly(List.of("2天"));
+        assertThat(output.get("maintenance_status")).containsExactly(
+            List.of("A班 2026-04-17 08:10 新名称: 正常, 置入长度: 24cm"));
+        verifyNoInteractions(ctx.tubeRecordRepo, ctx.tubeStatusRecordRepo);
+    }
+
     @Test
     public void handleBuildsTubeRowsWithRootDurationAndShiftStatus() {
         TestContext ctx = new TestContext(true);

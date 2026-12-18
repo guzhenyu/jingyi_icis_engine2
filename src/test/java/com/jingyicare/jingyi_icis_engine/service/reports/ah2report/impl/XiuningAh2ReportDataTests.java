@@ -28,7 +28,6 @@ import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.context.SecurityContextHolder;
 
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecordStatsDaily;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.entity.settings.BalanceStatsShift;
 import com.jingyicare.jingyi_icis_engine.entity.users.RbacDepartment;
@@ -99,10 +98,9 @@ class XiuningAh2ReportDataTests extends TestsBase {
             Consts.REPORT_TEMPLATE_AH2_HALF_DAY_SUMMARY, cutpoint == 6 ? 10 : 40);
         assertThat(rows).filteredOn(row -> row.isSummaryRow).extracting(row -> row.timestamp)
             .containsExactlyInAnyOrder(previousHalf, previousEnd, currentHalf);
-        assertDailyOutput(patientId, DAY.minusDays(1), 45);
-        float currentTotal = cutpoint == 6 ? 150 : 90;
-        long currentDailyId = assertDailyOutput(patientId, DAY, currentTotal);
-        long currentHourlyId = assertHourlyOutput(patientId, at(DAY, 19), 50);
+        assertNoDailyOutput(patientId, DAY.minusDays(1));
+        assertNoDailyOutput(patientId, DAY);
+        assertThat(hourlyOutput(patientId, at(DAY, 19))).isEmpty();
 
         LocalDateTime newCurrentOutput = at(DAY, 20);
         recordValue(patientId, deptId, FIXED_OUTPUT, 5, at(DAY.minusDays(1), 16));
@@ -111,9 +109,9 @@ class XiuningAh2ReportDataTests extends TestsBase {
         List<Ah2PageData.RowBlock> reprinted =
             printRows(patientId, deptId, previousStart, previousEnd);
         assertSummary(reprinted, previousEnd, Consts.REPORT_TEMPLATE_AH2_FULL_DAY_SUMMARY, 50);
-        assertDailyOutput(patientId, DAY.minusDays(1), 50);
-        assertThat(assertDailyOutput(patientId, DAY, currentTotal)).isEqualTo(currentDailyId);
-        assertThat(assertHourlyOutput(patientId, at(DAY, 19), 50)).isEqualTo(currentHourlyId);
+        assertNoDailyOutput(patientId, DAY.minusDays(1));
+        assertNoDailyOutput(patientId, DAY);
+        assertThat(hourlyOutput(patientId, at(DAY, 19))).isEmpty();
         assertThat(hourlyOutput(patientId, newCurrentOutput)).isEmpty();
     }
 
@@ -291,20 +289,9 @@ class XiuningAh2ReportDataTests extends TestsBase {
                 .startsWith(title).containsPattern("出量 " + outputMl + "(?:\\.0+)?ml"));
     }
 
-    private long assertDailyOutput(long pid, LocalDate date, float expected) {
-        PatientMonitoringRecordStatsDaily row = dailyStats
-            .findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
-                pid, MonEnums.DAILY_TOTAL_OUTPUT_CODE, at(date, 0)).orElseThrow();
-        assertThat(ProtoUtils.decodeGenericValue(row.getParamValue()).getFloatVal())
-            .isEqualTo(expected);
-        return row.getId();
-    }
-
-    private long assertHourlyOutput(long pid, LocalDateTime utc, float expected) {
-        PatientMonitoringRecord row = hourlyOutput(pid, utc).orElseThrow();
-        assertThat(ProtoUtils.decodeMonitoringValue(row.getParamValue()).getValue().getFloatVal())
-            .isEqualTo(expected);
-        return row.getId();
+    private void assertNoDailyOutput(long pid, LocalDate date) {
+        assertThat(dailyStats.findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
+            pid, MonEnums.DAILY_TOTAL_OUTPUT_CODE, at(date, 0))).isEmpty();
     }
 
     private Optional<PatientMonitoringRecord> hourlyOutput(long pid, LocalDateTime utc) {

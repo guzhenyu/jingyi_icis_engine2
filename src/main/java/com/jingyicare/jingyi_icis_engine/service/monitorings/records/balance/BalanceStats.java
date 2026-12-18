@@ -1,6 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 import lombok.AccessLevel;
@@ -10,9 +11,13 @@ import lombok.experimental.Accessors;
 
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordFact;
+import com.jingyicare.jingyi_icis_engine.utils.Consts;
+import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 
 /** 同一窗口与分组下的数值结果。引用本次输入，供报表裁剪半日或护理重查写回值。 */
 @Getter(AccessLevel.PACKAGE)
@@ -47,6 +52,25 @@ public final class BalanceStats {
             if (group.meta().getBalanceRole() == role) return group;
         }
         return null;
+    }
+
+    /** 与业务写回使用相同的合计序列，护理单只在内存中补入小时行。 */
+    public List<MonitoringRecordFact> hourlyFacts() {
+        List<MonitoringRecordFact> totals = new ArrayList<>();
+        for (int role : List.of(MonEnums.BALANCE_TYPE_IN, MonEnums.BALANCE_TYPE_OUT)) {
+            Group group = lastGroup(role);
+            if (group == null) continue;
+            String code = role == MonEnums.BALANCE_TYPE_IN
+                ? MonEnums.NET_HOURLY_IN_CODE : MonEnums.NET_HOURLY_OUT_CODE;
+            ValueMetaPB meta = group.series().meta();
+            for (TimeValue sample : group.series().values()) {
+                totals.add(new MonitoringRecordFact(Consts.VIRTUAL_RECORD_ID, code, sample.time(),
+                    MonitoringValuePB.newBuilder().setValue(sample.value()).build(),
+                    ValueMetaUtils.extractAndFormatParamValue(sample.value(), meta),
+                    meta.getUnit(), "calculated"));
+            }
+        }
+        return totals;
     }
 
     @Getter

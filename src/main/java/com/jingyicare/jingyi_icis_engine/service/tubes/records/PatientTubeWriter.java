@@ -25,7 +25,6 @@ import com.jingyicare.jingyi_icis_engine.repository.tubes.PatientTubeAttrReposit
 import com.jingyicare.jingyi_icis_engine.repository.tubes.PatientTubeRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.tubes.PatientTubeStatusRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
-import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule.Kind;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService.Interval;
@@ -86,7 +85,7 @@ public class PatientTubeWriter {
             record.setRootTubeRecordId(record.getId());
             addAttributes(record.getId(), req.getAttributesList());
             typeWriter.ensureMonitoringParam(type, name);
-            invalidate(record, owner.deptId(), List.of(interval(record)), List.of(), now);
+            invalidate(record, List.of(interval(record)), List.of(), now);
             return new Added(StatusCode.OK, record.getId());
         }, Added.failed(StatusCode.PATIENT_NOT_FOUND));
     }
@@ -98,7 +97,7 @@ public class PatientTubeWriter {
         if (removed == null || invalid(req.getPlannedRemovalAtIso8601(), planned)) {
             return Added.failed(StatusCode.INVALID_TIME_FORMAT);
         }
-        return locks.change(id, true, true, (old, dept) -> {
+        return locks.change(id, true, (old, dept) -> {
             if (old.getRemovedAt() != null
                 || records.existsByPrevTubeRecordIdAndIsDeletedFalse(id)) {
                 return Added.failed(StatusCode.PATIENT_TUBE_NOT_FOUND);
@@ -127,7 +126,7 @@ public class PatientTubeWriter {
                 .plannedRemovalAt(planned != null && planned.isAfter(time) ? planned : null)
                 .build());
             addAttributes(next.getId(), req.getAttributesList());
-            invalidate(old, dept, List.of(before, interval(old), interval(next)), times, now);
+            invalidate(old, List.of(before, interval(old), interval(next)), times, now);
             return new Added(StatusCode.OK, next.getId());
         }, Added.failed(StatusCode.PATIENT_TUBE_NOT_FOUND));
     }
@@ -136,7 +135,7 @@ public class PatientTubeWriter {
         long id = req.getPatientTubeRecordId();
         LocalDateTime removed = parse(req.getRemovedAtIso8601());
         if (invalid(req.getRemovedAtIso8601(), removed)) return StatusCode.INVALID_TIME_FORMAT;
-        return locks.change(id, false, true, (record, dept) -> {
+        return locks.change(id, false, (record, dept) -> {
             if (record.getRemovedAt() != null) return StatusCode.PATIENT_TUBE_NOT_FOUND;
             LocalDateTime now = TimeUtils.roundToMicros(TimeUtils.getNowUtc());
             LocalDateTime time = removed == null ? now : removed;
@@ -147,14 +146,14 @@ public class PatientTubeWriter {
             Interval before = interval(record);
             close(record, time, req.getRemovedBy(), req.getRemovalReason(),
                 req.getIsUnplannedRemoval() == 1, account);
-            invalidate(record, dept, List.of(before, interval(record)), times, now);
+            invalidate(record, List.of(before, interval(record)), times, now);
             return StatusCode.OK;
         }, StatusCode.PATIENT_TUBE_NOT_FOUND);
     }
 
     public StatusCode delete(DeletePatientTubeReq req, CurrentAccount account) {
         long id = req.getPatientTubeRecordId();
-        return locks.change(id, false, true, (record, dept) -> {
+        return locks.change(id, false, (record, dept) -> {
             List<LocalDateTime> times = statuses.findActiveTimes(id);
             LocalDateTime now = TimeUtils.getNowUtc();
             record.setIsDeleted(true);
@@ -163,21 +162,19 @@ public class PatientTubeWriter {
             if (!StrUtils.isBlank(req.getDeleteReason())) {
                 record.setDeleteReason(req.getDeleteReason());
             }
-            invalidate(record, dept, List.of(interval(record)), times, now);
+            invalidateChain(record, List.of(interval(record)), times, now);
             return StatusCode.OK;
         }, StatusCode.OK);
     }
 
     public StatusCode retain(RetainTubeOnDischargeReq req, CurrentAccount account) {
         long id = req.getPatientTubeRecordId();
-        return locks.change(id, false, false, (record, dept) -> {
+        return locks.change(id, false, (record, dept) -> {
             boolean retained = req.getIsRetain() == 1;
             if (Objects.equals(record.getIsRetainedOnDischarge(), retained)) return StatusCode.OK;
             List<LocalDateTime> times = statuses.findActiveTimes(id);
             record.setIsRetainedOnDischarge(retained);
-            // 带管标记不参与旧护理单排版。
-            snapshots.markMonitoringIntervals(Kind.TUBE_RECORD, record.getPid(),
-                List.of(interval(record)), times, TimeUtils.getNowUtc());
+            invalidate(record, List.of(interval(record)), times, TimeUtils.getNowUtc());
             return StatusCode.OK;
         }, StatusCode.PATIENT_TUBE_NOT_FOUND);
     }
@@ -193,7 +190,7 @@ public class PatientTubeWriter {
             return StatusCode.INVALID_TIME_FORMAT;
         }
         List<TubeAttributePB> items = req.getAttrsList();
-        return locks.change(id, !items.isEmpty(), true, (record, dept) -> {
+        return locks.change(id, !items.isEmpty(), (record, dept) -> {
             StatusCode valid = validateAttributes(record.getTubeTypeId(), items);
             if (valid != StatusCode.OK) return valid;
             Interval before = interval(record);
@@ -233,7 +230,11 @@ public class PatientTubeWriter {
             if (changePlan) record.setPlannedRemovalAt(plan);
             record.setInsertedAt(start);
             record.setRemovedAt(end);
-            invalidate(record, dept, List.of(before, after), times, now);
+            if (before.start().equals(start)) {
+                invalidate(record, List.of(before, after), times, now);
+            } else {
+                invalidateChain(record, List.of(before, after), times, now);
+            }
             return StatusCode.OK;
         }, StatusCode.PATIENT_TUBE_NOT_FOUND);
     }
@@ -329,13 +330,33 @@ public class PatientTubeWriter {
         return !StrUtils.isBlank(value) && time == null;
     }
 
-    private void invalidate(
-        PatientTubeRecord record, String dept, List<Interval> intervals,
+    // 删除管段或调整置管时间可能改变后续段的根管名、链首置管时间。
+    // 一并覆盖其他管段及其留置区间之外的历史维护记录。
+    private void invalidateChain(
+        PatientTubeRecord record, List<Interval> intervals,
         List<LocalDateTime> times, LocalDateTime now
     ) {
-        long pid = record.getPid();
-        snapshots.markMonitoringIntervals(Kind.TUBE_RECORD, pid, intervals, times, now);
-        reports.invalidateTubes(pid, dept, intervals, times, now);
+        long root = record.getRootTubeRecordId() == null
+            ? record.getId() : record.getRootTubeRecordId();
+        List<PatientTubeRecord> others = records.findOtherActiveChainSegments(
+            record.getPid(), record.getId(), root);
+        if (others.isEmpty()) {
+            invalidate(record, intervals, times, now);
+            return;
+        }
+        List<Interval> affected = new ArrayList<>(intervals);
+        for (PatientTubeRecord other : others) affected.add(interval(other));
+        List<LocalDateTime> maintenance = new ArrayList<>(times);
+        maintenance.addAll(statuses.findActiveTimesByRecordIds(
+            others.stream().map(PatientTubeRecord::getId).toList()));
+        invalidate(record, affected, maintenance, now);
+    }
+
+    private void invalidate(
+        PatientTubeRecord record, List<Interval> intervals,
+        List<LocalDateTime> times, LocalDateTime now
+    ) {
+        snapshots.markMonitoringIntervals(Kind.TUBE_RECORD, record.getPid(), intervals, times, now);
     }
 
     private final PatientTubeLockPlan locks;
@@ -347,5 +368,4 @@ public class PatientTubeWriter {
     private final PatientTubeAttrRepository attributes;
     private final PatientTubeStatusRecordRepository statuses;
     private final SnapshotService snapshots;
-    private final PatientNursingReportInvalidationService reports;
 }

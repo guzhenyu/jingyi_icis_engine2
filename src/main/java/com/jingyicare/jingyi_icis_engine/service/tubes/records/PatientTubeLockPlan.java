@@ -27,7 +27,7 @@ class PatientTubeLockPlan {
         return locks.executePlannedIfPresent(
             () -> PatientTubeRecordJdbc.forInsert(jdbc, pid, typeId, false),
             owner -> {
-                List<String> keys = keys(owner, true, true);
+                List<String> keys = keys(owner, true);
                 if (config.getTube().getDrainageTubeType().equals(owner.type())) {
                     keys.add(LockKeys.monitoringParam());
                 }
@@ -38,23 +38,22 @@ class PatientTubeLockPlan {
     }
 
     <T> T change(
-        long id, boolean readType, boolean report,
+        long id, boolean readType,
         BiFunction<PatientTubeRecord, String, T> action, T missing
     ) {
         return locks.executePlannedIfPresent(
             () -> PatientTubeRecordJdbc.forChange(jdbc, id, false),
-            owner -> keys(owner, readType, report),
+            owner -> keys(owner, readType),
             owner -> owner.equals(PatientTubeRecordJdbc.forChange(jdbc, id, true)),
             owner -> records.findByIdAndIsDeletedFalse(id)
                 .map(record -> action.apply(record, owner.deptId())).orElse(missing),
             missing);
     }
 
-    private static List<String> keys(Owner owner, boolean readType, boolean report) {
+    private static List<String> keys(Owner owner, boolean readType) {
         List<String> keys = new ArrayList<>();
         keys.add(LockKeys.patientTubeRecord(owner.pid()));
         keys.add(LockKeys.patientSnapshot(owner.pid()));
-        if (report) keys.add(LockKeys.patientNursingReport(owner.pid()));
         // 转科后管段原属性仍属于原管路类型。新插管在写入前另行核对当前科室。
         if (readType && !StrUtils.isBlank(owner.typeDept())) {
             keys.add(LockKeys.tubeType(owner.typeDept()));

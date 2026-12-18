@@ -93,5 +93,3 @@ update his_patient_records set admission_time = '2025-02-01 01:00:00', dept_admi
 
 
 -- 省二院报表
-select pid, effective_time_midnight, last_processed_at, latest_data_time from patient_nursing_reports where effective_time_midnight>'20250923' and pid = 1 order by effective_time_midnight;
-delete from patient_nursing_reports where effective_time_midnight>'20250923';

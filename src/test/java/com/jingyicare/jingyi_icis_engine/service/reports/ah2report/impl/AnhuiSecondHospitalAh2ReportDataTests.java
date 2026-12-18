@@ -2,6 +2,7 @@ package com.jingyicare.jingyi_icis_engine.service.reports.ah2report.impl;
 
 import static com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2ReportCodes.*;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mockStatic;
@@ -24,7 +25,6 @@ import org.apache.pdfbox.pdmodel.font.PDType0Font;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ResourceLoader;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -35,13 +35,10 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
-import com.google.protobuf.ByteString;
 
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.DeptMonitoringGroup;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecordStatsDaily;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
-import com.jingyicare.jingyi_icis_engine.entity.reports.PatientNursingReport;
 import com.jingyicare.jingyi_icis_engine.entity.settings.BalanceStatsShift;
 import com.jingyicare.jingyi_icis_engine.entity.users.RbacDepartment;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
@@ -50,19 +47,16 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationD
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosagePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.Ah2CodeValPB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.Ah2PageDataPB;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.Ah2RowBlockPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.ParamColMetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.TableCommonPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.TextStylePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TypeEnumPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.ValueMetaPB;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
-import com.jingyicare.jingyi_icis_engine.repository.reports.PatientNursingReportRepository;
 import com.jingyicare.jingyi_icis_engine.repository.settings.BalanceStatsShiftRepository;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
@@ -71,13 +65,18 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonMapper;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordLocks;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
-import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.BalanceExclusions;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.settings.MedOrderGroupSettingsService;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2PageData;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2PdfContext;
+import com.jingyicare.jingyi_icis_engine.service.reports.common.NursingReportReader;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.Consts;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
@@ -112,51 +111,109 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
 
     @Test
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    void cacheHitAppendsOnlyMatchingFutureCacheAndLeavesMonitoringGroupsUninitialized() {
-        String deptId = "ah2-cached-day-tests";
-        LocalDate date = LocalDate.of(2025, 8, 1);
-        LocalDateTime startUtc = at(date, 12);
-        PatientRecord patient = new PatientRecord();
-        patient.setDeptId(deptId);
-        patient.setAdmissionTime(startUtc);
-        long patientId = patientRepo.save(patient).getId();
+    void reprintPaginatesFromAdmissionAndNeverAppendsALaterPrintedDay() {
+        String dept = "ah2-reprint";
+        LocalDate day = LocalDate.of(2025, 8, 17);
+        LocalDateTime start = at(day, 8);
+        LocalDateTime boundary = at(day.plusDays(1), 8);
+        LocalDateTime last = at(day.plusDays(2), 8);
+        long pid = seedPatient(dept, start);
+        shifts.save(shift(dept, day, 8, 12));
+        LocalDateTime firstTime = start.plusHours(1);
+        LocalDateTime secondTime = boundary.plusHours(1);
+        saveMonitoringValue(pid, dept, MP_TEMPERATURE, firstTime, 37);
+        saveMonitoringValue(pid, dept, MP_TEMPERATURE, secondTime, 38);
 
-        deptGroupRepo.save(DeptMonitoringGroup.builder()
-            .deptId(deptId).name("出入量")
-            .groupType(MonEnums.GROUP_TYPE_BALANCE).balanceRole(MonEnums.BALANCE_TYPE_IN)
-            .displayOrder(1).sumTypePb("").isDeleted(false).build());
-        saveCachedSummary(patientId, deptId, date, "缓存汇总", true);
-        saveCachedSummary(patientId, deptId, date.plusDays(1), "旧版缓存", false);
-        saveCachedSummary(patientId, deptId, date.plusDays(2), "后续缓存", true);
-        assertThat(patientGroupRepo.findByPidAndIsDeletedFalse(patientId)).isEmpty();
+        assertThat(reportRows(pid, dept, start, boundary))
+            .extracting(row -> row.timestamp).containsExactly(firstTime);
+        assertThat(reportRows(pid, dept, start, last))
+            .extracting(row -> row.timestamp).containsExactly(firstTime, secondTime);
+        // 第二天的临床快照已经存在，前一天尾页仍只包含所选班日的内容。
+        assertThat(reportRows(pid, dept, start, boundary))
+            .extracting(row -> row.timestamp).containsExactly(firstTime);
 
+        // 同一份快照换用每页一行的模板，第二天仍从入科日接续页码。
         Ah2PdfContext ctx = new Ah2PdfContext();
-        ctx.tblCommon = TableCommonPB.newBuilder().setBodyRows(10).build();
+        ctx.tblCommon = TableCommonPB.newBuilder().setBodyRows(1).build();
+        ctx.tblTxtStyle = TextStylePB.getDefaultInstance();
+        ctx.colMetaMap = Map.of(AH2P_TEMPERATURE, ParamColMetaPB.getDefaultInstance());
         Pair<ReturnCode, List<Ah2PageData>> result = reportData.collectPageData(
-            ctx, patientId, deptId, startUtc, startUtc.plusMinutes(30), "ah2-test-account");
-
+            ctx, pid, dept, boundary, last, "ah2-test-account");
         assertThat(result.getFirst().getCode()).isEqualTo(StatusCode.OK_VALUE);
-        assertThat(result.getSecond()).singleElement().satisfies(page ->
-            assertThat(page.rowBlocks).flatExtracting(row -> row.summary)
-                .containsExactly("缓存汇总", "后续缓存"));
+        assertThat(result.getSecond()).singleElement().satisfies(page -> {
+            assertThat(page.pageNumber).isEqualTo(2);
+            assertThat(page.rowBlocks.getFirst().timestamp).isEqualTo(secondTime);
+        });
+    }
 
-        PatientNursingReport report = reportRepo.findByPidAndEffectiveTimeMidnight(
-            patientId, at(date, 0)).orElseThrow();
-        Ah2PageDataPB emptyDay = ProtoUtils.decodeAh2PageData(report.getDataPb()).toBuilder()
-            .clearRowBlocks().build();
-        report.setDataPb(ProtoUtils.encodeAh2PageData(emptyDay));
-        reportRepo.save(report);
-        Pair<ReturnCode, List<Ah2PageData>> empty = reportData.collectPageData(
-            ctx, patientId, deptId, startUtc, startUtc.plusMinutes(30), "ah2-test-account");
-        assertThat(empty.getFirst().getCode()).isEqualTo(StatusCode.OK_VALUE);
-        assertThat(empty.getSecond()).isEmpty();
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void reprintUsesSnapshotNursingRecordsAndIncludesExactShiftEnd() throws IOException {
+        String dept = "ah2-nursing-snapshot";
+        LocalDate day = LocalDate.of(2025, 8, 19);
+        LocalDateTime start = at(day, 8);
+        LocalDateTime end = at(day.plusDays(1), 8);
+        LocalDateTime first = at(day, 9).plusSeconds(3).plusNanos(123_456_000);
+        LocalDateTime second = at(day, 9).plusSeconds(47).plusNanos(654_321_000);
+        long pid = seedPatient(dept, start);
+        shifts.save(shift(dept, day, 8, 12));
+        String insert = """
+            INSERT INTO nursing_records (patient_id, content, effective_time, is_deleted)
+            VALUES (?, ?, ?, false)
+            """;
+        jdbcTemplate.update(insert, pid, "班首", start);
+        jdbcTemplate.update(insert, pid, "复查", second);
+        jdbcTemplate.update(insert, pid, "首次记录", first);
 
-        assertThat(patientGroupRepo.findByPidAndIsDeletedFalse(patientId)).isEmpty();
-        assertThat(jdbcTemplate.queryForObject(
-            "SELECT COUNT(*) FROM app_transaction_locks WHERE resource_key IN (?, ?, ?)",
-            Integer.class, LockKeys.medicationOrderGroup(patientId),
-            LockKeys.patientMonitoringRecord(patientId),
-            LockKeys.patientNursingReport(patientId))).isZero();
+        try (PDDocument doc = new PDDocument()) {
+            Ah2PdfContext ctx = pdfContext(doc);
+            ctx.colMetaMap = Map.of(AH2P_NURSING_RECORD,
+                ParamColMetaPB.newBuilder().setWidth(200).build());
+            assertThat(reportRows(ctx, pid, dept, start, end))
+                .filteredOn(row -> row.wrappedLinesByParam.containsKey(AH2P_NURSING_RECORD))
+                .extracting(row -> row.timestamp,
+                    row -> row.wrappedLinesByParam.get(AH2P_NURSING_RECORD))
+                .containsExactly(tuple(first, List.of("首次记录")),
+                    tuple(second, List.of("复查")));
+            String payload = jdbcTemplate.queryForObject("""
+                SELECT payload FROM patient_snapshots WHERE pid = ? AND statistics_date = ?
+                """, String.class, pid, day);
+            PatientSnapshotPB snapshot = ProtoUtils.decodePatientSnapshot(payload);
+            assertThat(snapshot.getNursingRecordsList()).extracting(record -> record.getContent())
+                .containsExactly("班首", "首次记录", "复查");
+
+            // 模拟旧版仅保留分钟的快照。首次重排时恢复同分钟内的两个原始时刻。
+            PatientSnapshotPB.Builder legacy = snapshot.toBuilder();
+            for (int i = 0; i < legacy.getNursingRecordsCount(); i++) {
+                legacy.getNursingRecordsBuilder(i).setEffectiveTimeIso8601(
+                    TimeUtils.toIso8601String(i == 0 ? start : first, "UTC"));
+            }
+            jdbcTemplate.update("""
+                UPDATE patient_snapshots SET payload = ? WHERE pid = ? AND statistics_date = ?
+                """, ProtoUtils.encodePatientSnapshot(legacy.build()), pid, day);
+            assertThat(reportRows(ctx, pid, dept, start, end))
+                .filteredOn(row -> row.wrappedLinesByParam.containsKey(AH2P_NURSING_RECORD))
+                .extracting(row -> row.timestamp).containsExactly(first, second);
+
+            // 直插绕过失效，两天都应沿用快照。仅刷新次日后取到班末整点。
+            jdbcTemplate.update(insert, pid, "日内新增", first.plusSeconds(1));
+            jdbcTemplate.update(insert, pid, "交班", end);
+            jdbcTemplate.update(insert, pid, "下一班", end.plusNanos(1_000));
+            assertThat(reportRows(ctx, pid, dept, start, end))
+                .filteredOn(row -> row.wrappedLinesByParam.containsKey(AH2P_NURSING_RECORD))
+                .extracting(row -> row.timestamp).containsExactly(first, second);
+            lockExecutor.execute(List.of(LockKeys.patientSnapshot(pid)), () -> {
+                snapshots.markModified(SnapshotModule.Kind.NURSING_RECORD,
+                    List.of(new SnapshotService.Change(pid, end)), TimeUtils.getNowUtc());
+                return null;
+            });
+            assertThat(reportRows(ctx, pid, dept, start, end))
+                .filteredOn(row -> row.wrappedLinesByParam.containsKey(AH2P_NURSING_RECORD))
+                .extracting(row -> row.timestamp,
+                    row -> row.wrappedLinesByParam.get(AH2P_NURSING_RECORD))
+                .containsExactly(tuple(first, List.of("首次记录")),
+                    tuple(second, List.of("复查")), tuple(end, List.of("交班")));
+        }
     }
 
     private record Tube(long id, int status) {}
@@ -188,7 +245,7 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
             """, tube.id(), tube.status(), depth, time);
     }
 
-    private Ah2PdfContext tubeContext(PDDocument doc) throws IOException {
+    private Ah2PdfContext pdfContext(PDDocument doc) throws IOException {
         Ah2PdfContext ctx = new Ah2PdfContext();
         try (InputStream font = resources.getResource(reportProperties.getAh2().getFont())
             .getInputStream()) {
@@ -196,6 +253,11 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
         }
         ctx.tblCommon = TableCommonPB.newBuilder().setWidth(900).setBodyRows(50).build();
         ctx.tblTxtStyle = TextStylePB.newBuilder().setFontSize(8).build();
+        return ctx;
+    }
+
+    private Ah2PdfContext tubeContext(PDDocument doc) throws IOException {
+        Ah2PdfContext ctx = pdfContext(doc);
         ParamColMetaPB column = ParamColMetaPB.newBuilder().setWidth(90).build();
         ctx.colMetaMap = Map.of(AH2P_TUBE_NAME, column, AH2P_TUBE_DEPTH, column,
             AH2P_TUBE_NORMAL, column, AH2P_TUBE_ABNORMAL, column,
@@ -205,7 +267,7 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
 
     @Test
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    void earlyTubeRecordsExpireAtTheNextActualTimeAndStopAtDischarge() throws IOException {
+    void tubeRecordsAppearAtTheActualTimeAndStopAtDischarge() throws IOException {
         String dept = "ah2-tube-expiry";
         LocalDate day = LocalDate.of(2025, 8, 3);
         LocalDateTime start = at(day, 8);
@@ -223,75 +285,85 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
             LocalDateTime inserted = at(day, 9);
             clock.when(TimeUtils::getNowUtc).thenReturn(inserted.minusMinutes(5));
             assertThat(reportRows(ctx, pid, dept, start, end)).isEmpty();
-            assertThat(readCache(pid, day).getNextTubeTimeUtcIso8601())
-                .isEqualTo(TimeUtils.toIso8601StringWithNanos(inserted, "UTC"));
 
-            // 09:55 只能看到插管，提前登记的两次维护中先到时的那次决定下一次重算。
+            // 09:55 只能看到插管。
             clock.when(TimeUtils::getNowUtc).thenReturn(inserted.plusMinutes(55));
             assertThat(reportRows(ctx, pid, dept, start, end))
                 .anyMatch(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_NAME))
                 .noneMatch(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_DEPTH));
-            assertThat(readCache(pid, day).getNextTubeTimeUtcIso8601())
-                .isEqualTo(TimeUtils.toIso8601StringWithNanos(first, "UTC"));
             clock.when(TimeUtils::getNowUtc).thenReturn(first.minusNanos(1_000));
-            assertTubeQueries(0, () -> reportRows(ctx, pid, dept, start, end));
+            assertThat(reportRows(ctx, pid, dept, start, end))
+                .noneMatch(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_DEPTH));
             clock.when(TimeUtils::getNowUtc).thenReturn(first);
             assertThat(reportRows(ctx, pid, dept, start, end))
                 .filteredOn(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_DEPTH))
                 .flatExtracting(row -> row.wrappedLinesByParam.get(AH2P_TUBE_DEPTH))
                 .containsExactly("15");
-            assertThat(readCache(pid, day).getNextTubeTimeUtcIso8601())
-                .isEqualTo(TimeUtils.toIso8601StringWithNanos(second, "UTC"));
 
-            // 出科后时钟继续前进，截止点仍在下次维护前。更正出科时间才应重算。
+            // 出科后重复打印，只有更正出科时间后才可见后一条维护记录。
             PatientRecord patient = patientRepo.findById(pid).orElseThrow();
             patient.setDischargeTime(first.plusMinutes(20));
             patientRepo.save(patient);
             clock.when(TimeUtils::getNowUtc).thenReturn(second.plusMinutes(5));
-            assertTubeQueries(1, () -> assertThat(reportRows(ctx, pid, dept, start, end))
+            assertThat(reportRows(ctx, pid, dept, start, end))
                 .filteredOn(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_DEPTH))
-                .hasSize(1));
+                .hasSize(1);
+            clock.when(TimeUtils::getNowUtc).thenReturn(second.plusMinutes(10));
+            assertThat(reportRows(ctx, pid, dept, start, end))
+                .filteredOn(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_DEPTH))
+                .hasSize(1);
             patient.setDischargeTime(second);
             patientRepo.save(patient);
             assertThat(reportRows(ctx, pid, dept, start, end))
                 .filteredOn(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_DEPTH))
                 .flatExtracting(row -> row.wrappedLinesByParam.get(AH2P_TUBE_DEPTH))
                 .containsExactly("15", "17");
-            Ah2PageDataPB complete = readCache(pid, day);
-            assertThat(complete.hasNextTubeTimeUtcIso8601()).isTrue();
-            assertThat(complete.getNextTubeTimeUtcIso8601()).isEmpty();
-            assertTubeQueries(1, () -> reportRows(ctx, pid, dept, start, end));
         }
     }
 
     @Test
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    void earlyLegacyCacheRebuildsOnceEvenWithoutVisibleStatus() throws IOException {
-        String dept = "ah2-early-legacy";
-        LocalDate day = LocalDate.of(2025, 8, 3);
+    void partialPagesFollowTheClockAndCorrectedDischargeWithoutNewWrites() {
+        String dept = "ah2-partial-pages";
+        LocalDate day = LocalDate.of(2025, 9, 13);
         LocalDateTime start = at(day, 8);
-        LocalDateTime end = at(day, 14);
+        LocalDateTime half = at(day, 20);
+        LocalDateTime end = at(day.plusDays(1), 8);
         long pid = seedPatient(dept, start);
-        Tube tube = seedTube(dept, pid, day, false);
-        saveDepth(tube, at(day, 10), "15");
-        saveCachedSummary(pid, dept, day, "旧页面", true);
-        PatientNursingReport legacy = reportRepo.findByPidAndEffectiveTimeMidnight(
-            pid, at(day, 0)).orElseThrow();
-        legacy.setLastProcessedAt(at(day, 9).plusMinutes(55));
-        reportRepo.save(legacy);
+        shifts.save(shift(dept, day, 8, 12));
+        seedHourlyOutputMetadata();
+        saveOutput(pid, dept, at(day, 9), 10);
+        saveMonitoringValue(pid, dept, MP_TEMPERATURE, at(day, 15), 37);
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            LocalDateTime noon = at(day, 12);
+            clock.when(TimeUtils::getNowUtc).thenReturn(noon);
+            assertThat(reportRows(pid, dept, start, end)).isNotEmpty()
+                .noneMatch(row -> row.isSummaryRow || row.timestamp.isAfter(noon));
 
-        try (PDDocument doc = new PDDocument()) {
-            Ah2PdfContext ctx = tubeContext(doc);
-            assertThat(reportRows(ctx, pid, dept, start, end))
-                .anyMatch(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_DEPTH));
-            assertThat(readCache(pid, day).hasNextTubeTimeUtcIso8601()).isTrue();
-            assertTubeQueries(1, () -> reportRows(ctx, pid, dept, start, end));
+            clock.when(TimeUtils::getNowUtc).thenReturn(half);
+            List<Ah2PageData.RowBlock> rows = reportRows(pid, dept, start, end);
+            assertThat(rows).anyMatch(row -> row.wrappedLinesByParam.containsKey(AH2P_TEMPERATURE));
+            assertSummary(rows, half, Consts.REPORT_TEMPLATE_AH2_HALF_DAY_SUMMARY, 10);
+            assertThat(rows).noneMatch(row -> row.timestamp.isAfter(half));
+
+            clock.when(TimeUtils::getNowUtc).thenReturn(end);
+            assertSummary(reportRows(pid, dept, start, end), end,
+                Consts.REPORT_TEMPLATE_AH2_FULL_DAY_SUMMARY, 10);
+            clock.when(TimeUtils::getNowUtc).thenReturn(end.plusHours(2));
+            assertSummary(reportRows(pid, dept, start, end), end,
+                Consts.REPORT_TEMPLATE_AH2_FULL_DAY_SUMMARY, 10);
+
+            PatientRecord patient = patientRepo.findById(pid).orElseThrow();
+            patient.setDischargeTime(noon);
+            patientRepo.save(patient);
+            assertThat(reportRows(pid, dept, start, end)).isNotEmpty()
+                .noneMatch(row -> row.isSummaryRow || row.timestamp.isAfter(noon));
         }
     }
 
     @Test
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    void tubeStatusNamesInvalidateOnlyDependentDaysAndBatchCheckFuturePages() throws IOException {
+    void reprintUsesCurrentTubeStatusNamesIncludingDeletedDefinitions() throws IOException {
         String dept = "ah2-tube-names";
         LocalDate day = LocalDate.of(2025, 8, 3);
         LocalDate second = day.plusDays(1);
@@ -304,140 +376,25 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
 
         try (PDDocument doc = new PDDocument()) {
             Ah2PdfContext ctx = tubeContext(doc);
-            // 只有插管的日期缓存显式空消息，热读不查管路字典。
-            reportRows(ctx, pid, dept, start, at(day, 14));
-            assertThat(readCache(pid, day).hasTubeStatusNames()).isTrue();
-            assertThat(readCache(pid, day).getTubeStatusNames().getStatusCount()).isZero();
-            assertTubeQueries(0, () -> reportRows(ctx, pid, dept, start, at(day, 14)));
-            LocalDateTime firstStamp = reportRepo.findByPidAndEffectiveTimeMidnight(
-                pid, at(day, 0)).orElseThrow().getLastProcessedAt();
-
-            // 软删除定义仍用于历史排版，同一状态跨日、多次引用只查一次。
+            // 软删除定义仍用于历史排版。
             for (LocalDateTime time : List.of(at(second, 9), at(second, 10), at(third, 9))) {
                 saveDepth(tube, time, "15");
             }
             assertThat(reportRows(ctx, pid, dept, start, end))
                 .filteredOn(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_DEPTH))
                 .hasSize(3);
-            assertThat(readCache(pid, second).getTubeStatusNames().getStatusList())
-                .singleElement().satisfies(spec -> {
-                    assertThat(spec.getId()).isEqualTo(status);
-                    assertThat(spec.getName()).isEqualTo(TUBE_DEPTH_STATUS_NAME);
-                });
-            assertTubeQueries(1, () -> reportRows(ctx, pid, dept, start, end));
-
-            // 同编码恢复并改名。后续页只跳过，纳入请求后重算，原插管日不重算。
+            // 同编码恢复并改名后，下一次打印直接使用当前名称。
             jdbcTemplate.update("""
                 UPDATE tube_type_statuses SET is_deleted = false, name = '新名称' WHERE id = ?
                 """, status);
-            assertTubeQueries(1, () -> assertThat(reportRows(ctx, pid, dept, start, at(day, 14)))
-                .noneMatch(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_DEPTH)));
-            assertThat(readCache(pid, third).getTubeStatusNames().getStatus(0).getName())
-                .isEqualTo(TUBE_DEPTH_STATUS_NAME);
             assertThat(reportRows(ctx, pid, dept, start, end))
                 .noneMatch(row -> row.wrappedLinesByParam.containsKey(AH2P_TUBE_DEPTH));
-            assertThat(readCache(pid, third).getTubeStatusNames().getStatus(0).getName())
-                .isEqualTo("新名称");
-            assertThat(reportRepo.findByPidAndEffectiveTimeMidnight(pid, at(day, 0))
-                .orElseThrow().getLastProcessedAt()).isEqualTo(firstStamp);
-
-            // 旧版管路页没有名称依赖，首次重算后恢复热命中。
-            PatientNursingReport legacy = reportRepo.findByPidAndEffectiveTimeMidnight(
-                pid, at(second, 0)).orElseThrow();
-            legacy.setDataPb(ProtoUtils.encodeAh2PageData(readCache(pid, second).toBuilder()
-                .clearTubeStatusNames().build()));
-            reportRepo.save(legacy);
-            reportRows(ctx, pid, dept, start, end);
-            assertThat(readCache(pid, second).hasTubeStatusNames()).isTrue();
-            assertTubeQueries(1, () -> reportRows(ctx, pid, dept, start, end));
-        }
-    }
-
-    private void assertTubeQueries(int count, Runnable action) {
-        Logger orm = (Logger) LoggerFactory.getLogger("org.hibernate.SQL");
-        Level previous = orm.getLevel();
-        ListAppender<ILoggingEvent> events = new ListAppender<>();
-        events.start();
-        orm.addAppender(events);
-        orm.setLevel(Level.DEBUG);
-        try {
-            action.run();
-            List<String> sql = events.list.stream().map(ILoggingEvent::getFormattedMessage)
-                .filter(s -> s.contains("tube_type_statuses")
-                    || s.contains("patient_tube_status_records")).toList();
-            assertThat(sql).hasSize(count).allSatisfy(statement -> assertThat(statement)
-                .contains("from tube_type_statuses").doesNotContain("patient_tube_status_records"));
-        } finally {
-            orm.setLevel(previous);
-            orm.detachAppender(events);
-            events.stop();
         }
     }
 
     @Test
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    void futureCacheOnlyFillsRowsAfterTheLastRequestedRow() {
-        String deptId = "ah2-cache-overlap-tests";
-        LocalDate previous = LocalDate.of(2025, 9, 1);
-        LocalDate date = previous.plusDays(1);
-        long pid = seedPatient(deptId, at(previous, 8));
-        shifts.save(shift(deptId, previous, 8, 12));
-        shifts.save(shift(deptId, date, 6, 1));
-
-        LocalDateTime rowBoundary = at(date, 8);
-        Ah2PageDataPB previousCache = Ah2PageDataPB.newBuilder()
-            .setBalanceExclusionsSha256(currentDigest(deptId))
-            .setBalanceStartUtcIso8601(iso(at(previous, 8)))
-            .setBalanceEndUtcIso8601(iso(rowBoundary))
-            .setBalanceHalfDayEndUtcIso8601(iso(at(previous, 20)))
-            .setRowStartUtcIso8601(iso(at(previous, 8)))
-            .addRowBlocks(Ah2RowBlockPB.newBuilder().setTsIso8601(iso(rowBoundary))
-                .setIsSummaryRow(true).addSummary("当前末行")).build();
-        Ah2PageDataPB nextCache = Ah2PageDataPB.newBuilder()
-            .setBalanceExclusionsSha256(currentDigest(deptId))
-            .setBalanceStartUtcIso8601(iso(at(date, 6)))
-            .setBalanceEndUtcIso8601(iso(at(date.plusDays(1), 6)))
-            .setBalanceHalfDayEndUtcIso8601(iso(at(date, 7)))
-            .setRowStartUtcIso8601(iso(rowBoundary))
-            .addRowBlocks(Ah2RowBlockPB.newBuilder().setTsIso8601(iso(at(date, 7)))
-                .setIsSummaryRow(true).addSummary("重叠半日汇总"))
-            .addRowBlocks(Ah2RowBlockPB.newBuilder().setTsIso8601(iso(at(date, 9)))
-                .setIsSummaryRow(true).addSummary("后续补齐行")).build();
-        reportRepo.saveAll(List.of(
-            PatientNursingReport.builder().pid(pid).effectiveTimeMidnight(at(previous, 0))
-                .dataPb(ProtoUtils.encodeAh2PageData(previousCache)).lastProcessedAt(rowBoundary)
-                .build(),
-            PatientNursingReport.builder().pid(pid).effectiveTimeMidnight(at(date, 0))
-                .dataPb(ProtoUtils.encodeAh2PageData(nextCache))
-                .lastProcessedAt(at(date.plusDays(1), 7)).build()));
-
-        assertThat(reportRows(pid, deptId, at(previous, 12), rowBoundary))
-            .flatExtracting(row -> row.summary).containsExactly("当前末行", "后续补齐行");
-
-        // 后续补页的维护已到时，跳过旧内容且不越过查询范围重新生成。
-        PatientNursingReport future = reportRepo.findByPidAndEffectiveTimeMidnight(
-            pid, at(date, 0)).orElseThrow();
-        String due = TimeUtils.toIso8601StringWithNanos(at(date, 10), "UTC");
-        future.setDataPb(ProtoUtils.encodeAh2PageData(nextCache.toBuilder()
-            .setNextTubeTimeUtcIso8601(due).build()));
-        reportRepo.save(future);
-        assertThat(reportRows(pid, deptId, at(previous, 12), rowBoundary))
-            .flatExtracting(row -> row.summary).containsExactly("当前末行");
-        assertThat(readCache(pid, date).getNextTubeTimeUtcIso8601()).isEqualTo(due);
-
-        // 后续补页也必须校验名单，不匹配时跳过，不能越过查询范围重新生成。
-        future.setDataPb(ProtoUtils.encodeAh2PageData(nextCache.toBuilder()
-            .setBalanceExclusionsSha256(ByteString.copyFromUtf8("旧的药品名单")).build()));
-        reportRepo.save(future);
-        assertThat(reportRows(pid, deptId, at(previous, 12), rowBoundary))
-            .flatExtracting(row -> row.summary).containsExactly("当前末行");
-        assertThat(readCache(pid, date).getBalanceExclusionsSha256())
-            .isEqualTo(ByteString.copyFromUtf8("旧的药品名单"));
-    }
-
-    @Test
-    @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    void cutoffKeepsExactDailyTotalsAndNarrativeRowsAndRebuildsChangedCache() {
+    void cutoffKeepsDailyTotalsAndReprintsWithCurrentHalfDayBoundary() {
         String deptId = "ah2-overlapping-stats-tests";
         LocalDate previous = LocalDate.of(2025, 8, 1);
         LocalDate date = previous.plusDays(1);
@@ -458,8 +415,8 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
         assertSummary(rows, at(date, 18), Consts.REPORT_TEMPLATE_AH2_HALF_DAY_SUMMARY, 120);
         assertSummary(rows, at(date.plusDays(1), 6),
             Consts.REPORT_TEMPLATE_AH2_FULL_DAY_SUMMARY, 180);
-        assertDailyOutput(pid, previous, 100);
-        assertDailyOutput(pid, date, 180);
+        assertNoDailyOutput(pid, previous);
+        assertNoDailyOutput(pid, date);
         assertThat(dailyStats.findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
             pid, MonEnums.DAILY_TOTAL_OUTPUT_CODE, at(date.plusDays(1), 0))).isEmpty();
 
@@ -467,11 +424,6 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
         assertAccumulatedOutput(rows, at(date, 7), 60);
         assertAccumulatedOutput(rows, at(date, 8), 100);
         assertAccumulatedOutput(rows, at(date, 9), 120);
-        Ah2PageDataPB cached = readCache(pid, date);
-        assertThat(cached.getBalanceStartUtcIso8601()).isEqualTo(iso(at(date, 6)));
-        assertThat(cached.getRowStartUtcIso8601()).isEqualTo(iso(at(date, 8)));
-        assertThat(cached.getBalanceHalfDayEndUtcIso8601()).isEqualTo(iso(at(date, 18)));
-
         cutoff.setHalfDayShiftHours(1);
         shifts.save(cutoff);
         List<Ah2PageData.RowBlock> refreshed =
@@ -480,9 +432,7 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
         assertSummary(refreshed, at(date, 7), Consts.REPORT_TEMPLATE_AH2_HALF_DAY_SUMMARY, 30);
         assertThat(refreshed).noneMatch(row ->
             row.isSummaryRow && row.timestamp.equals(at(date, 18)));
-        assertThat(readCache(pid, date).getBalanceHalfDayEndUtcIso8601())
-            .isEqualTo(iso(at(date, 7)));
-        assertDailyOutput(pid, date, 180);
+        assertNoDailyOutput(pid, date);
     }
 
     @Test
@@ -511,31 +461,79 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
             .extracting(row -> row.timestamp).containsExactly(gapTime);
         assertSummary(rows, newEnd, Consts.REPORT_TEMPLATE_AH2_FULL_DAY_SUMMARY, 110);
         assertAccumulatedOutput(rows, at(date, 11), 50);
-        assertDailyOutput(pid, previous, 30);
-        long newDailyId = assertDailyOutput(pid, date, 110);
-        long newHourlyId = assertHourlyOutput(pid, newStart, 50);
+        assertSummary(rows, previousEnd, Consts.REPORT_TEMPLATE_AH2_FULL_DAY_SUMMARY, 30);
+        assertNoDailyOutput(pid, previous);
+        assertNoDailyOutput(pid, date);
+        assertThat(hourlyOutput(pid, newStart)).isEmpty();
         assertThat(hourlyOutput(pid, gapTime)).isEmpty();
 
         LocalDateTime newRecordTime = at(date, 12);
         saveOutput(pid, deptId, at(previous, 11), 5);
         saveOutput(pid, deptId, newRecordTime, 70);
-        lockExecutor.execute(List.of(LockKeys.patientNursingReport(pid)), () -> {
-            reportRepo.updateLatestDataTimeForDays(pid,
-                List.of(at(previous, 0), at(date, 0)), TimeUtils.getNowUtc());
+        List<Ah2PageData.RowBlock> reprinted = reportRows(pid, deptId, previousStart, previousEnd);
+        // 绕过业务写入的直插不会改变已存快照，正常通知变更后再重算。
+        assertSummary(reprinted, previousEnd, Consts.REPORT_TEMPLATE_AH2_FULL_DAY_SUMMARY, 30);
+        lockExecutor.execute(List.of(LockKeys.patientSnapshot(pid)), () -> {
+            snapshots.markMonitoringModified(
+                List.of(new SnapshotService.Change(pid, at(previous, 11))), TimeUtils.getNowUtc());
             return null;
         });
-
-        List<Ah2PageData.RowBlock> reprinted = reportRows(pid, deptId, previousStart, previousEnd);
-        assertSummary(reprinted, previousEnd, Consts.REPORT_TEMPLATE_AH2_FULL_DAY_SUMMARY, 35);
-        assertDailyOutput(pid, previous, 35);
-        assertThat(assertDailyOutput(pid, date, 110)).isEqualTo(newDailyId);
-        assertThat(assertHourlyOutput(pid, newStart, 50)).isEqualTo(newHourlyId);
+        assertSummary(reportRows(pid, deptId, previousStart, previousEnd), previousEnd,
+            Consts.REPORT_TEMPLATE_AH2_FULL_DAY_SUMMARY, 35);
+        assertNoDailyOutput(pid, previous);
+        assertNoDailyOutput(pid, date);
+        assertThat(hourlyOutput(pid, newStart)).isEmpty();
         assertThat(hourlyOutput(pid, newRecordTime)).isEmpty();
     }
 
     @Test
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    void changingExclusionsRebuildsCachedSummariesEvenWhenTheTotalStaysTheSame() {
+    void warmPrintUsesSnapshotsWithoutScanningClinicalTablesOrSavingTotals() {
+        String dept = "ah2-snapshot-scans";
+        LocalDate date = LocalDate.of(2025, 8, 23);
+        LocalDateTime start = at(date, 8);
+        LocalDateTime end = at(date.plusDays(1), 8);
+        long pid = seedPatient(dept, start);
+        shifts.save(shift(dept, date, 8, 12));
+        seedHourlyOutputMetadata();
+        saveOutput(pid, dept, at(date, 10), 30);
+        saveDrug(pid, dept, at(date, 9), "测试药", "intravenous_intake");
+        Tube tube = seedTube(dept, pid, date, false);
+        saveDepth(tube, at(date, 10), "32");
+        StatsDayWindow day = resolver.resolveByDate(date, dept);
+        String scans = """
+            SELECT relname, seq_scan, coalesce(idx_scan, 0) AS idx_scan
+            FROM pg_stat_xact_user_tables WHERE relname IN (
+                'medication_order_groups', 'medication_execution_records',
+                'medication_execution_actions', 'medication_execution_record_stats',
+                'patient_monitoring_records', 'patient_monitoring_record_stats_daily',
+                'nursing_records', 'patient_scores', 'patient_bga_records',
+                'patient_bga_record_details', 'patient_tube_records',
+                'patient_tube_attrs', 'patient_tube_status_records') ORDER BY relname
+            """;
+        // 同一连接读取当前事务的真实扫描计数，先以首次加载验证统计口径。
+        for (boolean warm : List.of(false, true)) {
+            lockExecutor.execute(MonitoringRecordLocks.snapshotRead(pid), () -> {
+                List<Map<String, Object>> before = jdbcTemplate.queryForList(scans);
+                NursingReportReader.Rows rows = reportReader.readInTransaction(
+                    pid, dept, day, start, end.plusMinutes(1), start, null);
+                assertThat(rows.records()).extracting(PatientMonitoringRecord::getMonitoringParamCode)
+                    .contains("intravenous_intake", MonEnums.NET_HOURLY_OUT_CODE);
+                List<Map<String, Object>> after = jdbcTemplate.queryForList(scans);
+                if (warm) assertThat(after).containsExactlyElementsOf(before);
+                else assertThat(after).isNotEqualTo(before);
+                return null;
+            });
+        }
+        assertThat(records.findByPidAndIsDeletedFalse(pid))
+            .extracting(PatientMonitoringRecord::getMonitoringParamCode)
+            .containsExactly("test_param3_out");
+        assertNoDailyOutput(pid, date);
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void changingExclusionsUpdatesSummariesEvenWhenTheTotalStaysTheSame() {
         String deptId = "ah2-exclusions";
         LocalDate date = LocalDate.of(2025, 8, 8);
         long pid = seedPatient(deptId, at(date, 8));
@@ -550,16 +548,15 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
         assertIntakeSummary(pid, deptId, date, "入量 25ml", "胃肠入量: 20ml");
         exclude(deptId, "甲", "乙");
         assertIntakeSummary(pid, deptId, date, "入量 5ml");
-        ByteString both = readCache(pid, date).getBalanceExclusionsSha256();
         exclude(deptId, " 乙 ", "甲", "乙");
-        assertThat(currentDigest(deptId)).isEqualTo(both);
+        assertIntakeSummary(pid, deptId, date, "入量 5ml");
         exclude(deptId);
         assertIntakeSummary(pid, deptId, date, "入量 45ml", "静脉入量: 20ml", "胃肠入量: 20ml");
     }
 
     @Test
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    void waitingForPatientLockRechecksTheExclusionsBeforeWriting() throws Exception {
+    void waitingForPatientLockRechecksTheExclusionsBeforePrinting() throws Exception {
         String deptId = "ah2-exclusion-race";
         LocalDate date = LocalDate.of(2025, 8, 10);
         long pid = seedPatient(deptId, at(date, 8));
@@ -592,34 +589,12 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
             .noneMatch(record -> "medication".equals(record.getSource()));
     }
 
-    @Test
-    @Transactional(propagation = Propagation.NOT_SUPPORTED)
-    void missingDigestIsNotAnEmptyExclusionList() {
-        String deptId = "ah2-no-digest";
-        LocalDate date = LocalDate.of(2025, 8, 9);
-        long pid = seedPatient(deptId, at(date, 8));
-        shifts.save(shift(deptId, date, 8, 12));
-        exclude(deptId);
-        saveMonitoringValue(pid, deptId, "test_param1_in", at(date, 10), 5);
-        saveCachedSummary(pid, deptId, date, "旧缓存", true);
-        PatientNursingReport old = reportRepo.findByPidAndEffectiveTimeMidnight(
-            pid, at(date, 0)).orElseThrow();
-        old.setDataPb(ProtoUtils.encodeAh2PageData(readCache(pid, date).toBuilder()
-            .clearBalanceExclusionsSha256().build()));
-        reportRepo.save(old);
-        assertIntakeSummary(pid, deptId, date, "入量 5ml");
-        assertThat(readCache(pid, date).getBalanceExclusionsSha256())
-            .isNotEqualTo(ByteString.EMPTY).isEqualTo(currentDigest(deptId));
-    }
-
     private void assertIntakeSummary(
         long pid, String deptId, LocalDate date, String... expected
     ) {
         assertThat(reportRows(pid, deptId, at(date, 8), at(date, 21)))
             .filteredOn(row -> row.isSummaryRow).hasSize(2)
             .allSatisfy(row -> assertThat(String.join("", row.summary)).contains(expected));
-        assertThat(readCache(pid, date).getBalanceExclusionsSha256())
-            .isEqualTo(currentDigest(deptId));
     }
 
     private void exclude(String deptId, String... names) {
@@ -628,11 +603,6 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
             .addAllMedicationNamesExcludedFromBalanceIn(List.of(names)).build();
         assertThat(settings.update(deptId, updated,
             List.of("medicationNamesExcludedFromBalanceIn"), "admin")).isEqualTo(StatusCode.OK);
-    }
-
-    private ByteString currentDigest(String deptId) {
-        return AnhuiSecondHospitalAh2ReportData.exclusionsDigest(
-            BalanceExclusions.from(settings.get(deptId)));
     }
 
     private void saveDrug(
@@ -670,39 +640,6 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
                  intake_vol_ml, is_deleted)
             VALUES (?, 'admin', ?, ?, 20, FALSE)
             """, execution, time, MedicationOrderEnums.ACTION_TYPE_COMPLETE);
-    }
-
-    @Test
-    void rebuildsOnlyOldOrMismatchedCachesContainingMedicationVolumes() {
-        for (String code : List.of(AH2P_MEDICATION_ML, AH2P_NASOGASTRIC_ML)) {
-            Ah2PageDataPB old = Ah2PageDataPB.newBuilder().addRowBlocks(
-                Ah2RowBlockPB.newBuilder().addWrappedLinesByParam(
-                    Ah2CodeValPB.newBuilder().setCode(code).addValue("12"))).build();
-            assertThat(AnhuiSecondHospitalAh2ReportData.matchesDosePrecision(old, 0)).isFalse();
-            Ah2PageDataPB current = old.toBuilder().setDoseDecimalPlaces(1).build();
-            assertThat(AnhuiSecondHospitalAh2ReportData.matchesDosePrecision(current, 1)).isTrue();
-            assertThat(AnhuiSecondHospitalAh2ReportData.matchesDosePrecision(current, 0)).isFalse();
-        }
-        assertThat(AnhuiSecondHospitalAh2ReportData.matchesDosePrecision(
-            Ah2PageDataPB.getDefaultInstance(), 1)).isTrue();
-    }
-
-    private void saveCachedSummary(
-        long pid, String deptId, LocalDate date, String summary, boolean current
-    ) {
-        LocalDateTime end = at(date.plusDays(1), 8);
-        Ah2PageDataPB.Builder data = Ah2PageDataPB.newBuilder()
-            .addRowBlocks(Ah2RowBlockPB.newBuilder().setTsIso8601(iso(at(date, 12)))
-                .setIsSummaryRow(true).addSummary(summary));
-        if (current) {
-            data.setBalanceExclusionsSha256(currentDigest(deptId));
-            data.setBalanceStartUtcIso8601(iso(at(date, 8))).setBalanceEndUtcIso8601(iso(end))
-                .setBalanceHalfDayEndUtcIso8601(iso(at(date, 20)))
-                .setRowStartUtcIso8601(iso(at(date, 8)));
-        }
-        reportRepo.save(PatientNursingReport.builder().pid(pid).effectiveTimeMidnight(at(date, 0))
-            .dataPb(ProtoUtils.encodeAh2PageData(data.build()))
-            .lastProcessedAt(end.plusHours(1)).build());
     }
 
     private long seedPatient(String deptId, LocalDateTime admission) {
@@ -791,20 +728,9 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
                 row.wrappedLinesByParam.get(AH2P_ACCUMULATED_OUTPUT).getFirst())).isEqualTo(ml));
     }
 
-    private long assertDailyOutput(long pid, LocalDate date, float ml) {
-        PatientMonitoringRecordStatsDaily stats = dailyStats
-            .findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
-                pid, MonEnums.DAILY_TOTAL_OUTPUT_CODE, at(date, 0)).orElseThrow();
-        assertThat(ProtoUtils.decodeGenericValue(stats.getParamValue()).getFloatVal())
-            .isEqualTo(ml);
-        return stats.getId();
-    }
-
-    private long assertHourlyOutput(long pid, LocalDateTime utc, float ml) {
-        PatientMonitoringRecord record = hourlyOutput(pid, utc).orElseThrow();
-        MonitoringValuePB value = ProtoUtils.decodeMonitoringValue(record.getParamValue());
-        assertThat(value.getValue().getFloatVal()).isEqualTo(ml);
-        return record.getId();
+    private void assertNoDailyOutput(long pid, LocalDate date) {
+        assertThat(dailyStats.findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
+            pid, MonEnums.DAILY_TOTAL_OUTPUT_CODE, at(date, 0))).isEmpty();
     }
 
     private Optional<PatientMonitoringRecord> hourlyOutput(long pid, LocalDateTime utc) {
@@ -812,19 +738,9 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
             pid, MonEnums.NET_HOURLY_OUT_CODE, utc);
     }
 
-    private Ah2PageDataPB readCache(long pid, LocalDate date) {
-        PatientNursingReport report = reportRepo.findByPidAndEffectiveTimeMidnight(pid, at(date, 0))
-            .orElseThrow();
-        return ProtoUtils.decodeAh2PageData(report.getDataPb());
-    }
-
     private LocalDateTime at(LocalDate date, int hour) {
         String zoneId = protoService.getConfig().getZoneId();
         return TimeUtils.getUtcFromLocalDateTime(date.atTime(hour, 0), zoneId);
-    }
-
-    private String iso(LocalDateTime utc) {
-        return TimeUtils.toIso8601String(utc, "UTC");
     }
 
     private boolean seededHourlyOutput;
@@ -833,12 +749,12 @@ class AnhuiSecondHospitalAh2ReportDataTests extends TestsBase {
     @Autowired private AnhuiSecondHospitalAh2ReportData reportData;
     @Autowired private MedOrderGroupSettingsService settings;
     @Autowired private ConfigProtoService protoService;
-    @Autowired private DeptMonitoringGroupRepository deptGroupRepo;
-    @Autowired private PatientMonitoringGroupRepository patientGroupRepo;
     @Autowired private PatientRecordRepository patientRepo;
-    @Autowired private PatientNursingReportRepository reportRepo;
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private RbacDepartmentRepository departments;
+    @Autowired private NursingReportReader reportReader;
+    @Autowired private StatsDayWindowResolver resolver;
+    @Autowired private SnapshotService snapshots;
     @Autowired private LockExecutor lockExecutor;
     @Autowired private DeptMonMetaService deptMonMetaService;
     @Autowired private BalanceStatsShiftRepository shifts;

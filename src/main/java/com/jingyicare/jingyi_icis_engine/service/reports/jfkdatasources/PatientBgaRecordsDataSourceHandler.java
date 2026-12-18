@@ -19,10 +19,10 @@ import org.springframework.stereotype.Component;
 import lombok.extern.slf4j.Slf4j;
 
 import com.jingyicare.jingyi_icis_engine.entity.bga.BgaParam;
-import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecord;
-import com.jingyicare.jingyi_icis_engine.entity.bga.PatientBgaRecordDetail;
 import com.jingyicare.jingyi_icis_engine.entity.users.Account;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.BgaResultPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisBga.PatientBgaRecordPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkDataSourcePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkFieldDataPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValPB;
@@ -41,14 +41,14 @@ import com.jingyicare.jingyi_icis_engine.service.reports.common.JfkPdfUtils;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.PdfFontSet;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
-import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ValueMetaUtils;
 
 @Component
 @Slf4j
-public class PatientBgaRecordsDataSourceHandler extends AbstractJfkDataSourceHandler {
+public class PatientBgaRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
+    implements JfkDataSourceHandler.WithSnapshot {
     public PatientBgaRecordsDataSourceHandler(
         JfkDataSourceSupport support,
         BgaReader bgaReader,
@@ -76,6 +76,13 @@ public class PatientBgaRecordsDataSourceHandler extends AbstractJfkDataSourceHan
 
     @Override
     public Pair<ReturnCode, JfkDataSourcePB> handle(JfkDataSourcePB input) {
+        return handleWithSnapshot(input, null, false);
+    }
+
+    @Override
+    public Pair<ReturnCode, JfkDataSourcePB> handleWithSnapshot(
+        JfkDataSourcePB input, CompactReportDay day, boolean groupLockHeld
+    ) {
         Long pid = getInt64Input(input, FIELD_PID);
         String queryStartIso = getStringInput(input, FIELD_QUERY_START);
         List<Double> colWidths = getDoubleArrayInput(input, FIELD_COL_WIDTHS);
@@ -98,10 +105,9 @@ public class PatientBgaRecordsDataSourceHandler extends AbstractJfkDataSourceHan
 
         StatsDayWindow window = windowResult.getSecond().dayWindow();
         String deptId = windowResult.getSecond().patient().getDeptId();
-        BgaReader.Report report = bgaReader.readReport(
-            pid, window.monitoringStartUtc(), window.monitoringEndUtc());
-        List<PatientBgaRecord> records = report.records();
-        Map<Long, List<PatientBgaRecordDetail>> detailsByRecordId = report.detailsByRecord();
+        List<PatientBgaRecordPB> records = day == null
+            ? bgaReader.readSnapshots(pid, List.of(window)).get(window)
+            : day.snapshot(pid, deptId, window).getBgaRecordsList();
         Map<String, MonitoringParamPB> paramMap = deptMonMetaReader.getMonitoringParams(deptId);
         Map<String, Integer> bgaParamOrder = bgaParamOrder(deptId);
         Map<Long, Account> accounts = signatureResolver.loadAccounts(
@@ -112,7 +118,7 @@ public class PatientBgaRecordsDataSourceHandler extends AbstractJfkDataSourceHan
         try (PDDocument document = new PDDocument()) {
             PdfFontSet font = records.isEmpty() ? null : loadFont(document);
             rows = buildRows(
-                records, detailsByRecordId, paramMap, bgaParamOrder, accounts,
+                records, paramMap, bgaParamOrder, accounts,
                 colWidths, font, fontSize, charSpacing, hPadding
             );
         } catch (IOException e) {
@@ -129,8 +135,7 @@ public class PatientBgaRecordsDataSourceHandler extends AbstractJfkDataSourceHan
     }
 
     private BgaRows buildRows(
-        List<PatientBgaRecord> records,
-        Map<Long, List<PatientBgaRecordDetail>> detailsByRecordId,
+        List<PatientBgaRecordPB> records,
         Map<String, MonitoringParamPB> paramMap,
         Map<String, Integer> bgaParamOrder,
         Map<Long, Account> accounts,
@@ -145,28 +150,30 @@ public class PatientBgaRecordsDataSourceHandler extends AbstractJfkDataSourceHan
             return rows;
         }
 
-        for (PatientBgaRecord record : records) {
+        for (PatientBgaRecordPB record : records) {
             rows.add(
-                stringsVal(List.of(formatEffectiveTime(record.getEffectiveTime()))),
+                stringsVal(List.of(formatEffectiveTime(record.getEffectiveTimeUtcIso8601()))),
                 stringsVal(List.of(categoryName(record))),
                 stringsVal(wrap(
-                    bgaDetails(record, detailsByRecordId.getOrDefault(record.getId(), List.of()), paramMap, bgaParamOrder),
+                    bgaDetails(record, paramMap, bgaParamOrder),
                     BGA_DETAILS_COL_INDEX, colWidths, font, fontSize, charSpacing, hPadding
                 )),
-                strVal(signatureResolver.resolve(record.getRecordedBy(),
-                    record.getRecordedByAccountName(), accounts).displayValue()),
-                strVal(signatureResolver.resolve(record.getReviewedBy(),
-                    record.getReviewedByAccountName(), accounts).displayValue())
+                strVal(signatureResolver.resolve(record.getRecordedByAccountId(),
+                    record.getRecordedBy(), accounts).displayValue()),
+                strVal(signatureResolver.resolve(record.getReviewedByAccountId(),
+                    record.getReviewedBy(), accounts).displayValue())
             );
         }
         return rows;
     }
 
-    private List<String> bgaSignatureAccountRefs(List<PatientBgaRecord> records) {
+    private List<String> bgaSignatureAccountRefs(List<PatientBgaRecordPB> records) {
         List<String> result = new ArrayList<>();
-        for (PatientBgaRecord record : records) {
-            if (!StrUtils.isBlank(record.getRecordedBy())) result.add(record.getRecordedBy());
-            if (!StrUtils.isBlank(record.getReviewedBy())) result.add(record.getReviewedBy());
+        for (PatientBgaRecordPB record : records) {
+            String recorder = record.getRecordedByAccountId();
+            String reviewer = record.getReviewedByAccountId();
+            if (!StrUtils.isBlank(recorder)) result.add(recorder);
+            if (!StrUtils.isBlank(reviewer)) result.add(reviewer);
         }
         return result;
     }
@@ -183,38 +190,33 @@ public class PatientBgaRecordsDataSourceHandler extends AbstractJfkDataSourceHan
     }
 
     private String bgaDetails(
-        PatientBgaRecord record,
-        List<PatientBgaRecordDetail> details,
+        PatientBgaRecordPB record,
         Map<String, MonitoringParamPB> paramMap,
         Map<String, Integer> bgaParamOrder
     ) {
-        return details.stream()
+        return record.getBgaResultList().stream()
             .sorted(detailComparator(bgaParamOrder))
             .map(detail -> bgaDetail(record, detail, paramMap))
             .filter(value -> !StrUtils.isBlank(value))
             .collect(Collectors.joining("; "));
     }
 
-    private Comparator<PatientBgaRecordDetail> detailComparator(Map<String, Integer> bgaParamOrder) {
-        Function<PatientBgaRecordDetail, Integer> displayOrder = detail ->
-            bgaParamOrder.getOrDefault(detail.getMonitoringParamCode(), Integer.MAX_VALUE);
-        return Comparator.comparing(displayOrder)
-            .thenComparing(
-                PatientBgaRecordDetail::getId,
-                Comparator.nullsLast(Long::compareTo)
-            );
+    private Comparator<BgaResultPB> detailComparator(Map<String, Integer> bgaParamOrder) {
+        Function<BgaResultPB, Integer> displayOrder = detail ->
+            bgaParamOrder.getOrDefault(detail.getParamCode(), Integer.MAX_VALUE);
+        return Comparator.comparing(displayOrder).thenComparingLong(BgaResultPB::getId);
     }
 
     private String bgaDetail(
-        PatientBgaRecord record,
-        PatientBgaRecordDetail detail,
+        PatientBgaRecordPB record,
+        BgaResultPB detail,
         Map<String, MonitoringParamPB> paramMap
     ) {
-        MonitoringParamPB param = paramMap.get(detail.getMonitoringParamCode());
+        MonitoringParamPB param = paramMap.get(detail.getParamCode());
         if (param == null) {
             log.warn(
                 "BGA param not configured for compact report, recordId={}, paramCode={}",
-                record.getId(), detail.getMonitoringParamCode()
+                record.getId(), detail.getParamCode()
             );
             return "";
         }
@@ -225,29 +227,29 @@ public class PatientBgaRecordsDataSourceHandler extends AbstractJfkDataSourceHan
         return param.getName() + ": " + value;
     }
 
-    private String displayValue(PatientBgaRecordDetail detail, MonitoringParamPB param) {
-        if (!StrUtils.isBlank(detail.getParamValueStr())) {
-            return detail.getParamValueStr();
+    private String displayValue(BgaResultPB detail, MonitoringParamPB param) {
+        if (!StrUtils.isBlank(detail.getValueStr())) {
+            return detail.getValueStr();
         }
-        // 默认数值 0 的 PB 编码是空串，缺失或损坏的值由解码器识别。
-        GenericValuePB value = ProtoUtils.decodeGenericValue(detail.getParamValue());
+        // 数值零有 value，缺失或损坏的原值没有 value。
+        if (!detail.hasValue()) return "";
+        GenericValuePB value = detail.getValue();
         if (!BgaValue.matches(value, param.getValueMeta())) return "";
         return ValueMetaUtils.extractAndFormatParamValue(value, param.getValueMeta());
     }
 
-    private String formatEffectiveTime(LocalDateTime effectiveTimeUtc) {
+    private String formatEffectiveTime(String effectiveTime) {
+        LocalDateTime effectiveTimeUtc = TimeUtils.fromIso8601String(effectiveTime, "UTC");
         if (effectiveTimeUtc == null) return "";
-        return TimeUtils.getLocalDateTimeFromUtc(effectiveTimeUtc, support.getZoneId()).format(DATE_TIME_FORMATTER);
+        return TimeUtils.getLocalDateTimeFromUtc(effectiveTimeUtc, support.getZoneId())
+            .format(DATE_TIME_FORMATTER);
     }
 
-    private String categoryName(PatientBgaRecord record) {
-        Integer categoryId = record.getBgaCategoryId();
-        if (categoryId != null) {
-            for (EnumValue category : configProtoService.getConfig().getBga().getEnums().getBgaCategoryList()) {
-                if (category.getId() == categoryId) {
-                    return category.getName();
-                }
-            }
+    private String categoryName(PatientBgaRecordPB record) {
+        int categoryId = record.getBgaCategoryId();
+        for (EnumValue category : configProtoService.getConfig().getBga().getEnums()
+            .getBgaCategoryList()) {
+            if (category.getId() == categoryId) return category.getName();
         }
         log.warn(
             "BGA category not configured for compact report, recordId={}, categoryId={}",

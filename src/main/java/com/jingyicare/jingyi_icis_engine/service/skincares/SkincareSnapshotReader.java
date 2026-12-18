@@ -24,7 +24,10 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 @Service
 @RequiredArgsConstructor
 public class SkincareSnapshotReader {
-    public record Facts(List<PatientSkincarePlanPB> plans, List<PatientSkincareRecordPB> records) {}
+    public record Facts(
+        List<PatientSkincarePlanPB> plans, List<PatientSkincareRecordPB> records,
+        List<PatientSkincarePlanPB> recordPlans
+    ) {}
 
     public List<Facts> read(long pid, MonitoringWindows windows) {
         List<Day> days = Stream.generate(Day::new).limit(windows.starts().size()).toList();
@@ -42,6 +45,8 @@ public class SkincareSnapshotReader {
     private static final class Day {
         void plan(ResultSet rs) throws SQLException {
             long id = rs.getLong("id");
+            List<PatientSkincarePlanPB.Builder> plans = rs.getBoolean("in_window")
+                ? activePlans : recordPlans;
             if (plans.isEmpty() || plans.getLast().getId() != id) {
                 plans.add(PatientSkincarePlanPB.newBuilder().setId(id)
                     .setPid(rs.getLong("pid")).setDeptId(rs.getString("dept_id"))
@@ -63,6 +68,7 @@ public class SkincareSnapshotReader {
                 records.add(PatientSkincareRecordPB.newBuilder().setId(id)
                     .setPid(rs.getLong("pid")).setDeptId(rs.getString("dept_id"))
                     .setPatientSkincarePlanId(rs.getLong("patient_skincare_plan_id"))
+                    .setModifiedBy(Objects.toString(rs.getString("modified_by"), ""))
                     .setCreatedAtIso8601(time(rs, "created_at")));
             }
             Long attr = rs.getObject("attr_id", Long.class);
@@ -72,11 +78,14 @@ public class SkincareSnapshotReader {
         }
 
         Facts facts() {
-            return new Facts(plans.stream().map(PatientSkincarePlanPB.Builder::build).toList(),
-                records.stream().map(PatientSkincareRecordPB.Builder::build).toList());
+            return new Facts(
+                activePlans.stream().map(PatientSkincarePlanPB.Builder::build).toList(),
+                records.stream().map(PatientSkincareRecordPB.Builder::build).toList(),
+                recordPlans.stream().map(PatientSkincarePlanPB.Builder::build).toList());
         }
 
-        private final List<PatientSkincarePlanPB.Builder> plans = new ArrayList<>();
+        private final List<PatientSkincarePlanPB.Builder> activePlans = new ArrayList<>();
+        private final List<PatientSkincarePlanPB.Builder> recordPlans = new ArrayList<>();
         private final List<PatientSkincareRecordPB.Builder> records = new ArrayList<>();
     }
 

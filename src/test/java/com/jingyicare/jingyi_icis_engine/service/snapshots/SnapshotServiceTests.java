@@ -54,6 +54,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationExe
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationIntakeHourPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationRunningSpanPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.ScoreRecordFactPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.GenericResp;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.repository.nursingrecords.NursingRecordRepository;
@@ -61,6 +62,7 @@ import com.jingyicare.jingyi_icis_engine.repository.snapshots.PatientSnapshotRep
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordLocks;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationCommand;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayConfigService;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
@@ -472,6 +474,8 @@ class SnapshotServiceTests extends TestsBase {
             .setGroupScoreText("15分").build();
         String modifiedAt = iso(NOW.plusSeconds(1));
         PatientSnapshotPB payload = initial.toBuilder().addScoreGroups(score)
+            .addScoreRecordFacts(ScoreRecordFactPB.newBuilder().setCode("gcs").setScoreStr("15分")
+                .setEffectiveTimeUtcIso8601(iso(window(DAY).monitoringStartUtc())))
             .setScoreGroupLmaIso8601(iso(NOW.minusSeconds(2)))
             .setScoreGroupSaIso8601(iso(NOW.minusSeconds(1)))
             .setNursingRecordLmaIso8601(modifiedAt)
@@ -679,6 +683,21 @@ class SnapshotServiceTests extends TestsBase {
                 assertThat(stored(day).getSnapshotAt()).isNull();
             }
 
+            // 切班再恢复后，先打印标准观察单不能让原先的空给药快照重新生效。
+            if (change == StatisticsConfigChange.UPDATE_HOUR) {
+                StatsDayWindow restored = window(day);
+                List<String> keys = MonitoringRecordLocks.snapshotRead(PID);
+                executor.execute(keys, () -> service.getReportObservationsInTransaction(
+                    PID, DEPT, restored.monitoringStartUtc(), restored.monitoringEndUtc(),
+                    restoredAt.plusMinutes(1)));
+                PatientSnapshotPB report = executor.execute(keys, () ->
+                    service.getNursingDaysInTransaction(PID, DEPT, restored,
+                        restored.monitoringStartUtc(), restored.monitoringEndUtc(),
+                        restoredAt.plusMinutes(2)).getFirst());
+                assertThat(report.getMedicationExecutionsList())
+                    .extracting(MedicationExecutionDayEntryPB::getExecutionId)
+                    .containsExactly(executionId);
+            }
             PatientSnapshotPB refreshed =
                 getAt(cachedAt.plusMinutes(35), List.of(day), false).getFirst();
             assertThat(refreshed.getBalanceStartIso8601())
@@ -820,6 +839,37 @@ class SnapshotServiceTests extends TestsBase {
         } finally {
             cleanStatsConfigChanges();
         }
+    }
+
+    @Test
+    void slowerInstanceMarksOnlyTheChangedModulesEvenAfterAPartialReportRefresh() {
+        PatientSnapshotPB before = getAt(NOW, List.of(DAY), false).getFirst();
+        StatsDayWindow day = window(DAY);
+        LocalDateTime changeAt = NOW.minusSeconds(2);
+        List<String> keys = MonitoringRecordLocks.snapshotRead(PID);
+        executor.execute(keys, () -> {
+            Change point = new Change(PID, day.monitoringStartUtc().plusHours(1));
+            for (SnapshotModule.Kind kind : List.of(SnapshotModule.Kind.SCORE_GROUP,
+                SnapshotModule.Kind.BGA_RECORD, SnapshotModule.Kind.TUBE_RECORD)) {
+                service.markModified(kind, List.of(point), changeAt);
+            }
+            LocalDateTime dose = day.balanceStartUtc().plusMinutes(30);
+            service.markMedicationModified(PID, List.of(new BalanceRange(dose, dose)), changeAt);
+            return null;
+        });
+
+        LocalDateTime next = NOW.plusSeconds(1);
+        PatientSnapshotPB report = executor.execute(keys, () ->
+            service.getNursingDaysInTransaction(PID, DEPT, day, day.monitoringStartUtc(),
+                day.monitoringEndUtc(), next).getFirst());
+        assertThat(report.getScoreGroupSaIso8601()).isEqualTo(iso(next));
+        assertThat(report.getBgaRecordSaIso8601()).isEqualTo(iso(next));
+        assertThat(report.getTubeRecordSaIso8601()).isEqualTo(iso(next));
+        assertThat(TimeUtils.fromIso8601String(report.getMedicationExecutionSaIso8601(), "UTC"))
+            .isEqualTo(next);
+        assertThat(report.getObservationSaIso8601()).isEqualTo(before.getObservationSaIso8601());
+        assertThat(report.getBalanceSaIso8601()).isEqualTo(before.getBalanceSaIso8601());
+        assertThat(getAt(next.plusSeconds(1), List.of(DAY), false)).containsExactly(report);
     }
 
     @Test

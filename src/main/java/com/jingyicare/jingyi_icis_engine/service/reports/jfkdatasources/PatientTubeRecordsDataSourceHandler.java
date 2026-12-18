@@ -39,6 +39,7 @@ import com.jingyicare.jingyi_icis_engine.service.reports.common.JfkPdfUtils;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.PdfFontSet;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
+import com.jingyicare.jingyi_icis_engine.service.tubes.records.TubeReportMapper;
 import com.jingyicare.jingyi_icis_engine.utils.Consts;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
@@ -46,7 +47,8 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 @Component
 @Slf4j
-public class PatientTubeRecordsDataSourceHandler extends AbstractJfkDataSourceHandler {
+public class PatientTubeRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
+    implements JfkDataSourceHandler.WithSnapshot {
     public PatientTubeRecordsDataSourceHandler(
         JfkDataSourceSupport support,
         PatientTubeRecordRepository tubeRecordRepo,
@@ -72,6 +74,13 @@ public class PatientTubeRecordsDataSourceHandler extends AbstractJfkDataSourceHa
 
     @Override
     public Pair<ReturnCode, JfkDataSourcePB> handle(JfkDataSourcePB input) {
+        return handleWithSnapshot(input, null, false);
+    }
+
+    @Override
+    public Pair<ReturnCode, JfkDataSourcePB> handleWithSnapshot(
+        JfkDataSourcePB input, CompactReportDay day, boolean groupLockHeld
+    ) {
         Long pid = getInt64Input(input, FIELD_PID);
         String requestDeptId = getDeptIdInput(input, FIELD_DEPT_ID);
         String queryStartIso = getStringInput(input, FIELD_QUERY_START);
@@ -104,8 +113,13 @@ public class PatientTubeRecordsDataSourceHandler extends AbstractJfkDataSourceHa
             );
         }
 
-        List<PatientTubeRecord> records = tubeRecordRepo.findReportTubeRecords(
-            pid, window.monitoringStartUtc(), window.monitoringEndUtc());
+        TubeReportMapper.Rows tubes = day == null ? null : TubeReportMapper.rows(
+            List.of(day.snapshot(pid, deptId, window)), window.monitoringStartUtc(),
+            window.monitoringEndUtc(), window.monitoringStartUtc());
+        List<PatientTubeRecord> records = tubes == null
+            ? tubeRecordRepo.findReportTubeRecords(pid, window.monitoringStartUtc(),
+                window.monitoringEndUtc())
+            : tubes.records();
 
         JfkDataSourcePB.Builder outputBuilder = newOutputBuilder(input);
         if (records.isEmpty()) {
@@ -127,8 +141,10 @@ public class PatientTubeRecordsDataSourceHandler extends AbstractJfkDataSourceHa
             return error(StatusCode.NO_SHIFT_SETTING, "deptId: " + deptId);
         }
 
-        Map<Long, LocalDateTime> rootInsertedAtByRecordId = rootInsertedAtByRecordId(records);
-        Map<Long, List<PatientTubeStatusRecord>> statusesByRecordId = statusesByRecordId(records, window);
+        Map<Long, LocalDateTime> rootInsertedAtByRecordId = tubes == null
+            ? rootInsertedAtByRecordId(records) : tubes.rootInsertedAt();
+        Map<Long, List<PatientTubeStatusRecord>> statusesByRecordId = tubes == null
+            ? statusesByRecordId(records, window) : tubes.statuses();
         Map<Integer, TubeTypeStatus> statusMetaById = statusMetaById(statusesByRecordId);
 
         TubeRows rows;

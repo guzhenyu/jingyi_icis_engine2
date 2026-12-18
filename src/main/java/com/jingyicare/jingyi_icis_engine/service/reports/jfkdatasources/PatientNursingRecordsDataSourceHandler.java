@@ -5,7 +5,6 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
@@ -16,14 +15,14 @@ import org.springframework.stereotype.Component;
 
 import lombok.extern.slf4j.Slf4j;
 
-import com.jingyicare.jingyi_icis_engine.entity.nursingrecords.NursingRecord;
 import com.jingyicare.jingyi_icis_engine.entity.users.Account;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkDataSourcePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkFieldDataPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingRecord.NursingRecordPB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
-import com.jingyicare.jingyi_icis_engine.repository.nursingrecords.NursingRecordRepository;
+import com.jingyicare.jingyi_icis_engine.service.nursingrecords.NursingRecordReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.JfkPdfUtils;
@@ -35,16 +34,17 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 @Component
 @Slf4j
-public class PatientNursingRecordsDataSourceHandler extends AbstractJfkDataSourceHandler {
+public class PatientNursingRecordsDataSourceHandler extends AbstractJfkDataSourceHandler
+    implements JfkDataSourceHandler.WithSnapshot {
     public PatientNursingRecordsDataSourceHandler(
         JfkDataSourceSupport support,
-        NursingRecordRepository nursingRecordRepo,
+        NursingRecordReader nursingRecordReader,
         JfkSignatureValueResolver signatureResolver,
         ReportProperties reportProperties,
         ResourceLoader resourceLoader
     ) {
         super(support);
-        this.nursingRecordRepo = nursingRecordRepo;
+        this.nursingRecordReader = nursingRecordReader;
         this.signatureResolver = signatureResolver;
         this.reportProperties = reportProperties;
         this.resourceLoader = resourceLoader;
@@ -57,6 +57,13 @@ public class PatientNursingRecordsDataSourceHandler extends AbstractJfkDataSourc
 
     @Override
     public Pair<ReturnCode, JfkDataSourcePB> handle(JfkDataSourcePB input) {
+        return handleWithSnapshot(input, null, false);
+    }
+
+    @Override
+    public Pair<ReturnCode, JfkDataSourcePB> handleWithSnapshot(
+        JfkDataSourcePB input, CompactReportDay day, boolean groupLockHeld
+    ) {
         Long pid = getInt64Input(input, FIELD_PID);
         String requestDeptId = getDeptIdInput(input, FIELD_DEPT_ID);
         String queryStartIso = getStringInput(input, FIELD_QUERY_START);
@@ -89,8 +96,11 @@ public class PatientNursingRecordsDataSourceHandler extends AbstractJfkDataSourc
             );
         }
 
-        List<NursingRecord> nursingRecords = nursingRecordRepo.findReportNursingRecords(
-            pid, window.monitoringStartUtc(), window.monitoringEndUtc());
+        // 两条路径均由 Reader 按原始时间和 ID 排序，按显示分钟重排会打乱同分钟记录。
+        List<NursingRecordPB> nursingRecords = day == null
+            ? nursingRecordReader.getRecords(pid, window.monitoringStartUtc(),
+                window.monitoringEndUtc())
+            : day.snapshot(pid, deptId, window).getNursingRecordsList();
 
         JfkDataSourcePB.Builder outputBuilder = newOutputBuilder(input);
         if (nursingRecords.isEmpty()) {
@@ -119,7 +129,7 @@ public class PatientNursingRecordsDataSourceHandler extends AbstractJfkDataSourc
     }
 
     private NursingRows buildRows(
-        List<NursingRecord> nursingRecords,
+        List<NursingRecordPB> nursingRecords,
         Map<Long, Account> accounts,
         List<Double> colWidths,
         PdfFontSet fonts,
@@ -128,14 +138,10 @@ public class PatientNursingRecordsDataSourceHandler extends AbstractJfkDataSourc
         double hPadding
     ) throws IOException {
         NursingRows rows = new NursingRows();
-        for (NursingRecord nursingRecord : nursingRecords.stream()
-            .sorted(Comparator
-                .comparing(NursingRecord::getEffectiveTime, Comparator.nullsLast(LocalDateTime::compareTo))
-                .thenComparing(NursingRecord::getId, Comparator.nullsLast(Long::compareTo)))
-            .toList()) {
+        for (NursingRecordPB nursingRecord : nursingRecords) {
             rows.add(
                 stringsVal(wrap(
-                    formatLocal(nursingRecord.getEffectiveTime()),
+                    formatLocal(nursingRecord.getEffectiveTimeIso8601()),
                     RECORD_TIME_COL_INDEX,
                     colWidths,
                     fonts,
@@ -161,19 +167,18 @@ public class PatientNursingRecordsDataSourceHandler extends AbstractJfkDataSourc
         return rows;
     }
 
-    private List<String> nursingSignatureAccountRefs(List<NursingRecord> nursingRecords) {
+    private List<String> nursingSignatureAccountRefs(List<NursingRecordPB> nursingRecords) {
         List<String> result = new ArrayList<>();
-        for (NursingRecord nursingRecord : nursingRecords) {
-            if (!StrUtils.isBlank(nursingRecord.getCreatedBy())) result.add(nursingRecord.getCreatedBy());
-            if (!StrUtils.isBlank(nursingRecord.getReviewedBy())) result.add(nursingRecord.getReviewedBy());
+        for (NursingRecordPB record : nursingRecords) {
+            if (!StrUtils.isBlank(record.getCreatedBy())) result.add(record.getCreatedBy());
+            if (!StrUtils.isBlank(record.getReviewedBy())) result.add(record.getReviewedBy());
         }
         return result;
     }
 
-    private String formatLocal(LocalDateTime utcTime) {
-        if (utcTime == null) return "";
-        LocalDateTime localTime = TimeUtils.getLocalDateTimeFromUtc(utcTime, support.getZoneId());
-        return DATE_TIME_FORMATTER.format(localTime);
+    private String formatLocal(String isoTime) {
+        LocalDateTime localTime = TimeUtils.fromIso8601String(isoTime, support.getZoneId());
+        return localTime == null ? "" : DATE_TIME_FORMATTER.format(localTime);
     }
 
     private List<String> wrap(
@@ -312,7 +317,7 @@ public class PatientNursingRecordsDataSourceHandler extends AbstractJfkDataSourc
     private static final double DEFAULT_FONT_SIZE = 8d;
     private static final DateTimeFormatter DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
-    private final NursingRecordRepository nursingRecordRepo;
+    private final NursingRecordReader nursingRecordReader;
     private final JfkSignatureValueResolver signatureResolver;
     private final ReportProperties reportProperties;
     private final ResourceLoader resourceLoader;

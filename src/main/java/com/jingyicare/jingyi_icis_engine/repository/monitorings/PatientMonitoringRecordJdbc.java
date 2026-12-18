@@ -20,16 +20,10 @@ import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRec
 public final class PatientMonitoringRecordJdbc {
     private PatientMonitoringRecordJdbc() {}
 
-    public record Owner(long pid, String patientDeptId) {}
-
-    // 旧观察行可能带有错误的科室。失效护理单所用的切点取患者当前科室。
-    public static Owner findActiveOwner(JdbcTemplate jdbcTemplate, long recordId) {
+    public static Long findActiveOwner(JdbcTemplate jdbcTemplate, long recordId) {
         return jdbcTemplate.query("""
-            SELECT m.pid, p.dept_id
-            FROM patient_monitoring_records m
-            LEFT JOIN patient_records p ON p.id = m.pid
-            WHERE m.id = ? AND m.is_deleted = false
-            """, rs -> rs.next() ? new Owner(rs.getLong(1), rs.getString(2)) : null, recordId);
+            SELECT pid FROM patient_monitoring_records WHERE id = ? AND is_deleted = false
+            """, rs -> rs.next() ? rs.getLong(1) : null, recordId);
     }
 
     public static List<PatientMonitoringRecord> findActiveInRange(

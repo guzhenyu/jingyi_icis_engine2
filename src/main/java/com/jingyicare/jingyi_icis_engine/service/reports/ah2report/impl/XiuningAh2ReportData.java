@@ -12,11 +12,9 @@ import lombok.extern.slf4j.Slf4j;
 
 import com.jingyicare.jingyi_icis_engine.entity.medications.*;
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
-import com.jingyicare.jingyi_icis_engine.entity.nursingrecords.NursingRecord;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientSettings;
 import com.jingyicare.jingyi_icis_engine.entity.patientshifts.PatientShiftRecord;
-import com.jingyicare.jingyi_icis_engine.entity.scores.PatientScore;
 import com.jingyicare.jingyi_icis_engine.entity.tubes.*;
 import com.jingyicare.jingyi_icis_engine.entity.users.Account;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
@@ -26,35 +24,29 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisPatient.PatientReportC
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.*;
-import com.jingyicare.jingyi_icis_engine.repository.medications.*;
-import com.jingyicare.jingyi_icis_engine.repository.monitorings.PatientMonitoringRecordRepository;
-import com.jingyicare.jingyi_icis_engine.repository.nursingrecords.NursingRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientSettingsRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patientshifts.PatientShiftRecordRepository;
-import com.jingyicare.jingyi_icis_engine.repository.scores.PatientScoreRepository;
 import com.jingyicare.jingyi_icis_engine.repository.tubes.*;
 import com.jingyicare.jingyi_icis_engine.repository.users.AccountRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
-import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaReader;
-import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaReader;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordLocks;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceRecordMapper;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStats;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStatsCalculator;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStatsService;
-import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceQuery;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderRules;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.BalanceExclusions;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.MedicationIntakeService;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.query.MedicationReportData;
 import com.jingyicare.jingyi_icis_engine.service.orders.meta.administration.AdministrationReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2ReportDayPlanner.ReportDay;
 import com.jingyicare.jingyi_icis_engine.service.reports.common.JfkPdfUtils;
+import com.jingyicare.jingyi_icis_engine.service.reports.common.NursingReportReader;
+import com.jingyicare.jingyi_icis_engine.service.reports.common.ReportObservationValue;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
-import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
+import com.jingyicare.jingyi_icis_engine.service.tubes.records.TubeReportMapper;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
 import static com.jingyicare.jingyi_icis_engine.service.reports.ah2report.Ah2ReportCodes.*;
@@ -67,24 +59,14 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         Ah2ReportDayPlanner reportDayPlanner,
         @Autowired PatientReader patientReader,
         @Autowired DeptMonMetaReader deptMonMetaReader,
-        @Autowired PatientMonMetaService patientMonMetaService,
-        @Autowired BalanceStatsService balanceStatsService,
         @Autowired BalanceRecordMapper balanceMapper,
-        LockExecutor lockExecutor,
-        @Autowired PatientMonitoringRecordRepository pmrRepo,
-        @Autowired NursingRecordRepository nrRepo,
+        NursingReportReader reportReader,
         @Autowired PatientShiftRecordRepository psrRepo,
-        @Autowired PatientScoreRepository psRepo,
-        @Autowired PatientTubeRecordRepository ptrRepo,
-        @Autowired PatientTubeStatusRecordRepository ptsrRepo,
-        @Autowired PatientTubeAttrRepository ptaRepo,
+        TubeTypeStatusRepository statusTypes,
         @Autowired TubeTypeAttributeRepository ttaRepo,
         @Autowired AccountRepository accountRepo,
-        @Autowired MedicationExecutionRecordRepository medExeRecordRepo,
-        @Autowired MedicationOrderGroupRepository medOrderGroupRepo,
         @Autowired AdministrationReader administrationReader,
         @Autowired MedicationIntakeService medMonitoringService,
-        @Autowired BgaReader bgaReader,
         @Autowired SettingsStore settingsStore,
         @Autowired MedicationOrderRules medicationOrderRules,
         @Autowired PatientSettingsRepository patientSettingsRepository
@@ -94,24 +76,14 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         this.reportDayPlanner = reportDayPlanner;
         this.patientReader = patientReader;
         this.deptMonMetaReader = deptMonMetaReader;
-        this.patientMonMetaService = patientMonMetaService;
-        this.balanceStatsService = balanceStatsService;
         this.balanceMapper = balanceMapper;
-        this.lockExecutor = lockExecutor;
-        this.pmrRepo = pmrRepo;
-        this.nrRepo = nrRepo;
+        this.reportReader = reportReader;
         this.psrRepo = psrRepo;
-        this.psRepo = psRepo;
-        this.ptrRepo = ptrRepo;
-        this.ptsrRepo = ptsrRepo;
-        this.ptaRepo = ptaRepo;
+        this.statusTypes = statusTypes;
         this.ttaRepo = ttaRepo;
         this.accountRepo = accountRepo;
-        this.medExeRecordRepo = medExeRecordRepo;
-        this.medOrderGroupRepo = medOrderGroupRepo;
         this.administrationReader = administrationReader;
         this.medMonitoringService = medMonitoringService;
-        this.bgaReader = bgaReader;
         this.settingsStore = settingsStore;
         this.medicationOrderRules = medicationOrderRules;
         this.patientSettingsRepository = patientSettingsRepository;
@@ -199,10 +171,15 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
             Ah2PageData dailyData = new Ah2PageData();
             dailyData.pageStartTs = rowStartUtc;
             dailyData.pageEndTs = day.rowEndUtc();
-            addBalanceSummaryRows(ctx, pid, deptId, day, dataEndUtc, accountId,
-                dailyData.rowBlocks);
+            NursingReportReader.Rows source = reportReader.readXiuning(
+                pid, deptId, day.window(), rowStartUtc, dataEndUtc,
+                BalanceExclusions.from(medOrderGroupSettings));
+            if (balanceStartUtc.isBefore(dataEndUtc)) {
+                appendBalanceSummaryRows(ctx, day, dataEndUtc, source.balance(),
+                    dailyData.rowBlocks);
+            }
             dailyData.rowBlocks.addAll(collectRows(
-                ctx, pid, deptId, rowStartUtc, dataEndUtc, accountId,
+                ctx, source, day, dataEndUtc,
                 routeIntakeTypeMap, routeNameMap, medOrderGroupSettings
             ));
             dailyDataList.add(dailyData);
@@ -344,13 +321,14 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     }
 
     private List<Ah2PageData.RowBlock> collectRows(
-        Ah2PdfContext ctx, Long pid, String deptId, LocalDateTime startUtc, LocalDateTime endUtc,
-        String accountId, Map<String, Integer> routeIntakeTypeMap, Map<String, String> routeNameMap,
+        Ah2PdfContext ctx, NursingReportReader.Rows source, ReportDay day, LocalDateTime endUtc,
+        Map<String, Integer> routeIntakeTypeMap, Map<String, String> routeNameMap,
         MedOrderGroupSettingsPB medOrderGroupSettings
     ) {
         Map<LocalDateTime, MinuteBucket> buckets = new TreeMap<>();
 
-        List<PatientMonitoringRecord> pmrs = pmrRepo.findByPidAndEffectiveTimeRange(pid, startUtc, endUtc);
+        LocalDateTime startUtc = day.rowStartUtc();
+        List<PatientMonitoringRecord> pmrs = new ArrayList<>(source.records());
         pmrs.sort(Comparator
             .comparing(PatientMonitoringRecord::getEffectiveTime, Comparator.nullsLast(Comparator.naturalOrder()))
             .thenComparing(PatientMonitoringRecord::getMonitoringParamCode, Comparator.nullsLast(String::compareTo))
@@ -362,23 +340,23 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
                 .recordsByCode.computeIfAbsent(pmr.getMonitoringParamCode(), k -> new ArrayList<>())
                 .add(pmr);
         }
-        collectBgaRows(ctx, pid, startUtc, endUtc, buckets);
-        collectScoreRows(buckets, pid, startUtc, endUtc);
+        collectBgaRows(ctx, source, startUtc, endUtc, buckets);
+        collectScoreRows(source, startUtc, endUtc, buckets);
 
-        TubeReportContext tubeCtx = loadTubeReportContext(pid, startUtc, endUtc);
+        TubeReportContext tubeCtx = loadTubeReportContext(source, startUtc, endUtc);
         List<TubeEntry> tubeEntries = collectTubeEntries(tubeCtx, startUtc, endUtc);
         for (TubeEntry entry : tubeEntries) {
             buckets.computeIfAbsent(entry.minute, MinuteBucket::new).tubeEntries.add(entry);
         }
         collectBalanceRows(ctx, buckets, pmrs, tubeCtx, endUtc);
         collectMedicationIntakeRows(
-            buckets, pid, startUtc, endUtc, routeIntakeTypeMap, routeNameMap, medOrderGroupSettings);
+            buckets, source, startUtc, endUtc, routeIntakeTypeMap, routeNameMap,
+            medOrderGroupSettings);
 
-        List<NursingRecord> nursingRecords = nrRepo.findReportNursingRecords(pid, startUtc, endUtc);
-        for (NursingRecord record : nursingRecords) {
-            if (record.getEffectiveTime() == null || StrUtils.isBlank(record.getContent())) continue;
-            buckets.computeIfAbsent(truncateToMinute(record.getEffectiveTime()), MinuteBucket::new)
-                .nursingRecords.add(record);
+        for (NursingReportReader.Note note : source.notes()) {
+            if (StrUtils.isBlank(note.content())) continue;
+            buckets.computeIfAbsent(truncateToMinute(note.time()), MinuteBucket::new)
+                .nursingRecords.add(note);
         }
 
         List<Ah2PageData.RowBlock> rows = new ArrayList<>();
@@ -410,11 +388,13 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     }
 
     private void collectBgaRows(
-        Ah2PdfContext ctx, Long pid, LocalDateTime startUtc, LocalDateTime endUtc,
+        Ah2PdfContext ctx, NursingReportReader.Rows source,
+        LocalDateTime startUtc, LocalDateTime endUtc,
         /* OUT */ Map<LocalDateTime, MinuteBucket> buckets
     ) {
-        BgaReader.Report report = bgaReader.readReport(pid, startUtc, endUtc);
-        for (Ah2BgaRow row : Ah2BgaRow.select(report, ctx, Ah2BgaRow.XIUNING)) {
+        for (Ah2BgaRow row : Ah2BgaRow.select(
+            source.snapshots(), startUtc, endUtc, ctx, Ah2BgaRow.XIUNING
+        )) {
             MinuteBucket bucket = buckets.computeIfAbsent(
                 truncateToMinute(row.time()), MinuteBucket::new);
             bucket.bgaCells = row.cells();
@@ -422,29 +402,17 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     }
 
     private void collectScoreRows(
-        Map<LocalDateTime, MinuteBucket> buckets, Long pid, LocalDateTime startUtc, LocalDateTime endUtc
+        NursingReportReader.Rows source, LocalDateTime startUtc, LocalDateTime endUtc,
+        /* OUT */ Map<LocalDateTime, MinuteBucket> buckets
     ) {
-        List<PatientScore> scores = psRepo.findByPidAndEffectiveTimeBetweenAndIsDeletedFalse(pid, startUtc, endUtc);
-        if (scores == null || scores.isEmpty()) return;
-        scores.sort(Comparator
-            .comparing(PatientScore::getEffectiveTime, Comparator.nullsLast(Comparator.naturalOrder()))
-            .thenComparing(PatientScore::getScoreGroupCode, Comparator.nullsLast(String::compareTo))
-            .thenComparing(PatientScore::getId, Comparator.nullsLast(Long::compareTo)));
-
-        for (PatientScore score : scores) {
-            if (score == null || score.getEffectiveTime() == null ||
-                score.getEffectiveTime().isBefore(startUtc) || !score.getEffectiveTime().isBefore(endUtc) ||
-                StrUtils.isBlank(score.getScoreGroupCode()) || StrUtils.isBlank(score.getScoreStr())
-            ) {
-                continue;
-            }
-            String scoreStr = score.getScoreStr().trim();
+        for (Ah2ScoreRow score : Ah2ScoreRow.select(source.snapshots(), startUtc, endUtc)) {
+            String scoreStr = score.text().trim();
             if (scoreStr.endsWith("分")) {
                 scoreStr = scoreStr.substring(0, scoreStr.length() - 1);
             }
             if (StrUtils.isBlank(scoreStr)) continue;
-            buckets.computeIfAbsent(truncateToMinute(score.getEffectiveTime()), MinuteBucket::new)
-                .scoresByCode.put(score.getScoreGroupCode(), scoreStr);
+            buckets.computeIfAbsent(truncateToMinute(score.time()), MinuteBucket::new)
+                .scoresByCode.put(score.code(), scoreStr);
         }
     }
 
@@ -590,43 +558,23 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         if (bucket.nursingRecords.isEmpty()) return new ArrayList<>();
         ParamColMetaPB nursingCol = ctx.colMetaMap.get(AH2P_NURSING_RECORD);
         if (nursingCol == null) return new ArrayList<>();
-        bucket.nursingRecords.sort(Comparator
-            .comparing(NursingRecord::getEffectiveTime, Comparator.nullsLast(Comparator.naturalOrder()))
-            .thenComparing(NursingRecord::getId, Comparator.nullsLast(Long::compareTo)));
 
         List<Map<String, List<String>>> rows = new ArrayList<>();
-        for (NursingRecord record : bucket.nursingRecords) {
-            List<String> contentLines = wrap(ctx, nursingCol, record.getContent());
+        for (NursingReportReader.Note record : bucket.nursingRecords) {
+            List<String> contentLines = wrap(ctx, nursingCol, record.content());
             if (contentLines.isEmpty()) continue;
 
             Map<String, List<String>> row = new HashMap<>();
             row.put(AH2P_NURSING_RECORD, contentLines);
 
             List<String> signatureLines = new ArrayList<>();
-            Long nurseAccountId = getAccountPk(record.getCreatedBy());
+            Long nurseAccountId = getAccountPk(record.createdBy());
             signatureLines.add(nurseAccountId == null ? "" : nurseAccountId.toString());
             for (int i = 1; i < contentLines.size(); i++) signatureLines.add("");
             row.put(AH2P_SIGNATURE, signatureLines);
             rows.add(row);
         }
         return rows;
-    }
-
-    private void addBalanceSummaryRows(
-        Ah2PdfContext ctx, Long pid, String deptId, ReportDay reportDay,
-        LocalDateTime dataEndUtc, String accountId, /* OUT */ List<Ah2PageData.RowBlock> rows
-    ) {
-        StatsDayWindow day = reportDay.window();
-        if (!day.balanceStartUtc().isBefore(dataEndUtc)) return;
-
-        BalanceQuery query = BalanceQuery.forMedicationStatsDay(pid, deptId, accountId, day);
-        PatientMonMetaService.BalanceGroups groups =
-            patientMonMetaService.loadBalanceGroups(query, query.readRange());
-        lockExecutor.execute(MonitoringRecordLocks.balance(query), () -> {
-            BalanceStats full = balanceStatsService.calculateAndStore(query, groups.statsGroups());
-            appendBalanceSummaryRows(ctx, reportDay, dataEndUtc, full, rows);
-            return null;
-        });
     }
 
     private void appendBalanceSummaryRows(
@@ -712,21 +660,23 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         return rowBlock;
     }
 
-    private TubeReportContext loadTubeReportContext(Long pid, LocalDateTime startUtc, LocalDateTime endUtc) {
+    private TubeReportContext loadTubeReportContext(
+        NursingReportReader.Rows source, LocalDateTime startUtc, LocalDateTime endUtc
+    ) {
         TubeReportContext ctx = new TubeReportContext();
-        ctx.tubeRecords = ptrRepo.findReportTubeRecords(pid, startUtc, endUtc).stream()
-            .filter(r -> r != null && r.getId() != null)
-            .sorted(Comparator.comparing(PatientTubeRecord::getId, Comparator.nullsLast(Long::compareTo)))
+        TubeReportMapper.Rows tubes = TubeReportMapper.rows(source.snapshots(), startUtc, endUtc,
+            startUtc.minusHours(TUBE_STATS_INTERVAL_HOURS));
+        ctx.tubeRecords = tubes.records().stream()
+            .sorted(Comparator.comparing(PatientTubeRecord::getId))
             .toList();
-        List<Long> tubeRecordIds = ctx.tubeRecords.stream().map(PatientTubeRecord::getId).toList();
-        ctx.centralBodyPartMap = getCentralVenousBodyPartMap(tubeRecordIds);
+        ctx.centralBodyPartMap = getCentralVenousBodyPartMap(tubes.attributes());
 
-        LocalDateTime statusStartUtc = startUtc.minusHours(TUBE_STATS_INTERVAL_HOURS);
-        for (PatientTubeStatusReportBrief brief : ptsrRepo.findPatientTubeStatusReportBrief(pid, statusStartUtc, endUtc)) {
-            if (brief.getTubeRecordId() == null || brief.getRecordedAt() == null || StrUtils.isBlank(brief.getStatusName())) {
-                continue;
-            }
-            ctx.statusByTubeRecordId.computeIfAbsent(brief.getTubeRecordId(), k -> new ArrayList<>()).add(brief);
+        if (tubes.statuses().isEmpty()) return ctx;
+        List<TubeTypeStatus> types = statusTypes.findByIdInAndIsDeletedFalse(tubes.statusIds());
+        for (PatientTubeStatusReportBrief brief : tubes.namedStatuses(types)) {
+            if (StrUtils.isBlank(brief.getStatusName())) continue;
+            ctx.statusByTubeRecordId.computeIfAbsent(brief.getTubeRecordId(),
+                k -> new ArrayList<>()).add(brief);
         }
         for (List<PatientTubeStatusReportBrief> briefs : ctx.statusByTubeRecordId.values()) {
             briefs.sort(Comparator
@@ -866,14 +816,15 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         return entry;
     }
 
-    private Map<Long, String> getCentralVenousBodyPartMap(List<Long> tubeRecordIds) {
-        if (tubeRecordIds == null || tubeRecordIds.isEmpty()) return new HashMap<>();
-        Map<Integer, TubeTypeAttribute> attrMetaMap = ttaRepo.findAll().stream()
+    private Map<Long, String> getCentralVenousBodyPartMap(List<PatientTubeAttr> attrs) {
+        if (attrs.isEmpty()) return Map.of();
+        List<Integer> ids = attrs.stream().map(PatientTubeAttr::getTubeAttrId).distinct().toList();
+        Map<Integer, TubeTypeAttribute> attrMetaMap = ttaRepo.findAllById(ids).stream()
             .filter(tta -> tta != null && Boolean.FALSE.equals(tta.getIsDeleted()))
             .collect(Collectors.toMap(TubeTypeAttribute::getId, tta -> tta, (a, b) -> a));
 
         Map<Long, String> result = new HashMap<>();
-        Map<Long, List<PatientTubeAttr>> attrMap = ptaRepo.findByPatientTubeRecordIdIn(tubeRecordIds).stream()
+        Map<Long, List<PatientTubeAttr>> attrMap = attrs.stream()
             .collect(Collectors.groupingBy(PatientTubeAttr::getPatientTubeRecordId));
         for (Map.Entry<Long, List<PatientTubeAttr>> entry : attrMap.entrySet()) {
             PatientTubeAttr selected = entry.getValue().stream()
@@ -1047,29 +998,15 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     }
 
     private void collectMedicationIntakeRows(
-        Map<LocalDateTime, MinuteBucket> buckets, Long pid,
+        Map<LocalDateTime, MinuteBucket> buckets, NursingReportReader.Rows source,
         LocalDateTime startUtc, LocalDateTime endUtc,
         Map<String, Integer> routeIntakeTypeMap, Map<String, String> routeNameMap,
         MedOrderGroupSettingsPB medOrderGroupSettings
     ) {
-        List<MedicationExecutionRecord> records = medExeRecordRepo.findStartedRecordsByPatientId(pid, startUtc, endUtc);
-        if (records == null || records.isEmpty()) return;
-
-        Set<Long> orderGroupIds = records.stream()
-            .map(MedicationExecutionRecord::getMedicationOrderGroupId)
-            .filter(Objects::nonNull)
-            .collect(Collectors.toSet());
-        Map<Long, MedicationOrderGroup> orderGroupMap = orderGroupIds.isEmpty() ? new HashMap<>() :
-            medOrderGroupRepo.findByIds(new ArrayList<>(orderGroupIds)).stream()
-                .filter(orderGroup -> orderGroup.getId() != null)
-                .collect(Collectors.toMap(MedicationOrderGroup::getId, orderGroup -> orderGroup, (a, b) -> a));
-
-        records.sort(Comparator
-            .comparing(MedicationExecutionRecord::getStartTime, Comparator.nullsLast(Comparator.naturalOrder()))
-            .thenComparing(MedicationExecutionRecord::getId, Comparator.nullsLast(Long::compareTo)));
-        for (MedicationExecutionRecord record : records) {
-            if (record.getStartTime() == null) continue;
-            MedicationOrderGroup orderGroup = orderGroupMap.get(record.getMedicationOrderGroupId());
+        MedicationReportData data =
+            MedicationReportData.started(source.snapshot(), startUtc, endUtc);
+        for (MedicationExecutionRecord record : data.records()) {
+            MedicationOrderGroup orderGroup = data.groups().get(record.getMedicationOrderGroupId());
             if (orderGroup == null) {
                 log.warn("Xiuning AH2 medication intake skipped, missing orderGroup: recId={}, orderGroupId={}",
                     record.getId(), record.getMedicationOrderGroupId());
@@ -1338,6 +1275,10 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         if (mvPb == null) return "";
         ValueMetaPB valueMeta = ctx.mpVmMap == null ? null : ctx.mpVmMap.get(record.getMonitoringParamCode());
         if (valueMeta == null) return "";
+        if (!valueMeta.getIsMultipleSelection()) {
+            return ReportObservationValue.format(
+                record.getMonitoringParamCode(), mvPb.getValue(), valueMeta);
+        }
         return ValueMetaUtils.extractAndFormatParamValue(mvPb.getValue(), mvPb.getValuesList(), valueMeta);
     }
 
@@ -1520,7 +1461,7 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
         List<IntakeEntry> intakeEntries = new ArrayList<>();
         String intakeAmount;
         OutputEntry outputEntry;
-        List<NursingRecord> nursingRecords = new ArrayList<>();
+        List<NursingReportReader.Note> nursingRecords = new ArrayList<>();
     }
 
     private enum TubeCategory {
@@ -1618,24 +1559,14 @@ public class XiuningAh2ReportData implements Ah2ReportDataProvider {
     private final Ah2ReportDayPlanner reportDayPlanner;
     private final PatientReader patientReader;
     private final DeptMonMetaReader deptMonMetaReader;
-    private final PatientMonMetaService patientMonMetaService;
-    private final BalanceStatsService balanceStatsService;
     private final BalanceRecordMapper balanceMapper;
-    private final LockExecutor lockExecutor;
-    private final PatientMonitoringRecordRepository pmrRepo;
-    private final NursingRecordRepository nrRepo;
+    private final NursingReportReader reportReader;
     private final PatientShiftRecordRepository psrRepo;
-    private final PatientScoreRepository psRepo;
-    private final PatientTubeRecordRepository ptrRepo;
-    private final PatientTubeStatusRecordRepository ptsrRepo;
-    private final PatientTubeAttrRepository ptaRepo;
+    private final TubeTypeStatusRepository statusTypes;
     private final TubeTypeAttributeRepository ttaRepo;
     private final AccountRepository accountRepo;
-    private final MedicationExecutionRecordRepository medExeRecordRepo;
-    private final MedicationOrderGroupRepository medOrderGroupRepo;
     private final AdministrationReader administrationReader;
     private final MedicationIntakeService medMonitoringService;
-    private final BgaReader bgaReader;
     private final SettingsStore settingsStore;
     private final MedicationOrderRules medicationOrderRules;
     private final PatientSettingsRepository patientSettingsRepository;

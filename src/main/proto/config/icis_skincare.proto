@@ -57,6 +57,7 @@ message PatientSkincareRecordPB {
 
     repeated PatientSkincareRecordAttrPB attr = 6;
     string header_version = 7; // 实时列表返回，整单编辑原样回传。日快照不填。
+    optional string modified_by = 8; // 日快照保留原始账号，护理单生成时解析签名。
 }
 
 message PatientSkincareRecordAttrPB {

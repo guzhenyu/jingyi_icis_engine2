@@ -5,14 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -37,6 +34,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.PreparedStatementSetter;
 import org.springframework.jdbc.core.RowMapper;
@@ -62,7 +60,6 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.Bal
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance.BalanceStatsService;
 import com.jingyicare.jingyi_icis_engine.service.orders.medication.intake.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
-import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingService;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
@@ -84,7 +81,6 @@ class NursingRecordServiceLockTests extends TestsBase {
             ON nursing_records (patient_id, effective_time, patient_critical_lis_handling_id)
             WHERE is_deleted = FALSE AND patient_id = 9300031
             """);
-        invalidation = mock(PatientNursingReportInvalidationService.class);
         service = createService(jdbcTemplate);
     }
 
@@ -108,7 +104,7 @@ class NursingRecordServiceLockTests extends TestsBase {
             mock(BalanceStatsService.class), mock(BalanceRecordMapper.class),
             mock(StatsDayWindowResolver.class),
             mock(PatientLisService.class),
-            invalidation, settings, records, patientRepo,
+            settings, records, patientRepo,
             mock(PatientMonitoringRecordRepository.class), executor, readerJdbc,
             recordReader, snapshots);
     }
@@ -216,8 +212,7 @@ class NursingRecordServiceLockTests extends TestsBase {
             assertMinutePrecision(added.getCreatedAt());
             assertMinutePrecision(added.getModifiedAt());
             assertThat(lockCount(key)).isEqualTo(1);
-            verify(invalidation, times(1)).updateLatestDataTime(
-                eq(PID), eq(DEPT_ID), eq(TIME), eq(TIME), any());
+            assertThat(snapshotCount()).isPositive();
         } finally {
             release.countDown();
             pool.shutdownNow();
@@ -238,7 +233,7 @@ class NursingRecordServiceLockTests extends TestsBase {
         assertThat(records.findById(original.getId()).orElseThrow()).isEqualTo(original);
         assertThat(records.findById(occupied.getId()).orElseThrow()).isEqualTo(occupied);
         assertThat(recordCount()).isEqualTo(2);
-        verifyNoInteractions(invalidation);
+        assertThat(snapshotCount()).isZero();
     }
 
     @ParameterizedTest
@@ -281,13 +276,8 @@ class NursingRecordServiceLockTests extends TestsBase {
         assertThat(recordCount()).isEqualTo(2);
         assertThat(lockCount(LockKeys.nursingRecord(PID, TIME))).isEqualTo(1);
         assertThat(lockCount(LockKeys.nursingRecord(PID, targetTime))).isEqualTo(1);
-        assertThat(lockCount(LockKeys.patientNursingReport(PID))).isEqualTo(1);
-        verify(invalidation).updateLatestDataTime(
-            eq(PID), eq(DEPT_ID), eq(TIME), eq(TIME), any());
-        if (hoursToMove != 0) {
-            verify(invalidation).updateLatestDataTime(
-                eq(PID), eq(DEPT_ID), eq(targetTime), eq(targetTime), any());
-        }
+        assertThat(lockCount(LockKeys.patientSnapshot(PID))).isEqualTo(1);
+        assertThat(snapshotCount()).isPositive();
     }
 
     @Test
@@ -301,7 +291,7 @@ class NursingRecordServiceLockTests extends TestsBase {
     }
 
     @Test
-    void unchangedContentWithoutTimeDoesNotReplaceRecordOrInvalidateReport() {
+    void unchangedContentWithoutTimeDoesNotReplaceRecordOrMarkSnapshot() {
         NursingRecord original = saveRecord(TIME);
         var request = UpdateNursingRecordReq.newBuilder()
             .setRecord(NursingRecordPB.newBuilder().setId(original.getId())
@@ -312,7 +302,7 @@ class NursingRecordServiceLockTests extends TestsBase {
         assertThat(records.findById(original.getId()).orElseThrow()).isEqualTo(original);
         assertThat(recordCount()).isEqualTo(1);
         assertThat(lockCount(LockKeys.nursingRecord(PID, TIME))).isEqualTo(1);
-        verifyNoInteractions(invalidation);
+        assertThat(snapshotCount()).isZero();
     }
 
     @Test
@@ -332,12 +322,9 @@ class NursingRecordServiceLockTests extends TestsBase {
     }
 
     @Test
-    void failedInvalidationRollsBackReplacementAndNewLocks() {
+    void failedSnapshotMarkRollsBackReplacementAndNewLocks() {
         NursingRecord original = records.save(record(TIME).patientCriticalLisHandlingId(7).build());
-        failInvalidation();
-
-        assertThrows(IllegalStateException.class,
-            () -> update(original.getId(), TIME.plusHours(1)));
+        rejectSnapshotMark(() -> update(original.getId(), TIME.plusHours(1)));
 
         assertThat(records.findById(original.getId()).orElseThrow()).isEqualTo(original);
         assertThat(recordCount()).isEqualTo(1);
@@ -347,11 +334,9 @@ class NursingRecordServiceLockTests extends TestsBase {
     }
 
     @Test
-    void failedInvalidationRollsBackDeletionAndNewLock() {
+    void failedSnapshotMarkRollsBackDeletionAndNewLock() {
         NursingRecord original = saveRecord(TIME);
-        failInvalidation();
-
-        assertThrows(IllegalStateException.class, () -> delete(original.getId()));
+        rejectSnapshotMark(() -> delete(original.getId()));
 
         assertThat(records.findById(original.getId()).orElseThrow()).isEqualTo(original);
         assertThat(recordCount()).isEqualTo(1);
@@ -455,8 +440,7 @@ class NursingRecordServiceLockTests extends TestsBase {
         assertThat(deleted.getDeletedAt()).isEqualTo(TIME.plusHours(2));
         assertThat(deleted.getModifiedAt()).isEqualTo(deleted.getDeletedAt());
         assertThat(recordCount()).isEqualTo(1);
-        verify(invalidation, times(1)).updateLatestDataTime(
-            eq(PID), eq(DEPT_ID), eq(TIME), eq(TIME), eq(nowUtc));
+        assertThat(snapshotCount()).isPositive();
     }
 
     @Test
@@ -763,9 +747,18 @@ class NursingRecordServiceLockTests extends TestsBase {
                 PID, time, handlingId).orElseThrow();
     }
 
-    private void failInvalidation() {
-        doThrow(new IllegalStateException("护理单失效更新失败")).when(invalidation)
-            .updateLatestDataTime(eq(PID), eq(DEPT_ID), any(), any(), any());
+    private void rejectSnapshotMark(Runnable write) {
+        jdbcTemplate.execute("""
+            ALTER TABLE patient_snapshots ADD CONSTRAINT reject_nursing_record_mark
+            CHECK (pid <> %d)
+            """.formatted(PID));
+        try {
+            assertThrows(DataAccessException.class, write::run);
+        } finally {
+            jdbcTemplate.execute("""
+                ALTER TABLE patient_snapshots DROP CONSTRAINT reject_nursing_record_mark
+                """);
+        }
     }
 
     private void assertOk(GenericResp response) {
@@ -813,8 +806,6 @@ class NursingRecordServiceLockTests extends TestsBase {
                 "nursing_record:" + pid + ":%");
             jdbcTemplate.update("DELETE FROM app_transaction_locks WHERE resource_key = ?",
                 LockKeys.patientSnapshot(pid));
-            jdbcTemplate.update("DELETE FROM app_transaction_locks WHERE resource_key = ?",
-                LockKeys.patientNursingReport(pid));
         }
     }
 
@@ -827,7 +818,6 @@ class NursingRecordServiceLockTests extends TestsBase {
     private NursingRecordService service;
     private SettingService settings;
     private PatientRecordRepository patientRepo;
-    private PatientNursingReportInvalidationService invalidation;
 
     @Autowired private ConfigProtoService protoService;
     @Autowired private NursingRecordRepository records;

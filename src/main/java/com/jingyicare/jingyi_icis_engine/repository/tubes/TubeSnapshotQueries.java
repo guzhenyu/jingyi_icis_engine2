@@ -17,37 +17,43 @@ public class TubeSnapshotQueries {
             WITH days AS (
                 SELECT * FROM unnest(?::timestamp[], ?::timestamp[]) WITH ORDINALITY
                     AS w(start_utc, end_utc, day_index)
+            ), tubes AS (
+                SELECT t.*, min(t.inserted_at) OVER (
+                    PARTITION BY coalesce(t.root_tube_record_id, t.id)
+                ) AS chain_start
+                FROM patient_tube_records t WHERE t.pid = ? AND NOT t.is_deleted
             ), maintenance AS (
                 SELECT w.day_index, s.*
                 FROM days w
                 JOIN patient_tube_status_records s
                   ON s.recorded_at >= w.start_utc AND s.recorded_at < w.end_utc
-                JOIN patient_tube_records t ON t.id = s.patient_tube_record_id
-                WHERE t.pid = ? AND NOT t.is_deleted AND NOT s.is_deleted
+                JOIN tubes t ON t.id = s.patient_tube_record_id
+                WHERE NOT s.is_deleted
             ), segments AS (
                 SELECT w.day_index, t.id FROM days w
-                JOIN patient_tube_records t ON t.inserted_at < w.end_utc
+                JOIN tubes t ON t.inserted_at < w.end_utc
                     AND (t.removed_at IS NULL OR t.removed_at >= w.start_utc)
-                WHERE t.pid = ? AND NOT t.is_deleted
                 UNION
                 SELECT day_index, patient_tube_record_id FROM maintenance
             ), items AS (
                 SELECT d.day_index, d.id AS segment_id, a.tube_attr_id, a.value AS item_value,
                        NULL::int AS tube_status_id, NULL::timestamp AS recorded_at,
-                       NULL::text AS recorded_by, NULL::text AS signer
+                       NULL::text AS recorded_by, NULL::text AS signer, a.id AS item_id
                 FROM segments d JOIN patient_tube_attrs a ON a.patient_tube_record_id = d.id
                 UNION ALL
                 SELECT day_index, patient_tube_record_id, NULL, value, tube_status_id,
-                       recorded_at, recorded_by, COALESCE(recorded_by_account_name, recorded_by)
+                       recorded_at, recorded_by, COALESCE(recorded_by_account_name, recorded_by), id
                 FROM maintenance
             )
-            SELECT d.day_index, t.*, i.tube_attr_id, i.item_value, i.tube_status_id,
+            SELECT d.day_index, t.*, coalesce(root.tube_name, t.tube_name) AS root_name,
+                   i.tube_attr_id, i.item_value, i.tube_status_id, i.item_id,
                    i.recorded_at, i.recorded_by, i.signer
-            FROM segments d JOIN patient_tube_records t ON t.id = d.id
+            FROM segments d JOIN tubes t ON t.id = d.id
+            LEFT JOIN tubes root ON root.id = t.root_tube_record_id
             LEFT JOIN items i ON i.segment_id = d.id AND i.day_index = d.day_index
             ORDER BY d.day_index, t.inserted_at, t.id, i.tube_attr_id, i.recorded_at,
-                     i.recorded_by, i.signer, i.tube_status_id
-            """, rows, windows.startArray(), windows.endArray(), pid, pid);
+                     i.recorded_by, i.signer, i.tube_status_id, i.item_id
+            """, rows, windows.startArray(), windows.endArray(), pid);
     }
 
     private final JdbcTemplate jdbc;

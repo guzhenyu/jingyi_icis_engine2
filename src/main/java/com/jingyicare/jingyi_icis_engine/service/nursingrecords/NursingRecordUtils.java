@@ -19,12 +19,12 @@ public class NursingRecordUtils {
 
     // 调用方在同一个业务事务内锁定旧记录。
     @Transactional(propagation = Propagation.MANDATORY)
-    public void updateNursingRecord(
+    public boolean updateNursingRecord(
         NursingRecord old, String content, LocalDateTime effectiveTimeUtc, String modifiedBy,
         String modifiedByAccountName, LocalDateTime nowUtc, boolean enableUpdatingCreatedBy
     ) {
         if (Objects.equals(old.getContent(), content)
-            && Objects.equals(old.getEffectiveTime(), effectiveTimeUtc)) return;
+            && Objects.equals(old.getEffectiveTime(), effectiveTimeUtc)) return false;
 
         NursingRecord replacement = old.toBuilder()
             .id(null)
@@ -52,6 +52,7 @@ public class NursingRecordUtils {
         recordRepo.saveAndFlush(old);
         recordRepo.save(replacement);
         if (StrUtils.isBlank(old.getContent())) recordRepo.delete(old);
+        return true;
     }
 
     private final NursingRecordRepository recordRepo;

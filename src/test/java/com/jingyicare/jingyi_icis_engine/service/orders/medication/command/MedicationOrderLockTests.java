@@ -236,54 +236,41 @@ class MedicationOrderLockTests extends TestsBase {
         }
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void nursingReportInvalidationSharesTheDerivedTransaction(boolean rejectInvalidation)
-        throws Exception {
-        // 测试途径的入量类型为 0，没有绑定观察项。
+    @Test
+    void completionCommitsBeforeDerivedStatisticsWaitForMonitoringLock() throws Exception {
         MedicationExecutionRecord record = createExecutionRecord();
         long recordId = record.getId();
-        LocalDateTime midnight = TimeUtils.getLocalMidnightUtc(
-            COMPLETION_TIME, protoService.getConfig().getZoneId());
-        Long reportId = jdbc.queryForObject("""
-            INSERT INTO patient_nursing_reports
-                (pid, effective_time_midnight, last_processed_at, latest_data_time)
-            VALUES (?, ?, ?, ?)
-            RETURNING id
-            """, Long.class, record.getPatientId(), midnight, PLAN_TIME, PLAN_TIME);
+        long pid = record.getPatientId();
+        String countStats = """
+            SELECT COUNT(*) FROM medication_execution_record_stats WHERE exe_record_id = ?
+            """;
 
-        if (rejectInvalidation) {
-            jdbc.execute("""
-                ALTER TABLE patient_nursing_reports ADD CONSTRAINT fail_nursing_report_invalidation
-                CHECK (id <> %d OR latest_data_time = last_processed_at)
-                """.formatted(reportId));
-        }
+        // 仅阻塞派生事务，验证执行动作先提交，完成统计等到取得患者观察记录锁才写入。
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
+            Future<?> holder = pool.submit(() -> lockExecutor.execute(
+                List.of(LockKeys.patientMonitoringRecord(pid)), () -> {
+                    held.countDown();
+                    awaitRelease(release);
+                    return null;
+                }));
+            assertThat(held.await(10, TimeUnit.SECONDS)).isTrue();
             String request = completionRequest(recordId);
-            assertThat(asAdmin(() -> commands.saveOrderExeAction(request).getRt().getCode()))
-                .isEqualTo(StatusCode.OK_VALUE);
+            Future<Integer> save = pool.submit(() -> asAdmin(() ->
+                commands.saveOrderExeAction(request).getRt().getCode()));
+            awaitWaitingRequests(1);
             assertThat(countActions(recordId)).isEqualTo(1);
-
-            LocalDateTime latestDataTime = jdbc.queryForObject("""
-                SELECT latest_data_time FROM patient_nursing_reports WHERE id = ?
-                """, LocalDateTime.class, reportId);
-            Integer statCount = jdbc.queryForObject("""
-                SELECT COUNT(*) FROM medication_execution_record_stats WHERE exe_record_id = ?
-                """, Integer.class, recordId);
-            if (rejectInvalidation) {
-                assertThat(latestDataTime).isEqualTo(PLAN_TIME);
-                assertThat(statCount).isZero();
-            } else {
-                assertThat(latestDataTime).isAfter(PLAN_TIME);
-                assertThat(statCount).isEqualTo(1);
-            }
+            assertThat(jdbc.queryForObject(countStats, Integer.class, recordId)).isZero();
+            release.countDown();
+            holder.get(15, TimeUnit.SECONDS);
+            assertThat(save.get(15, TimeUnit.SECONDS)).isEqualTo(StatusCode.OK_VALUE);
+            assertThat(jdbc.queryForObject(countStats, Integer.class, recordId)).isOne();
         } finally {
-            if (rejectInvalidation) {
-                jdbc.execute("""
-                    ALTER TABLE patient_nursing_reports
-                    DROP CONSTRAINT fail_nursing_report_invalidation
-                    """);
-            }
+            release.countDown();
+            pool.shutdownNow();
+            assertThat(pool.awaitTermination(15, TimeUnit.SECONDS)).isTrue();
         }
     }
 

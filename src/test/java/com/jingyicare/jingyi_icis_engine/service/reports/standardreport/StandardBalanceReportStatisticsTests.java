@@ -23,12 +23,12 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.context.SecurityContextHolder;
 
 import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecord;
-import com.jingyicare.jingyi_icis_engine.entity.monitorings.PatientMonitoringRecordStatsDaily;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.entity.settings.BalanceStatsShift;
 import com.jingyicare.jingyi_icis_engine.entity.users.Department;
@@ -59,14 +59,17 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordFact;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientService;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.ReportService;
+import com.jingyicare.jingyi_icis_engine.service.reports.common.NursingReportReader;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
+import com.jingyicare.jingyi_icis_engine.service.tubes.DrainageParamCode;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientTubeService;
 import com.jingyicare.jingyi_icis_engine.service.tubes.TubeService;
-import com.jingyicare.jingyi_icis_engine.service.tubes.DrainageParamCode;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
@@ -114,6 +117,9 @@ class StandardBalanceReportStatisticsTests extends TestsBase {
         assertThat(param.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
         recordValue(patient, "test_param5_in", 73.5f, at(DAY, 9));
         recordValue(patient, FIXED_OUTPUT, 149, at(DAY, 10));
+        // 模拟尚无快照的患者，避免同秒内写入和打印触发保守刷新。
+        jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", patient.getId());
+        assertThat(patientGroups.findByPid(patient.getId())).isEmpty();
 
         String pdf = printDay(directory, patient, DAY, MonEnums.GROUP_TYPE_MONITORING);
         // PDFBox 对旋转页面可能逐字换行。仅对标题、行名忽略空白，保留数字的单元格边界。
@@ -122,11 +128,18 @@ class StandardBalanceReportStatisticsTests extends TestsBase {
         assertThat(pdf).contains("73.5").doesNotContain("149");
         assertThat(dailyStats.findByPidAndIsDeletedFalse(patient.getId())).isEmpty();
         assertThat(hourlyOutput(patient.getId(), at(DAY, 8), at(DAY.plusDays(1), 8))).isEmpty();
+        // 绕过业务失效，复印时应继续展示首次打印的临床快照。
+        assertThat(jdbc.update("""
+            UPDATE patient_monitoring_records SET param_value_str = '912.5'
+            WHERE pid = ? AND monitoring_param_code = 'test_param5_in'
+            """, patient.getId())).isOne();
+        assertThat(printDay(directory, patient, DAY, MonEnums.GROUP_TYPE_MONITORING))
+            .contains("73.5").doesNotContain("912.5");
     }
 
     @ParameterizedTest
     @ValueSource(ints = {6, 10})
-    void printsBothStatisticsDaysWithoutChangingTheLaterTotals(
+    void printsOverlappingOrSeparatedDaysWithoutPersistingTotals(
         int cutoverHour, @TempDir Path directory
     ) throws IOException {
         PatientRecord patient = seedPatient(cutoverHour, cutoverHour == 6 ? 609L : 629L);
@@ -151,6 +164,7 @@ class StandardBalanceReportStatisticsTests extends TestsBase {
         recordValue(patient, "test_param1_in", 19, earlyHour);
         recordValue(patient, "test_param1_in", 13, lastHour);
 
+        jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", pid);
         boolean overlaps = cutoverHour == 6;
         String cutoverPdf = printDay(directory, patient, DAY, MonEnums.GROUP_TYPE_BALANCE);
         assertThat(cutoverPdf.replaceAll("\\s+", "")).contains("平衡单").doesNotContain("观察项单");
@@ -158,23 +172,16 @@ class StandardBalanceReportStatisticsTests extends TestsBase {
             clock(cutoverHour + 2), clock(cutoverHour - 1))
             .contains(TUBE_NAME, "81", "95", "37").doesNotContain("149");
         assertThat(hourlyOutput(pid, at(previous, 8), cutoverStart)).isEmpty();
-        assertThat(dailyOutput(pid, previous)).isEmpty();
+        assertThat(dailyStats.findByPidAndIsDeletedFalse(pid)).isEmpty();
 
         List<Tuple> expectedCutover = new ArrayList<>(List.of(tuple(cutoverStart, 12f),
             tuple(earlyHour, 95f), tuple(lastHour, 37f)));
         if (overlaps) expectedCutover.add(tuple(previousEnd, 43f));
-        List<PatientMonitoringRecord> cutoverHours =
-            hourlyOutput(pid, cutoverStart, cutoverEnd.plusHours(1));
-        assertHourlyValues(cutoverHours, expectedCutover);
-        int cutoverTotal = overlaps ? 187 : 144;
-        PatientMonitoringRecordStatsDaily cutoverDaily = assertDailyOutput(pid, DAY, cutoverTotal);
-        List<PatientMonitoringRecord> cutoverIntakeHours =
-            hourlyIntake(pid, cutoverStart, cutoverEnd);
-        assertHourlyValues(cutoverIntakeHours,
-            List.of(tuple(earlyHour, 19f), tuple(lastHour, 13f)));
-        PatientMonitoringRecordStatsDaily cutoverIntake = dailyIntake(pid, DAY);
-        assertThat(ProtoUtils.decodeGenericValue(cutoverIntake.getParamValue()).getFloatVal())
-            .isEqualTo(32);
+        List<MonitoringRecordFact> cutoverHours = hourlyFacts(patient, DAY);
+        assertHourlyValues(cutoverHours, MonEnums.NET_HOURLY_OUT_CODE, expectedCutover,
+            overlaps ? 187 : 144);
+        assertHourlyValues(cutoverHours, MonEnums.NET_HOURLY_IN_CODE,
+            List.of(tuple(earlyHour, 19f), tuple(lastHour, 13f)), 32);
 
         String previousPdf =
             printDay(directory, patient, previous, MonEnums.GROUP_TYPE_BALANCE);
@@ -189,15 +196,19 @@ class StandardBalanceReportStatisticsTests extends TestsBase {
         if (overlaps) {
             expectedPrevious.addAll(List.of(tuple(cutoverStart, 12f), tuple(earlyHour, 95f)));
         }
-        assertHourlyValues(hourlyOutput(pid, at(previous, 8), previousEnd), expectedPrevious);
-        assertDailyOutput(pid, previous, overlaps ? 156 : 49);
-        if (!overlaps) assertThat(hourlyOutput(pid, previousEnd, cutoverStart)).isEmpty();
-        assertThat(hourlyOutput(pid, cutoverStart, cutoverEnd.plusHours(1)))
-            .containsExactlyInAnyOrderElementsOf(cutoverHours);
-        assertThat(assertDailyOutput(pid, DAY, cutoverTotal)).isEqualTo(cutoverDaily);
-        assertThat(hourlyIntake(pid, cutoverStart, cutoverEnd))
-            .containsExactlyInAnyOrderElementsOf(cutoverIntakeHours);
-        assertThat(dailyIntake(pid, DAY)).isEqualTo(cutoverIntake);
+        assertHourlyValues(hourlyFacts(patient, previous), MonEnums.NET_HOURLY_OUT_CODE,
+            expectedPrevious, overlaps ? 156 : 49);
+        assertThat(hourlyOutput(pid, at(previous, 8), cutoverEnd.plusHours(1))).isEmpty();
+        assertThat(dailyStats.findByPidAndIsDeletedFalse(pid)).isEmpty();
+
+        // 复印使用热快照，绕过失效直接改动原表，不应改变已经生成的小时合计。
+        assertThat(jdbc.update("""
+            UPDATE patient_monitoring_records SET is_deleted = true
+            WHERE pid = ? AND monitoring_param_code = ? AND effective_time = ?
+            """, pid, FIXED_OUTPUT, earlyHour)).isOne();
+        assertThat(printDay(directory, patient, DAY, MonEnums.GROUP_TYPE_BALANCE))
+            .contains(TUBE_NAME, "81", "95", "37").doesNotContain("149");
+        assertThat(hourlyFacts(patient, DAY)).isEqualTo(cutoverHours);
     }
 
     private String printDay(
@@ -213,8 +224,10 @@ class StandardBalanceReportStatisticsTests extends TestsBase {
             .setGroupType(groupType)
             .setQueryStartIso8601(iso(at(day, 8)))
             .setQueryEndIso8601(iso(at(day.plusDays(1), 8).minusMinutes(1))).build();
+        List<String> versions = businessVersions(patient.getId());
         GetMonitoringReportResp result = reports.getMonitoringReport(
             ProtoUtils.protoToJson(rawRequest));
+        assertThat(businessVersions(patient.getId())).isEqualTo(versions);
         assertThat(result.getRt().getCode()).as("%s", result.getRt().getMsg())
             .isEqualTo(StatusCode.OK_VALUE);
         String date = day.format(DateTimeFormatter.BASIC_ISO_DATE);
@@ -234,36 +247,37 @@ class StandardBalanceReportStatisticsTests extends TestsBase {
             pid, MonEnums.NET_HOURLY_OUT_CODE, start, end);
     }
 
-    private List<PatientMonitoringRecord> hourlyIntake(
-        long pid, LocalDateTime start, LocalDateTime end
+    private List<String> businessVersions(long pid) {
+        // xmin 可检测值相同的重复写入，含已软删除记录。
+        return jdbc.queryForList("""
+            SELECT 'record:' || id || ':' || xmin::text AS version
+              FROM patient_monitoring_records WHERE pid = ?
+            UNION ALL
+            SELECT 'daily:' || id || ':' || xmin::text
+              FROM patient_monitoring_record_stats_daily WHERE pid = ?
+            UNION ALL
+            SELECT 'group:' || id || ':' || xmin::text
+              FROM patient_monitoring_groups WHERE pid = ?
+            ORDER BY version
+            """, String.class, pid, pid, pid);
+    }
+
+    private List<MonitoringRecordFact> hourlyFacts(PatientRecord patient, LocalDate day) {
+        String dept = patient.getDeptId();
+        return reportReader.readStandard(patient.getId(), dept, resolver.resolveByDate(day, dept))
+            .balance().hourlyFacts();
+    }
+
+    private void assertHourlyValues(
+        List<MonitoringRecordFact> facts, String code, List<Tuple> expected, int total
     ) {
-        return records.findByPidAndParamCodeAndEffectiveTimeRange(
-            pid, MonEnums.NET_HOURLY_IN_CODE, start, end);
-    }
-
-    private PatientMonitoringRecordStatsDaily dailyIntake(long pid, LocalDate day) {
-        return dailyStats.findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
-            pid, MonEnums.DAILY_TOTAL_INTAKE_CODE, at(day, 0)).orElseThrow();
-    }
-
-    private void assertHourlyValues(List<PatientMonitoringRecord> rows, List<Tuple> expected) {
-        assertThat(rows).extracting(PatientMonitoringRecord::getEffectiveTime,
-            row -> ProtoUtils.decodeMonitoringValue(row.getParamValue()).getValue().getFloatVal())
+        List<MonitoringRecordFact> hours = facts.stream()
+            .filter(fact -> code.equals(fact.paramCode())).toList();
+        assertThat(hours).extracting(MonitoringRecordFact::effectiveTime,
+            row -> row.value().getValue().getFloatVal())
             .containsExactlyInAnyOrderElementsOf(expected);
-    }
-
-    private List<PatientMonitoringRecordStatsDaily> dailyOutput(long pid, LocalDate day) {
-        return dailyStats.findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
-            pid, MonEnums.DAILY_TOTAL_OUTPUT_CODE, at(day, 0)).stream().toList();
-    }
-
-    private PatientMonitoringRecordStatsDaily assertDailyOutput(
-        long pid, LocalDate day, float expected
-    ) {
-        List<PatientMonitoringRecordStatsDaily> rows = dailyOutput(pid, day);
-        assertThat(rows).singleElement().satisfies(row -> assertThat(
-            ProtoUtils.decodeGenericValue(row.getParamValue()).getFloatVal()).isEqualTo(expected));
-        return rows.getFirst();
+        assertThat(hours.stream().mapToDouble(row -> row.value().getValue().getFloatVal()).sum())
+            .isEqualTo(total);
     }
 
     private PatientRecord seedPatient(int cutoverHour, long patientKey) {
@@ -350,6 +364,10 @@ class StandardBalanceReportStatisticsTests extends TestsBase {
     @Autowired private PatientService patientService;
     @Autowired private PatientReader patientReader;
     @Autowired private StandardMonitoringReportGenerator generator;
+    @Autowired private NursingReportReader reportReader;
+    @Autowired private StatsDayWindowResolver resolver;
+    @Autowired private PatientMonitoringGroupRepository patientGroups;
+    @Autowired private JdbcTemplate jdbc;
     @Autowired private PatientMonitoringService patientMonitoringService;
     @Autowired private DeptMonMetaService deptMonMetaService;
     @Autowired private PatientTubeService patientTubes;

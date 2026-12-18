@@ -3490,24 +3490,6 @@ CREATE UNIQUE INDEX idx_patient_archives_pid_type_local_midnight
     ON patient_archives (pid, type, local_midnight_utc)
     WHERE is_deleted = FALSE;
 
-CREATE TABLE patient_nursing_reports (
-    id BIGSERIAL PRIMARY KEY,
-    pid BIGINT NOT NULL,
-    effective_time_midnight TIMESTAMP NOT NULL,
-    data_pb TEXT,
-    last_processed_at TIMESTAMP,
-    latest_data_time TIMESTAMP
-);
-COMMENT ON TABLE patient_nursing_reports IS '病人护理单数据表';
-COMMENT ON COLUMN patient_nursing_reports.id IS '自增主键';
-COMMENT ON COLUMN patient_nursing_reports.pid IS '病人ID';
-COMMENT ON COLUMN patient_nursing_reports.effective_time_midnight IS '护理单对应的时间（本地时间当天0点对应的UTC时间）';
-COMMENT ON COLUMN patient_nursing_reports.data_pb IS '护理单数据， Ah2PageDataPB 的Base64字节码';
-COMMENT ON COLUMN patient_nursing_reports.last_processed_at IS '最后处理时间';
-COMMENT ON COLUMN patient_nursing_reports.latest_data_time IS '最新数据时间，结合last_processed_at用于判断data_pb是否需要更新';
-CREATE UNIQUE INDEX idx_patient_nursing_reports_pid_effective_time 
-    ON patient_nursing_reports (pid, effective_time_midnight);
-
 CREATE TABLE sepsis_and_septic_shock_bundles (
     id BIGSERIAL PRIMARY KEY,
     pid BIGINT NOT NULL,
@@ -3634,7 +3616,6 @@ COMMENT ON COLUMN patient_settings.modified_by IS '最后修改人';
 -- drop table if exists dept_system_settings;
 -- drop table if exists system_settings;
 -- drop table if exists sepsis_and_septic_shock_bundles;
--- drop table if exists patient_nursing_reports;
 -- drop table if exists ext_url_configs;
 -- drop table if exists patient_checklist_items;
 -- drop table if exists patient_checklist_groups;

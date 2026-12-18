@@ -54,6 +54,9 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaSer
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.PatientRecordWriter;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
+import com.jingyicare.jingyi_icis_engine.service.reports.common.NursingReportReader;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
@@ -141,6 +144,34 @@ class BalanceSnapshotTests extends TestsBase {
             assertThat(cleared.getBalanceSaIso8601()).isNotEqualTo(changed.getBalanceSaIso8601());
             clock.when(TimeUtils::getNowUtc).thenReturn(now.plusSeconds(7));
             assertThat(get(DAY)).isEqualTo(cleared);
+        }
+    }
+
+    @Test
+    void slowWriterClockCannotHideIntakeChangesFromTheNextPrint() {
+        LocalDateTime time = utc(DAY, 12, 15);
+        LocalDateTime now = time.plusDays(2);
+        StatsDayWindow day = resolver.resolveByDate(DAY, DEPT);
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            clock.when(TimeUtils::getNowUtc).thenReturn(now);
+            PatientSnapshotPB first = get(DAY);
+            clock.when(TimeUtils::getNowUtc).thenReturn(now.minusSeconds(3));
+            long id = add(time);
+            clock.when(TimeUtils::getNowUtc).thenReturn(now.plusSeconds(1));
+            PatientSnapshotPB printed = reports.readDay(pid, DEPT, day).snapshot();
+            assertThat(printed.getObservation().getRecordList())
+                .extracting(MonitoringRecordFactPB::getRecordId).containsExactly(id);
+            assertThat(printed.getScoreGroupSaIso8601()).isEqualTo(first.getScoreGroupSaIso8601());
+            assertThat(get(DAY).getBalance().getRecordList())
+                .extracting(MonitoringRecordFactPB::getRecordId).containsExactly(id);
+
+            clock.when(TimeUtils::getNowUtc).thenReturn(now.minusSeconds(2));
+            assertThat(writer.deleteRecord(id, "admin").getRt().getCode())
+                .isEqualTo(StatusCode.OK_VALUE);
+            clock.when(TimeUtils::getNowUtc).thenReturn(now.plusSeconds(2));
+            assertThat(reports.readDay(pid, DEPT, day).snapshot().getObservation().getRecordList())
+                .isEmpty();
+            assertThat(get(DAY).getBalance().getRecordList()).isEmpty();
         }
     }
 
@@ -465,5 +496,7 @@ class BalanceSnapshotTests extends TestsBase {
     @Autowired private PatientSnapshotRepository snapshots;
     @Autowired private PatientRecordWriter writer;
     @Autowired private SnapshotService service;
+    @Autowired private NursingReportReader reports;
+    @Autowired private StatsDayWindowResolver resolver;
     private long pid;
 }

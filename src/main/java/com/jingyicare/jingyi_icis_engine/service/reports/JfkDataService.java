@@ -21,9 +21,13 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkDataSourcePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
+import com.jingyicare.jingyi_icis_engine.service.reports.common.NursingReportReader;
+import com.jingyicare.jingyi_icis_engine.service.reports.jfkdatasources.CompactReportDay;
 import com.jingyicare.jingyi_icis_engine.service.reports.jfkdatasources.JfkDataSourceHandler;
 import com.jingyicare.jingyi_icis_engine.service.reports.jfkdatasources.JfkDataSourceSupport;
 import com.jingyicare.jingyi_icis_engine.service.reports.jfkdatasources.JfkPatientInfo;
+import com.jingyicare.jingyi_icis_engine.service.reports.jfkdatasources.JfkDataSourceSupport.PatientDayContext;
+import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ReturnCodeUtils;
 
@@ -34,9 +38,11 @@ public class JfkDataService {
         @Autowired JfkDataSourceSupport support,
         @Autowired List<JfkDataSourceHandler> handlers,
         PlatformTransactionManager transactionManager,
-        LockExecutor lockExecutor
+        LockExecutor lockExecutor,
+        NursingReportReader reportReader
     ) {
         this.support = support;
+        this.reportReader = reportReader;
         this.batchTransaction = new TransactionTemplate(transactionManager);
         this.lockExecutor = lockExecutor;
 
@@ -53,11 +59,11 @@ public class JfkDataService {
     }
 
     public Pair<ReturnCode, JfkDataSourcePB> getDataSource(JfkDataSourcePB input) {
-        return getDataSource(input, false);
+        return getDataSource(input, false, null);
     }
 
     private Pair<ReturnCode, JfkDataSourcePB> getDataSource(
-        JfkDataSourcePB input, boolean batchGroupLocksHeld
+        JfkDataSourcePB input, boolean batchGroupLocksHeld, CompactReportDay day
     ) {
         JfkDataSourceHandler handler = handlerMap.get(input.getMetaId());
         if (handler == null) {
@@ -66,6 +72,9 @@ public class JfkDataService {
                 ReturnCodeUtils.getReturnCode(support.getStatusMsgList(), StatusCode.INTERNAL_EXCEPTION),
                 null
             );
+        }
+        if (day != null && handler instanceof JfkDataSourceHandler.WithSnapshot reader) {
+            return reader.handleWithSnapshot(input, day, batchGroupLocksHeld);
         }
         if (batchGroupLocksHeld
             && handler instanceof JfkDataSourceHandler.WithPatientMonitoringGroups layout) {
@@ -77,11 +86,52 @@ public class JfkDataService {
     public <T> T getDataSources(
         List<JfkDataSourcePB> inputs, Function<DataSourcesResult, T> finish
     ) {
+        return getDataSources(inputs, null, finish);
+    }
+
+    public <T> T getCompactDataSources(
+        MonitoringReportRequest request, List<JfkDataSourcePB> inputs,
+        Function<DataSourcesResult, T> finish
+    ) {
+        // 每份护理单只加载一次临床快照，后续数据源共享本次结果。
+        for (JfkDataSourcePB input : inputs) {
+            if (!(handlerMap.get(input.getMetaId()) instanceof JfkDataSourceHandler.WithSnapshot)) {
+                continue;
+            }
+            long pid = request.getPid();
+            Pair<ReturnCode, PatientDayContext> result = support.resolvePatientDayContext(
+                pid, TimeUtils.toIso8601String(request.getQueryStartUtc(), "UTC"));
+            if (result.getFirst().getCode() != StatusCode.OK_VALUE) {
+                return finish.apply(new DataSourcesResult(
+                    result.getFirst(), List.of(), input.getMetaId()));
+            }
+            PatientDayContext context = result.getSecond();
+            String deptId = context.patient().getDeptId();
+            CompactReportDay day;
+            try {
+                day = new CompactReportDay(pid, deptId, context.dayWindow(),
+                    reportReader.readDay(pid, deptId, context.dayWindow()));
+            } catch (RuntimeException e) {
+                log.error("Failed to load nursing report snapshot, pid={}", pid, e);
+                ReturnCode failure = ReturnCodeUtils.getReturnCode(
+                    support.getStatusMsgList(), StatusCode.INTERNAL_EXCEPTION);
+                return finish.apply(new DataSourcesResult(failure, List.of(), input.getMetaId()));
+            }
+            return getDataSources(inputs, day, finish);
+        }
+        return getDataSources(inputs, finish);
+    }
+
+    private <T> T getDataSources(
+        List<JfkDataSourcePB> inputs, CompactReportDay day, Function<DataSourcesResult, T> finish
+    ) {
         List<JfkDataSourcePB> outputs = new ArrayList<>();
         for (int index = 0; index < inputs.size(); index++) {
             JfkDataSourcePB input = inputs.get(index);
             JfkDataSourceHandler handler = handlerMap.get(input.getMetaId());
-            if (handler instanceof JfkDataSourceHandler.Transactional writer) {
+            // 同时支持独立写回和快照读取的数据源，打印时必须优先走快照路径。
+            if (handler instanceof JfkDataSourceHandler.Transactional writer
+                && !(day != null && handler instanceof JfkDataSourceHandler.WithSnapshot)) {
                 // 先顺序处理只读的数据源，首个写入数据源只在轮到它时才准备。
                 Supplier<Pair<ReturnCode, JfkDataSourcePB>> execute = writer.prepare(input);
                 List<JfkDataSourcePB> remaining = inputs.subList(index + 1, inputs.size());
@@ -101,7 +151,7 @@ public class JfkDataService {
                     for (JfkDataSourcePB next : remaining) {
                         // 只有轮到当前数据源才执行校验、读取或初始化分组。
                         failure = appendOutput(
-                            next, getDataSource(next, batchGroupLocksHeld), outputs);
+                            next, getDataSource(next, batchGroupLocksHeld, day), outputs);
                         if (failure != null) return finish.apply(failure);
                     }
                     return finish.apply(success(outputs));
@@ -110,7 +160,8 @@ public class JfkDataService {
                     ? batchTransaction.execute(ignored -> runBatch.get())
                     : lockExecutor.execute(lockKeys, runBatch);
             }
-            DataSourcesResult failure = appendOutput(input, getDataSource(input), outputs);
+            DataSourcesResult failure = appendOutput(
+                input, getDataSource(input, false, day), outputs);
             if (failure != null) return finish.apply(failure);
         }
         return finish.apply(success(outputs));
@@ -181,5 +232,6 @@ public class JfkDataService {
     private final JfkDataSourceSupport support;
     private final TransactionTemplate batchTransaction;
     private final LockExecutor lockExecutor;
+    private final NursingReportReader reportReader;
     private final Map<String, JfkDataSourceHandler> handlerMap;
 }

@@ -216,11 +216,10 @@ class BgaWebApiTests extends TestsBase {
             postOk(remove, delete.formatted("\"expectedVersion\":\"" + fresh + "\",", id));
         } finally {
             jdbc.update("DELETE FROM patient_bga_records WHERE pid = ?", pid);
-            jdbc.update("DELETE FROM patient_nursing_reports WHERE pid = ?", pid);
             jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", pid);
             jdbc.update("DELETE FROM patient_records WHERE id = ?", pid);
-            jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?)",
-                LockKeys.patientSnapshot(pid), LockKeys.patientNursingReport(pid));
+            jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key = ?",
+                LockKeys.patientSnapshot(pid));
         }
     }
 

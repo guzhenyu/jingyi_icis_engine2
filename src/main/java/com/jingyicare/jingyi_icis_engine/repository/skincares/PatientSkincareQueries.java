@@ -11,15 +11,23 @@ import com.jingyicare.jingyi_icis_engine.repository.snapshots.MonitoringWindows;
 @Repository
 @RequiredArgsConstructor
 public class PatientSkincareQueries {
-    // 计划按有效区间入日，即使没有维护或属性也要保留。
+    // 计划按有效区间入日；另补足当日历史维护引用、但有效期不在当日的计划。
     public <T> T plans(long pid, MonitoringWindows windows, ResultSetExtractor<T> rows) {
         return jdbc.query("""
-            SELECT w.day_index, p.*, a.id AS attr_id, a.skincare_attr_id, a.value
+            SELECT w.day_index, p.*, a.id AS attr_id, a.skincare_attr_id, a.value,
+                   p.created_at < w.end_utc AND
+                      (p.audited_at IS NULL OR p.audited_at >= w.start_utc) AS in_window
             FROM unnest(?::timestamp[], ?::timestamp[]) WITH ORDINALITY
                 AS w(start_utc, end_utc, day_index)
             JOIN patient_skincare_plans p ON p.pid = ? AND NOT p.is_deleted
-                AND p.created_at < w.end_utc
-                AND (p.audited_at IS NULL OR p.audited_at >= w.start_utc)
+                AND ((p.created_at < w.end_utc
+                     AND (p.audited_at IS NULL OR p.audited_at >= w.start_utc))
+                    OR EXISTS (
+                        SELECT 1 FROM patient_skincare_records r
+                        WHERE r.pid = p.pid AND r.patient_skincare_plan_id = p.id
+                          AND NOT r.is_deleted AND r.created_at >= w.start_utc
+                          AND r.created_at < w.end_utc
+                    ))
             LEFT JOIN patient_skincare_plan_attrs a
                 ON a.patient_skincare_plan_id = p.id AND NOT a.is_deleted
             ORDER BY w.day_index, p.created_at, p.id, a.id

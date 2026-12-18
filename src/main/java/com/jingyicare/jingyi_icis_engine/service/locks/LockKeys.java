@@ -210,15 +210,6 @@ public final class LockKeys {
         return "patient_monitoring_record:" + pid;
     }
 
-    // 同一患者各统计日的护理单缓存写入和失效共用此锁。
-    // patient_nursing_reports 迁移到 patient_snapshots 时，统一切换缓存写入与失效的锁计划。
-    public static String patientNursingReport(long pid) {
-        if (pid <= 0) {
-            throw new IllegalArgumentException("pid must be positive");
-        }
-        return "patient_nursing_reports:" + pid;
-    }
-
     // 标准检验映射与外部字典均为全局配置。
     public static String lisMetadata() {
         return "lis_metadata";
@@ -322,7 +313,7 @@ public final class LockKeys {
         return "nursing_record:" + pid + ":" + effectiveTimeUtc;
     }
 
-    // 同一患者的所有统计日共用一把快照锁。
+    // 同一患者的所有统计日及护理单日页共用一把快照锁。
     public static String patientSnapshot(long pid) {
         if (pid <= 0) {
             throw new IllegalArgumentException("pid must be positive");

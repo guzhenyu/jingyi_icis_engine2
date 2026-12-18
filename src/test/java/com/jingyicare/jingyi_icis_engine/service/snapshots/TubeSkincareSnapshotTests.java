@@ -19,7 +19,9 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.google.protobuf.UnknownFieldSet;
 
+import com.jingyicare.jingyi_icis_engine.entity.users.CurrentAccount;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DeletePatientTubeReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetTubeViewsResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
@@ -30,6 +32,8 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule.Kind;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService.Interval;
+import com.jingyicare.jingyi_icis_engine.service.tubes.records.PatientTubeWriter;
+import com.jingyicare.jingyi_icis_engine.service.tubes.records.TubeReportMapper;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
@@ -80,7 +84,8 @@ class TubeSkincareSnapshotTests extends TestsBase {
         jdbc.update("DELETE FROM balance_stats_shifts WHERE dept_id = ?", DEPT);
         jdbc.update("DELETE FROM rbac_departments WHERE dept_id = ?", DEPT);
         jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?, ?)",
-            LockKeys.patientSnapshot(PID), LockKeys.patientNursingReport(PID),
+            LockKeys.patientSnapshot(PID),
+            LockKeys.patientTubeRecord(PID),
             LockKeys.medicationOrderGroup(PID));
     }
 
@@ -141,6 +146,13 @@ class TubeSkincareSnapshotTests extends TestsBase {
         assertThat(parent.getRecord().getRemovedAtIso8601())
             .isEqualTo(TimeUtils.toIso8601StringWithNanos(start(2), "UTC"));
         assertThat(parent.getRecord().getAttributesCount()).isOne();
+        assertThat(parent.getAttributeRecordIds(0)).isPositive();
+        assertThat(parent.getStatusRecordIdsList()).hasSize(3).doesNotHaveDuplicates();
+        TubeReportMapper.Rows rows = TubeReportMapper.rows(List.of(after, after),
+            start(3), start(4), start(3).minusHours(4));
+        assertThat(rows.records()).singleElement().satisfies(row ->
+            assertThat(row.getId()).isEqualTo(next));
+        assertThat(rows.statuses().get(old)).hasSize(3);
         assertThat(parent.getTimeStatusCount()).isEqualTo(2);
         assertThat(parent.getTimeStatus(0).getStatusCount()).isEqualTo(2);
         assertThat(parent.getTimeStatus(0).getRecordedAtIso8601())
@@ -164,6 +176,49 @@ class TubeSkincareSnapshotTests extends TestsBase {
             WHERE patient_tube_record_id = ?
             """, old);
         assertThat(read(1, 2, true, 3).getFirst().getTubeRecordsCount()).isOne();
+    }
+
+    @Test
+    void upgradesLegacyReportsAndRefreshesLaterDaysWhenTheRootIsDeleted() {
+        long root = tube(start(0), start(1));
+        long child = tube(start(1), null);
+        jdbc.update("""
+            UPDATE patient_tube_records SET prev_tube_record_id = ?, root_tube_record_id = ?,
+                tube_name = '换管' WHERE id = ?
+            """, root, root, child);
+        status(child, start(3), "nurse", "depth");
+        planWithRecord();
+        jdbc.update("""
+            UPDATE patient_skincare_records SET modified_by = '88', created_at = ? WHERE pid = ?
+            """, start(3), PID);
+        PatientSnapshotPB.Builder legacy = read(1, 2, false, 3).getFirst().toBuilder()
+            .clearSkincareRecordPlans();
+        legacy.getSkincareRecordsBuilder(0).clearModifiedBy();
+        legacy.getTubeRecordsBuilder(0).clearStatusRecordIds().clearRootTubeName()
+            .clearChainInsertedAtIso8601();
+        jdbc.update("""
+            UPDATE patient_snapshots SET payload = ? WHERE pid = ? AND statistics_date = ?
+            """, ProtoUtils.encodePatientSnapshot(legacy.build()), PID, DAY.plusDays(3));
+
+        PatientSnapshotPB restored = read(1, 2, false, 3).getFirst();
+        PatientTubeDayEntryPB segment = restored.getTubeRecords(0);
+        assertThat(segment.getRootTubeName()).isEqualTo("导管");
+        assertThat(segment.getChainInsertedAtIso8601())
+            .isEqualTo(TimeUtils.toIso8601StringWithNanos(start(0), "UTC"));
+        assertThat(segment.getStatusRecordIds(0)).isPositive();
+        assertThat(restored.getSkincarePlansCount()).isZero();
+        assertThat(restored.getSkincareRecordPlans(0).getAttrCount()).isOne();
+        assertThat(restored.getSkincareRecords(0).getModifiedBy()).isEqualTo("88");
+        assertThat(read(0, 0, false, 3)).containsExactly(restored);
+
+        DeletePatientTubeReq delete = DeletePatientTubeReq.newBuilder()
+            .setPatientTubeRecordId(root).build();
+        assertThat(tubeWriter.delete(delete, new CurrentAccount("a", "1", "护士")))
+            .isEqualTo(StatusCode.OK);
+        PatientTubeDayEntryPB changed = read(1, 0, false, 3).getFirst().getTubeRecords(0);
+        assertThat(changed.getRootTubeName()).isEqualTo("换管");
+        assertThat(changed.getChainInsertedAtIso8601())
+            .isEqualTo(TimeUtils.toIso8601StringWithNanos(start(1), "UTC"));
     }
 
     @Test
@@ -310,6 +365,7 @@ class TubeSkincareSnapshotTests extends TestsBase {
     private static final LocalDate DAY = LocalDate.of(2025, 5, 12);
     @Autowired private Config config;
     @Autowired private SnapshotService service;
+    @Autowired private PatientTubeWriter tubeWriter;
     @Autowired private LockExecutor locks;
     @Autowired private PatientOverviewService doctors;
     @Autowired private JdbcTemplate jdbc;

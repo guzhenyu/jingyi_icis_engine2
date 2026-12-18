@@ -31,10 +31,17 @@ public class ScoreSnapshotModule implements SnapshotModule {
     }
 
     @Override
+    public boolean needsUpgrade(PatientSnapshotPB snapshot) {
+        // 旧快照仅有 score_groups。没有评分的日期无需重建。
+        return snapshot.getScoreGroupsCount() != snapshot.getScoreRecordFactsCount();
+    }
+
+    @Override
     public void refresh(Context context, PatientSnapshotPB.Builder snapshot) {
-        snapshot.clearScoreGroups().addAllScoreGroups(reader.getRecords(
-            context.pid(), context.window().monitoringStartUtc(),
-            context.window().monitoringEndUtc()));
+        ScoreReader.Day day = reader.readSnapshot(context.pid(),
+            context.window().monitoringStartUtc(), context.window().monitoringEndUtc());
+        snapshot.clearScoreGroups().addAllScoreGroups(day.groups());
+        snapshot.clearScoreRecordFacts().addAllScoreRecordFacts(day.facts());
         snapshot.setScoreGroupSaIso8601(
             TimeUtils.toIso8601StringWithSeconds(context.snapshotAt(), "UTC"));
     }

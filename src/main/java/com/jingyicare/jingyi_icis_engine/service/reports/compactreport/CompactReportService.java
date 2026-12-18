@@ -78,8 +78,8 @@ public class CompactReportService {
         } catch (IOException e) {
             return reportIoFailure(e);
         }
-        return signatures.withCompactSignatures(() -> jfkDataService.getDataSources(
-            dataSourceBuilder.buildInputs(compactTemplate, request),
+        return signatures.withCompactSignatures(() -> jfkDataService.getCompactDataSources(
+            request, dataSourceBuilder.buildInputs(compactTemplate, request),
             result -> renderAndArchive(compactTemplate, request, result)));
     }
 

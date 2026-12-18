@@ -70,6 +70,11 @@ class BgaReaderTests extends TestsBase {
         assertThat(response.getReviewVersionOrThrow(first))
             .isNotEqualTo(response.getReviewVersionOrThrow(last));
         assertThat(page).extracting(PatientBgaRecordPB::getId).containsExactly(last, first);
+        assertThat(page).allSatisfy(record -> {
+            assertThat(record.hasEffectiveTimeUtcIso8601()).isFalse();
+            assertThat(record.hasRecordedByAccountId()).isFalse();
+            assertThat(record.hasReviewedByAccountId()).isFalse();
+        });
         assertThat(page).extracting(PatientBgaRecordPB::getEffectiveTimeIso8601)
             .containsOnly(TimeUtils.toIso8601String(START, config.getZoneId()));
         assertThat(page.getFirst().getBgaResult(0).getValueStr()).isEqualTo("7.4");
@@ -198,23 +203,29 @@ class BgaReaderTests extends TestsBase {
         setSignatures(first);
         long empty = softDeleteSamples();
 
-        BgaReader.Report result = oneJoinedQuery(() -> reader.readReport(pid, START, LAST));
-        assertThat(result.records()).extracting(PatientBgaRecord::getId)
+        StatsDayWindow firstWindow = new StatsDayWindow(START, LAST, START, LAST, 8, 8, 0);
+        StatsDayWindow secondWindow = new StatsDayWindow(
+            START.plusSeconds(13), LAST.plusNanos(1000), START, LAST, 8, 8, 0);
+        Map<StatsDayWindow, List<PatientBgaRecordPB>> days = oneJoinedQuery(() ->
+            reader.readSnapshots(pid, List.of(firstWindow, secondWindow)));
+        List<PatientBgaRecordPB> result = days.get(firstWindow);
+        assertThat(result).extracting(PatientBgaRecordPB::getId)
             .containsExactly(first, middle, empty);
-        assertThat(result.records().getFirst().getRecordedBy()).isEqualTo("101");
-        assertThat(result.records().getFirst().getReviewedBy()).isEqualTo("102");
-        assertThat(result.records().getFirst().getReviewedAt()).isEqualTo(LAST);
-        assertThat(result.detailsByRecord()).containsOnlyKeys(first);
-        assertThat(result.detailsByRecord().get(first)).extracting(PatientBgaRecordDetail::getId)
-            .containsExactly(a, b);
-        assertThat(result.detailsByRecord().get(first))
-            .extracting(PatientBgaRecordDetail::getParamValueStr)
+        PatientBgaRecordPB signed = result.getFirst();
+        assertThat(signed.getRecordedByAccountId()).isEqualTo("101");
+        assertThat(signed.getReviewedByAccountId()).isEqualTo("102");
+        assertThat(signed.getReviewedAtIso8601())
+            .isEqualTo(TimeUtils.toIso8601StringWithNanos(LAST, "UTC"));
+        assertThat(result).extracting(PatientBgaRecordPB::getBgaResultCount)
+            .containsExactly(2, 0, 0);
+        assertThat(signed.getBgaResultList()).extracting(BgaResultPB::getId).containsExactly(a, b);
+        assertThat(signed.getBgaResultList()).extracting(BgaResultPB::getValueStr)
             .containsExactly("0.00", "07.400");
-
-        BgaReader.Report inclusive = reader.readReportInclusive(pid, START.plusSeconds(13), LAST);
-        assertThat(inclusive.records()).extracting(PatientBgaRecord::getId)
+        List<PatientBgaRecordPB> inclusive = days.get(secondWindow);
+        assertThat(inclusive).extracting(PatientBgaRecordPB::getId)
             .containsExactly(middle, empty, last);
-        assertThat(inclusive.records().getLast().getEffectiveTime()).isEqualTo(LAST);
+        assertThat(inclusive.getLast().getEffectiveTimeUtcIso8601())
+            .isEqualTo(TimeUtils.toIso8601StringWithNanos(LAST, "UTC"));
         assertNoBackfill(last);
     }
 

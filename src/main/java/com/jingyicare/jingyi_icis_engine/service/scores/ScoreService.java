@@ -28,7 +28,6 @@ import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.PatientRecordWriter;
 import com.jingyicare.jingyi_icis_engine.service.patients.*;
-import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService.Change;
@@ -41,8 +40,8 @@ public class ScoreService {
     public ScoreService(
         ConfigProtoService protoService, ScoreMetaService scoreMetaService,
         ScoreCalculator scoreCalculator, UserQuery userQuery, PatientReader patientReader,
-        PatientNursingReportInvalidationService pnrUtils, PatientScoreRepository patientScoreRepo,
-        MonMetaReader monMetaReader, PatientRecordWriter recordWriter,
+        PatientScoreRepository patientScoreRepo, MonMetaReader monMetaReader,
+        PatientRecordWriter recordWriter,
         ScoreReader scoreReader, SnapshotService snapshotService, LockExecutor lockExecutor,
         JdbcTemplate jdbcTemplate
     ) {
@@ -52,7 +51,6 @@ public class ScoreService {
         this.scoreCalculator = scoreCalculator;
         this.userQuery = userQuery;
         this.patientReader = patientReader;
-        this.pnrUtils = pnrUtils;
         this.patientScoreRepo = patientScoreRepo;
         this.monMetaReader = monMetaReader;
         this.recordWriter = recordWriter;
@@ -204,10 +202,6 @@ public class ScoreService {
                     snapshotService.markModified(
                         SnapshotModule.Kind.SCORE_GROUP, lockPlan.snapshotChanges(), now);
 
-                    // Todo(guzhenyu): patient snapshot 全量后，删除
-                    pnrUtils.invalidateMonitoringTimes(lockPlan.pid(), deptId,
-                        List.of(lockPlan.targetTime()), now);
-
                     return AddPatientScoreResp.newBuilder()
                         .setRt(protoService.getReturnCode(StatusCode.OK))
                         .setId(added.getId()).build();
@@ -276,20 +270,11 @@ public class ScoreService {
                     boolean scoreChanged = !sameScore(current, stored);
                     if (scoreChanged) patientScoreRepo.save(stored);
 
-                    boolean monitoringChanged = saveMonitoringRecord(
-                        stored, lockPlan, deptId, previousTime, now);
+                    saveMonitoringRecord(stored, lockPlan, deptId, previousTime, now);
 
                     if (scoreChanged) {
                         snapshotService.markModified(SnapshotModule.Kind.SCORE_GROUP,
                             lockPlan.snapshotChanges(), now);
-                    }
-
-                    // Todo(guzhenyu): patient snapshot 全量后，删除
-                    if (scoreChanged || monitoringChanged) {
-                        LocalDateTime targetTime = lockPlan.targetTime();
-                        pnrUtils.invalidateMonitoringTimes(lockPlan.pid(), deptId,
-                            previousTime.equals(targetTime) ? List.of(targetTime)
-                                : List.of(previousTime, targetTime), now);
                     }
 
                     return ReturnCodeUtils.genericResponse(
@@ -337,18 +322,11 @@ public class ScoreService {
                     boolean scoreChanged = existing == null || !sameScore(existing, stored);
                     if (scoreChanged) stored = patientScoreRepo.save(stored);
 
-                    boolean monitoringChanged = saveMonitoringRecord(
-                        stored, lockPlan, deptId, null, now);
+                    saveMonitoringRecord(stored, lockPlan, deptId, null, now);
 
                     if (scoreChanged) {
                         snapshotService.markModified(SnapshotModule.Kind.SCORE_GROUP,
                             lockPlan.snapshotChanges(), now);
-                    }
-
-                    // Todo(guzhenyu): patient snapshot 全量后，删除
-                    if (scoreChanged || monitoringChanged) {
-                        pnrUtils.invalidateMonitoringTimes(lockPlan.pid(), deptId,
-                            List.of(lockPlan.targetTime()), now);
                     }
 
                     return SavePatientScoreResp.newBuilder()
@@ -430,10 +408,6 @@ public class ScoreService {
 
                     snapshotService.markModified(SnapshotModule.Kind.SCORE_GROUP,
                         lockPlan.snapshotChanges(), now);
-
-                    // Todo(guzhenyu): patient snapshot 全量后，删除
-                    pnrUtils.invalidateMonitoringTimes(current.getPid(),
-                        currentDepartment(lockPlan), List.of(current.getEffectiveTime()), now);
 
                     return ReturnCodeUtils.genericResponse(
                         protoService.getReturnCode(StatusCode.OK));
@@ -540,11 +514,11 @@ public class ScoreService {
             .getOrDefault(plan.pid(), plan.fallbackDeptId());
     }
 
-    private boolean saveMonitoringRecord(
+    private void saveMonitoringRecord(
         PatientScore score, ScoreLockPlan plan, String deptId,
         LocalDateTime previousTime, LocalDateTime now
     ) {
-        if (StrUtils.isBlank(plan.paramCode())) return false;
+        if (StrUtils.isBlank(plan.paramCode())) return;
 
         // 移时前的观察可能已被删除，评分未变时也可能补写缺失的观察。分别记录实际变更。
         List<Change> changes = new ArrayList<>(2);
@@ -564,9 +538,7 @@ public class ScoreService {
         if (recordWriter.saveScoreRecord(score.getId(), record)) {
             changes.add(new Change(plan.pid(), plan.targetTime()));
         }
-        if (changes.isEmpty()) return false;
-        snapshotService.markMonitoringModified(changes, now);
-        return true;
+        if (!changes.isEmpty()) snapshotService.markMonitoringModified(changes, now);
     }
 
     private boolean matchesIdentity(ScoreGroupPB request, PatientScore record) {
@@ -693,7 +665,6 @@ public class ScoreService {
     private final ScoreCalculator scoreCalculator;
     private final UserQuery userQuery;
     private final PatientReader patientReader;
-    private final PatientNursingReportInvalidationService pnrUtils;
     private final PatientScoreRepository patientScoreRepo;
     private final MonMetaReader monMetaReader;
     private final PatientRecordWriter recordWriter;

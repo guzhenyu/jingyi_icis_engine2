@@ -53,6 +53,7 @@ import com.jingyicare.jingyi_icis_engine.service.ca.CaSignImageValidator.Validat
 import com.jingyicare.jingyi_icis_engine.service.ca.CaSignatureImageService;
 import com.jingyicare.jingyi_icis_engine.service.ca.client.CigCaClient;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
+import com.jingyicare.jingyi_icis_engine.service.reports.common.NursingReportReader;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataService;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
 import com.jingyicare.jingyi_icis_engine.service.reports.MonitoringReportRequest;
@@ -187,7 +188,7 @@ public class JfkPdfRendererTests {
         JfkDataSourceSupport support = mock(JfkDataSourceSupport.class);
         when(support.getStatusMsgList()).thenReturn(List.of("ok"));
         JfkDataService dataService = new JfkDataService(
-            support, List.of(), mock(PlatformTransactionManager.class), mock(LockExecutor.class));
+            support, List.of(), mock(PlatformTransactionManager.class), mock(LockExecutor.class), mock(NursingReportReader.class));
         JfkSignatureValueResolver signatures = new JfkSignatureValueResolver(
             mock(AccountRepository.class), mock(CaSignatureImageService.class));
         CompactReportService reports = new CompactReportService(
@@ -244,7 +245,7 @@ public class JfkPdfRendererTests {
         JfkDataSourceSupport support = mock(JfkDataSourceSupport.class);
         when(support.getStatusMsgList()).thenReturn(List.of("ok"));
         return new JfkDataService(support, handlers, mock(PlatformTransactionManager.class),
-            mock(LockExecutor.class));
+            mock(LockExecutor.class), mock(NursingReportReader.class));
     }
 
     private JfkTemplatePB template() {

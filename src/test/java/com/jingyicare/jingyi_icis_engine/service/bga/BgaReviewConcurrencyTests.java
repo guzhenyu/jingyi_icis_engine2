@@ -24,10 +24,12 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientBgaRecordsRe
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.GetPatientBgaRecordsResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.ReviewPatientBgaRecordsReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaRecordLocks;
 import com.jingyicare.jingyi_icis_engine.service.bga.records.BgaRecordWriter;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
+import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.testutils.ValueMetaTestUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
@@ -58,8 +60,8 @@ class BgaReviewConcurrencyTests extends TestsBase {
             jdbc.update("DELETE FROM patient_bga_records WHERE id = ?", row.id());
             jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", row.pid());
             jdbc.update("DELETE FROM patient_records WHERE id = ?", row.pid());
-            jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?)",
-                LockKeys.patientSnapshot(row.pid()), LockKeys.patientNursingReport(row.pid()));
+            jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key = ?",
+                LockKeys.patientSnapshot(row.pid()));
         }
         jdbc.update("DELETE FROM monitoring_params WHERE code = ?", CODE);
     }
@@ -101,6 +103,18 @@ class BgaReviewConcurrencyTests extends TestsBase {
             SELECT reviewed_at FROM patient_bga_records WHERE id IN (?, ?) AND NOT is_deleted
             """, LocalDateTime.class, first.id(), second.id()))
             .containsExactly(REVIEW_TIME, REVIEW_TIME);
+        List<PatientSnapshotPB> marked = jdbc.query("""
+            SELECT payload FROM patient_snapshots WHERE pid IN (?, ?)
+            """, (rs, index) -> ProtoUtils.decodePatientSnapshot(rs.getString(1)),
+            first.pid(), second.pid());
+        assertThat(marked).extracting(PatientSnapshotPB::getPid)
+            .containsExactlyInAnyOrder(first.pid(), second.pid());
+        String day = resolver.resolveMonitoringDates(List.of(TIME), DEPT)
+            .get(TIME).getFirst().toString();
+        assertThat(marked).allSatisfy(data -> {
+            assertThat(data.getStatisticsDate()).isEqualTo(day);
+            assertThat(data.getBgaRecordLmaIso8601()).isNotBlank();
+        });
     }
 
     @Test
@@ -206,7 +220,9 @@ class BgaReviewConcurrencyTests extends TestsBase {
     private static final String DEPT = "bga-review-concurrency";
     private static final String CODE = "bga-review-concurrency-zero";
     private static final LocalDateTime TIME = LocalDateTime.of(2026, 1, 15, 8, 30);
-    private static final LocalDateTime REVIEW_TIME = TIME.plusMinutes(1);
+    // 跨日审核应标记两名患者各自的记录日。
+    private static final LocalDateTime REVIEW_TIME = TIME.plusDays(1);
+    @Autowired private StatsDayWindowResolver resolver;
     @Autowired private BgaService service;
     @Autowired private BgaRecordWriter writer;
     @Autowired private BgaRecordLocks recordLocks;

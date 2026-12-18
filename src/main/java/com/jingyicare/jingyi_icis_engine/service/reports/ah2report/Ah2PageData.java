@@ -1,10 +1,10 @@
 package com.jingyicare.jingyi_icis_engine.service.reports.ah2report;
 
 import java.time.LocalDateTime;
-import java.util.*;
-
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportAh2.*;
-import com.jingyicare.jingyi_icis_engine.utils.*;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 public class Ah2PageData {
     public static class RowBlock {
@@ -59,43 +59,6 @@ public class Ah2PageData {
         this.yearStr = "";
         this.pageStartTs = null;
         this.pageEndTs = null;
-    }
-
-    public void fromProto(Ah2PageDataPB proto) {
-        this.rowBlocks.clear();
-        for (Ah2RowBlockPB rowBlockPB : proto.getRowBlocksList()) {
-            RowBlock rowBlock = new RowBlock();
-            rowBlock.timestamp = TimeUtils.fromIso8601String(rowBlockPB.getTsIso8601(), "UTC");
-            rowBlock.isSummaryRow = rowBlockPB.getIsSummaryRow();
-            rowBlock.summary.addAll(rowBlockPB.getSummaryList());
-            for (Ah2CodeValPB codeValPB : rowBlockPB.getWrappedLinesByParamList()) {
-                rowBlock.wrappedLinesByParam.put(codeValPB.getCode(),
-                    new ArrayList<>(codeValPB.getValueList()));
-            }
-
-            this.rowBlocks.add(rowBlock);
-        }
-    }
-
-    public Ah2PageDataPB toProto() {
-        Ah2PageDataPB.Builder builder = Ah2PageDataPB.newBuilder();
-        for (RowBlock rowBlock : this.rowBlocks) {
-            Ah2RowBlockPB.Builder rowBlockBuilder = Ah2RowBlockPB.newBuilder();
-            rowBlockBuilder.setTsIso8601(TimeUtils.toIso8601String(rowBlock.timestamp, "UTC"));
-            rowBlockBuilder.setIsSummaryRow(rowBlock.isSummaryRow);
-            rowBlockBuilder.addAllSummary(rowBlock.summary);
-
-            for (Map.Entry<String, List<String>> entry : rowBlock.wrappedLinesByParam.entrySet()) {
-                if (entry.getKey() == null || entry.getValue() == null) continue;
-                Ah2CodeValPB.Builder codeValBuilder = Ah2CodeValPB.newBuilder();
-                codeValBuilder.setCode(entry.getKey());
-                codeValBuilder.addAllValue(entry.getValue());
-                rowBlockBuilder.addWrappedLinesByParam(codeValBuilder.build());
-            }
-            builder.addRowBlocks(rowBlockBuilder.build());
-        }
-
-        return builder.build();
     }
 
     public int pageNumber;  // 从 1 递增

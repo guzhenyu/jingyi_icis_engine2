@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.Callable;
@@ -26,19 +27,22 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.concurrent.DelegatingSecurityContextExecutorService;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.test.util.AopTestUtils;
 
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.IcisTubeViews.*;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientTubeDayEntryPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisTube.TubeTypePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.GenericResp;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.MonMetaService;
-import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule.Kind;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
+import com.jingyicare.jingyi_icis_engine.utils.Pair;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
@@ -85,7 +89,6 @@ class PatientTubeTransactionTests extends TestsBase {
                 SELECT id FROM patient_tube_records WHERE pid = ?)
             """, PID);
         jdbc.update("DELETE FROM patient_tube_records WHERE pid = ?", PID);
-        jdbc.update("DELETE FROM patient_nursing_reports WHERE pid = ?", PID);
         jdbc.update("DELETE FROM patient_snapshots WHERE pid = ?", PID);
         jdbc.update("DELETE FROM patient_records WHERE id = ?", PID);
         jdbc.update("DELETE FROM tube_type_statuses WHERE tube_type_id = ?", TYPE);
@@ -94,8 +97,95 @@ class PatientTubeTransactionTests extends TestsBase {
         jdbc.update("DELETE FROM balance_stats_shifts WHERE dept_id = ?", DEPT);
         jdbc.update("DELETE FROM monitoring_params WHERE code = ?", code());
         jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?, ?, ?)",
-            LockKeys.patientNursingReport(PID), LockKeys.patientSnapshot(PID),
+            LockKeys.patientSnapshot(PID), LockKeys.medicationOrderGroup(PID),
             LockKeys.patientTubeRecord(PID), LockKeys.tubeType(DEPT));
+    }
+
+    @Test
+    void drainageLifecycleRefreshesAlreadyReadDaysAndRetainsTheChainStart() {
+        assertThat(day(2).getTubeRecordsList()).isEmpty();
+        long first = add(DRAINAGE).getId();
+        PatientSnapshotPB inserted = day(2);
+        assertThat(inserted.getTubeRecords(0).getRecord().getPatientTubeRecordId())
+            .isEqualTo(first);
+        assertThat(hasParam()).isTrue();
+        assertThat(drainage.listParamCodes(List.of(inserted), TIME.plusDays(2),
+            TIME.plusDays(3))).containsExactly(code());
+
+        long next = service.replacePatientTube(ProtoUtils.protoToJson(
+            ReplacePatientTubeReq.newBuilder().setReplacedTubeRecordId(first)
+                .setRemovedAtIso8601(iso(TIME.plusDays(1))).build())).getId();
+        assertThat(next).isPositive();
+        PatientTubeDayEntryPB replacement = day(2).getTubeRecords(0);
+        assertThat(replacement.getRecord().getPatientTubeRecordId()).isEqualTo(next);
+        assertThat(replacement.getRootTubeRecordId()).isEqualTo(first);
+        assertThat(replacement.getChainInsertedAtIso8601()).isEqualTo(iso(TIME));
+        String earlier = iso(TIME.minusHours(1));
+        assertThat(service.updatePatientTubeAttr(ProtoUtils.protoToJson(
+            UpdatePatientTubeAttrReq.newBuilder().setPatientTubeRecordId(first)
+                .setInsertedAtIso8601(earlier).build())).getRt().getCode()).isZero();
+        assertThat(day(2).getTubeRecords(0).getChainInsertedAtIso8601()).isEqualTo(earlier);
+
+        assertThat(service.retainTubeOnDischarge(ProtoUtils.protoToJson(
+            RetainTubeOnDischargeReq.newBuilder().setPatientTubeRecordId(next)
+                .setIsRetain(1).build())).getRt().getCode()).isZero();
+        assertThat(day(2).getTubeRecords(0).getRecord().getIsRetainedOnDischarge()).isOne();
+        assertThat(service.removePatientTube(ProtoUtils.protoToJson(
+            RemovePatientTubeReq.newBuilder().setPatientTubeRecordId(next)
+                .setRemovedAtIso8601(iso(TIME.plusHours(30))).build())).getRt().getCode()).isZero();
+        assertThat(day(2).getTubeRecordsList()).isEmpty();
+        assertThat(service.updatePatientTubeAttr(ProtoUtils.protoToJson(
+            UpdatePatientTubeAttrReq.newBuilder().setPatientTubeRecordId(next)
+                .setRemovedAtIso8601(iso(TIME.plusDays(2))).build())).getRt().getCode()).isZero();
+        assertThat(day(2).getTubeRecordsCount()).isOne();
+        assertThat(service.deletePatientTube(ProtoUtils.protoToJson(
+            DeletePatientTubeReq.newBuilder().setPatientTubeRecordId(next).build()))
+            .getRt().getCode()).isZero();
+        assertThat(day(2).getTubeRecordsList()).isEmpty();
+    }
+
+    @Test
+    void legacyRootWithoutSelfReferenceRefreshesWhenEarlierSegmentIsDeleted() {
+        long root = add(TYPE).getId();
+        jdbc.update("UPDATE patient_tube_records SET root_tube_record_id = NULL WHERE id = ?",
+            root);
+        LocalDateTime earlier = TIME.minusDays(1);
+        long old = jdbc.queryForObject("""
+            INSERT INTO patient_tube_records (pid, tube_type_id, tube_name, inserted_at,
+                inserted_by, removed_at, root_tube_record_id, is_deleted)
+            VALUES (?, ?, '旧段', ?, 'nurse', ?, ?, false) RETURNING id
+            """, Long.class, PID, TYPE, earlier, earlier.plusHours(1), root);
+        long later = jdbc.queryForObject("""
+            INSERT INTO patient_tube_records (pid, tube_type_id, tube_name, inserted_at,
+                inserted_by, root_tube_record_id, is_deleted)
+            VALUES (?, ?, '后段', ?, 'nurse', ?, false) RETURNING id
+            """, Long.class, PID, TYPE, TIME.plusDays(1), old);
+        assertThat(day(0).getTubeRecords(0).getChainInsertedAtIso8601()).isEqualTo(iso(earlier));
+        assertThat(day(2).getTubeRecords(1).getRootTubeName()).isEqualTo("旧段");
+        assertThat(service.deletePatientTube(ProtoUtils.protoToJson(
+            DeletePatientTubeReq.newBuilder().setPatientTubeRecordId(old).build()))
+            .getRt().getCode()).isZero();
+        assertThat(day(0).getTubeRecords(0).getChainInsertedAtIso8601()).isEqualTo(iso(TIME));
+        PatientTubeDayEntryPB refreshed = day(2).getTubeRecords(1);
+        assertThat(refreshed.getRecord().getPatientTubeRecordId()).isEqualTo(later);
+        assertThat(refreshed.getRootTubeName()).isEqualTo("后段");
+    }
+
+    @Test
+    void maintenanceDeletionAndReentryRefreshTheOriginalDayAtFullPrecision() {
+        long id = add(TYPE).getId();
+        LocalDateTime at = TIME.plusNanos(123_456_000);
+        assertThat(day(0).getTubeRecords(0).getTimeStatusList()).isEmpty();
+        assertThat(mark(id, at, STATUS)).isZero();
+        PatientTubeDayEntryPB before = day(0).getTubeRecords(0);
+        assertThat(before.getTimeStatus(0).getRecordedAtIso8601()).isEqualTo(iso(at));
+        assertThat(service.deletePatientTubeStatus(ProtoUtils.protoToJson(
+            DeletePatientTubeStatusReq.newBuilder().setPatientTubeRecordId(id)
+                .setRecordedAtIso8601(iso(at)).build())).getRt().getCode()).isZero();
+        assertThat(day(0).getTubeRecords(0).getTimeStatusList()).isEmpty();
+        assertThat(mark(id, at, STATUS)).isZero();
+        assertThat(day(0).getTubeRecords(0).getStatusRecordIds(0))
+            .isNotEqualTo(before.getStatusRecordIds(0));
     }
 
     @Test
@@ -178,8 +268,8 @@ class PatientTubeTransactionTests extends TestsBase {
             .setNewTubeTypeId(TYPE).build());
         long next = service.replacePatientTube(replace).getId();
         assertThat(next).isPositive();
-        seedCaches(TIME);
-        String before = cacheState();
+        seedSnapshot(TIME);
+        String before = snapshotState();
         UpdatePatientTubeAttrReq.Builder left = UpdatePatientTubeAttrReq.newBuilder()
             .setPatientTubeRecordId(first).setNote("前段")
             .setRemovedAtIso8601(iso(handover.plusMinutes(1)));
@@ -192,7 +282,7 @@ class PatientTubeTransactionTests extends TestsBase {
             assertThat(rejected.getRt().getCode()).isEqualTo(StatusCode.INVALID_TIME_RANGE_VALUE);
             assertThat(rejected.getRt().getMsg()).contains("不能单独修改换管交接时间");
         }
-        assertThat(cacheState()).isEqualTo(before);
+        assertThat(snapshotState()).isEqualTo(before);
         assertThat(jdbc.queryForList("""
             SELECT note FROM patient_tube_records WHERE pid = ?
             """, String.class, PID)).containsOnly("");
@@ -249,12 +339,12 @@ class PatientTubeTransactionTests extends TestsBase {
         assertThat(changed).isZero();
         assertThat(hasParam()).isTrue();
         List<String> xids = jdbc.queryForList("""
-            SELECT xmin::text FROM app_transaction_locks WHERE resource_key IN (?, ?, ?)
+            SELECT xmin::text FROM app_transaction_locks WHERE resource_key IN (?, ?)
             UNION ALL SELECT xmin::text FROM monitoring_params WHERE code = ?
             UNION ALL SELECT xmin::text FROM patient_tube_records WHERE pid = ?
             """, String.class, LockKeys.patientTubeRecord(PID), LockKeys.patientSnapshot(PID),
-            LockKeys.patientNursingReport(PID), code(), PID);
-        assertThat(xids).hasSize(5).containsOnly(xids.getFirst());
+            code(), PID);
+        assertThat(xids).hasSize(4).containsOnly(xids.getFirst());
     }
 
     @Test
@@ -269,9 +359,9 @@ class PatientTubeTransactionTests extends TestsBase {
     void timeEditsRemovalAndReplacementCannotDisplaceExistingMaintenance() {
         long id = add(TYPE).getId();
         LocalDateTime at = TIME.plusHours(1);
-        seedCaches(TIME);
+        seedSnapshot(TIME);
         assertThat(mark(id, at, STATUS)).isZero();
-        String before = cacheState();
+        String before = snapshotState();
         GenericResp delayed = service.updatePatientTubeAttr(ProtoUtils.protoToJson(
             UpdatePatientTubeAttrReq.newBuilder().setPatientTubeRecordId(id)
                 .setInsertedAtIso8601(iso(at.plusSeconds(1))).setNote("不可写入").build()));
@@ -285,7 +375,7 @@ class PatientTubeTransactionTests extends TestsBase {
             assertThat(result.getCode()).isEqualTo(StatusCode.INVALID_TIME_RANGE_VALUE);
             assertThat(result.getMsg()).contains("请先核对维护记录和管段时间");
         }
-        assertThat(cacheState()).isEqualTo(before);
+        assertThat(snapshotState()).isEqualTo(before);
         assertThat(records()).isOne();
         assertThat(jdbc.queryForObject("""
             SELECT inserted_at = ? AND removed_at IS NULL AND note = ''
@@ -328,14 +418,10 @@ class PatientTubeTransactionTests extends TestsBase {
     }
 
     @Test
-    void statusInTheFourHourLookbackAffectsTwoNursingReportsAndOneSnapshot() {
+    void statusBeforeMonitoringStartAffectsOnlyThePreviousSnapshot() {
         long id = add(TYPE).getId();
-        for (int i = 0; i < 3; i++) seedCaches(TIME.plusDays(i));
+        for (int i = 0; i < 3; i++) seedSnapshot(TIME.plusDays(i));
         assertThat(mark(id, TIME.withHour(22), STATUS)).isZero();
-        assertThat(jdbc.queryForList("""
-            SELECT latest_data_time > ? FROM patient_nursing_reports
-            WHERE pid = ? ORDER BY effective_time_midnight
-            """, Boolean.class, TIME.plusDays(3), PID)).containsExactly(true, true, false);
         assertThat(jdbc.queryForList("""
             SELECT last_modified_at IS NOT NULL FROM patient_snapshots
             WHERE pid = ? ORDER BY statistics_date
@@ -364,25 +450,27 @@ class PatientTubeTransactionTests extends TestsBase {
     }
 
     @Test
-    void drainageDictionaryAndBothCachesRollBackWithFailedInsert() {
-        seedCaches(TIME);
-        String before = cacheState();
+    void drainageDictionaryAndSnapshotRollBackWithFailedInsert() {
+        seedSnapshot(TIME);
+        String before = snapshotState();
         IllegalStateException failure = new IllegalStateException("管路写后故障");
-        PatientNursingReportInvalidationService invalidation =
-            AopTestUtils.getUltimateTargetObject(reports);
         doAnswer(call -> {
             call.callRealMethod();
             // 使用 JDBC 在提交前核对 ORM 的待写入项，然后抛错验证整笔事务回滚。
             entityManager.flush();
             assertThat(hasParam()).isTrue();
             assertThat(records()).isOne();
-            assertThat(cacheState()).isNotEqualTo(before);
+            assertThat(jdbc.queryForObject("""
+                SELECT last_modified_at IS NOT NULL
+                FROM patient_snapshots WHERE pid = ?
+                """, Boolean.class, PID)).isTrue();
             throw failure;
-        }).when(invalidation).invalidateTubes(eq(PID), eq(DEPT), any(), any(), any());
+        }).when(snapshots).markMonitoringIntervals(
+            eq(Kind.TUBE_RECORD), eq(PID), any(), any(), any());
         assertThatThrownBy(() -> add(DRAINAGE)).isSameAs(failure);
         assertThat(hasParam()).isFalse();
         assertThat(records()).isZero();
-        assertThat(cacheState()).isEqualTo(before);
+        assertThat(snapshotState()).isEqualTo(before);
     }
 
     @Test
@@ -430,7 +518,7 @@ class PatientTubeTransactionTests extends TestsBase {
               (patient_tube_record_id, tube_status_id, value, recorded_by, recorded_at, is_deleted)
             VALUES (?, ?, '继续维护', 'earlier', ?, false)
             """, id, STATUS, TIME.plusDays(4));
-        for (int i = 0; i < 6; i++) seedCaches(TIME.plusDays(i));
+        for (int i = 0; i < 6; i++) seedSnapshot(TIME.plusDays(i));
         String request = ProtoUtils.protoToJson(UpdatePatientTubeAttrReq.newBuilder()
             .setPatientTubeRecordId(id).addAttrs(attr(ATTR, "管段属性")).build());
         assertThat(service.updatePatientTubeAttr(request).getRt().getCode()).isZero();
@@ -438,9 +526,9 @@ class PatientTubeTransactionTests extends TestsBase {
             SELECT last_modified_at IS NOT NULL FROM patient_snapshots
             WHERE pid = ? ORDER BY statistics_date
             """, Boolean.class, PID)).containsExactly(true, true, true, false, true, false);
-        String state = cacheState();
+        String state = snapshotState();
         assertThat(service.updatePatientTubeAttr(request).getRt().getCode()).isZero();
-        assertThat(cacheState()).isEqualTo(state);
+        assertThat(snapshotState()).isEqualTo(state);
         String shrink = ProtoUtils.protoToJson(UpdatePatientTubeAttrReq.newBuilder()
             .setPatientTubeRecordId(id).setRemovedAtIso8601(iso(end.minusDays(1))).build());
         assertThat(service.updatePatientTubeAttr(shrink).getRt().getCode()).isZero();
@@ -482,24 +570,33 @@ class PatientTubeTransactionTests extends TestsBase {
             """, Boolean.class, holder));
     }
 
-    private void seedCaches(LocalDateTime time) {
-        LocalDateTime midnight = TimeUtils.getLocalMidnightUtc(time, config.getZoneId());
-        jdbc.update("""
-            INSERT INTO patient_snapshots (pid, statistics_date) VALUES (?, ?)
-            """, PID, TimeUtils.getLocalDateTimeFromUtc(time, config.getZoneId()).toLocalDate());
-        jdbc.update("""
-            INSERT INTO patient_nursing_reports (pid, effective_time_midnight, latest_data_time)
-            VALUES (?, ?, ?)
-            """, PID, midnight, time);
+    private PatientSnapshotPB day(int offset) {
+        LocalDate date = TimeUtils.getLocalDateTimeFromUtc(TIME, config.getZoneId())
+            .toLocalDate().plusDays(offset);
+        Pair<ReturnCode, List<PatientSnapshotPB>> result = snapshots.get(PID, List.of(date), false);
+        assertThat(result.getFirst().getCode()).isZero();
+        PatientSnapshotPB snapshot = result.getSecond().getFirst();
+        // 每次都从干净的缓存验证下一次修改，避免同秒内的保守刷新掩盖漏标。
+        if (!snapshot.getTubeRecordLmaIso8601().isEmpty()) {
+            jdbc.update("UPDATE patient_snapshots SET payload = ? WHERE pid = ? "
+                + "AND statistics_date = ?", ProtoUtils.encodePatientSnapshot(
+                    snapshot.toBuilder().clearTubeRecordLmaIso8601().build()), PID, date);
+        }
+        return snapshot;
     }
 
-    private String cacheState() {
+    private void seedSnapshot(LocalDateTime time) {
+        jdbc.update("""
+            INSERT INTO patient_snapshots (pid, statistics_date) VALUES (?, ?)
+            ON CONFLICT (pid, statistics_date) DO NOTHING
+            """, PID, TimeUtils.getLocalDateTimeFromUtc(time, config.getZoneId()).toLocalDate());
+    }
+
+    private String snapshotState() {
         return jdbc.queryForObject("""
-            SELECT jsonb_build_array(
-                (SELECT jsonb_agg(row(s.xmin::text, s)) FROM patient_snapshots s WHERE pid = ?),
-                (SELECT jsonb_agg(row(r.xmin::text,r)) FROM patient_nursing_reports r WHERE pid = ?)
-            )::text
-            """, String.class, PID, PID);
+            SELECT jsonb_agg(row(s.xmin::text, s) ORDER BY statistics_date)::text
+            FROM patient_snapshots s WHERE pid = ?
+            """, String.class, PID);
     }
 
     private List<String> audit(long id) {
@@ -561,11 +658,12 @@ class PatientTubeTransactionTests extends TestsBase {
     private final ExecutorService pool = new DelegatingSecurityContextExecutorService(
         Executors.newFixedThreadPool(2));
     @Autowired private PatientTubeService service;
+    @Autowired private PatientDrainageReader drainage;
     @Autowired private TubeService metadata;
     @Autowired private LockExecutor locks;
     @Autowired private EntityManager entityManager;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private Config config;
     @Autowired private MonMetaService monitoring;
-    @SpyBean private PatientNursingReportInvalidationService reports;
+    @SpyBean private SnapshotService snapshots;
 }

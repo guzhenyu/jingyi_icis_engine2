@@ -122,6 +122,3 @@ on conflict ("order_id") do nothing;
 -- select * from medication_execution_record_stats;
 -- select * from patient_monitoring_records where monitoring_param_code in ('hourly_intake', 'intravenous_intake');
 -- select * from patient_monitoring_record_stats_daily;
-
--- select pid, effective_time_midnight, last_processed_at, latest_data_time from patient_nursing_reports where effective_time_midnight>'20250923' and pid = 1 order by effective_time_midnight;
--- delete from patient_nursing_reports where effective_time_midnight>'20250923';

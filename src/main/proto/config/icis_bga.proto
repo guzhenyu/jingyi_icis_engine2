@@ -39,6 +39,10 @@ message PatientBgaRecordPB {
 
     repeated BgaResultPB bga_result = 11; // 血气分析结果
     optional string lis_item_code = 12; // 快照来源项目。空串为非 LIS，未设置为旧快照。
+    // 仅日快照使用。页面仍显示分钟和姓名，护理单按原始时刻选报告，按账号解析签名。
+    optional string effective_time_utc_iso8601 = 13;
+    optional string recorded_by_account_id = 14;
+    optional string reviewed_by_account_id = 15;
 }
 
 message RawBgaRecordDetailsPB {

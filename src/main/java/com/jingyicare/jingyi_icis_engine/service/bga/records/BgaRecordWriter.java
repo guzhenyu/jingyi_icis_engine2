@@ -36,7 +36,6 @@ import com.jingyicare.jingyi_icis_engine.service.bga.sync.BgaCandidate;
 import com.jingyicare.jingyi_icis_engine.service.bga.sync.BgaCandidate.Detail;
 import com.jingyicare.jingyi_icis_engine.service.bga.sync.BgaSyncService.Plan;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
-import com.jingyicare.jingyi_icis_engine.service.reports.common.*;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule.Kind;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService.Change;
@@ -44,7 +43,7 @@ import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.StrUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
-/** 只在 BgaRecordLocks 建立的事务中写入。主明细、护理单和血气快照标记一起提交。 */
+/** 在 BgaRecordLocks 的事务中一并提交主明细和血气快照标记。 */
 @Service
 @RequiredArgsConstructor
 @Transactional(propagation = Propagation.MANDATORY)
@@ -263,10 +262,7 @@ public class BgaRecordWriter {
     ) {
         List<Change> changed = new ArrayList<>();
         long pid = patient.getId();
-        if (!synced.isEmpty()) {
-            reports.invalidateMonitoringTimes(pid, patient.getDeptId(), synced, now);
-            synced.forEach(time -> changed.add(new Change(pid, time)));
-        }
+        synced.forEach(time -> changed.add(new Change(pid, time)));
         for (PatientBgaRecord row : rows) {
             if (StrUtils.isBlank(row.getRecordedBy()) && !skipped.contains(BgaMinute.of(row))) {
                 BgaRecordAudit.record(row, account, now);
@@ -279,7 +275,6 @@ public class BgaRecordWriter {
     private void invalidateValues(
         PatientRecord patient, List<LocalDateTime> times, LocalDateTime now
     ) {
-        reports.invalidateMonitoringTimes(patient.getId(), patient.getDeptId(), times, now);
         snapshots.markModified(Kind.BGA_RECORD, times.stream()
             .map(time -> new Change(patient.getId(), time)).toList(), now);
     }
@@ -376,7 +371,6 @@ public class BgaRecordWriter {
     private final BgaReader reader;
     private final PatientBgaRecordRepository records;
     private final PatientBgaRecordDetailRepository details;
-    private final PatientNursingReportInvalidationService reports;
     private final SnapshotService snapshots;
     private final JdbcTemplate jdbc;
 }

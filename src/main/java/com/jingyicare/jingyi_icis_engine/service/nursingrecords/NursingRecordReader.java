@@ -29,17 +29,26 @@ public class NursingRecordReader {
     public List<NursingRecordPB> getRecords(
         Long pid, LocalDateTime queryStartUtc, LocalDateTime queryEndUtc
     ) {
-        return recordRepo.findReportNursingRecords(pid, queryStartUtc, queryEndUtc)
-            .stream().map(this::toProto).toList();
+        return recordRepo.findReportNursingRecords(pid, queryStartUtc, queryEndUtc).stream()
+            .map(record -> toProto(record, TimeUtils.toIso8601String(
+                record.getEffectiveTime(), zoneId))).toList();
     }
 
-    private NursingRecordPB toProto(NursingRecord record) {
+    /** 护理单按原始时间分行。仅快照保留秒及小数，护士页面仍使用分钟格式。 */
+    public List<NursingRecordPB> getSnapshotRecords(
+        long pid, LocalDateTime startUtc, LocalDateTime endUtc
+    ) {
+        return recordRepo.findReportNursingRecords(pid, startUtc, endUtc).stream()
+            .map(record -> toProto(record, TimeUtils.toIso8601StringWithNanos(
+                record.getEffectiveTime(), zoneId))).toList();
+    }
+
+    private NursingRecordPB toProto(NursingRecord record, String effectiveTime) {
         return NursingRecordPB.newBuilder()
             .setId(record.getId())
             .setPatientId(record.getPatientId())
             .setContent(record.getContent())
-            .setEffectiveTimeIso8601(
-                TimeUtils.toIso8601String(record.getEffectiveTime(), zoneId))
+            .setEffectiveTimeIso8601(effectiveTime)
             .setSource(Objects.toString(record.getSource(), ""))
             .setPatientCriticalLisHandlingId(record.getPatientCriticalLisHandlingId() == null
                 ? 0 : record.getPatientCriticalLisHandlingId())

@@ -139,8 +139,10 @@ public class MedicationOrderScheduler {
         List<MedicationExecutionRecord> deletedRecords =
             records.stream().filter(record -> record.getIsDeleted()).collect(Collectors.toList());
         medExeRecordRepo.saveAll(deletedRecords);
-        List<BalanceRange> removed = deletedRecords.stream()
-            .filter(record -> previouslyVisible.contains(record.getId()))
+        List<MedicationExecutionRecord> removedRecords = deletedRecords.stream()
+            .filter(record -> previouslyVisible.contains(record.getId())).toList();
+        removedRecords.forEach(snapshotChanges::markReportChanged);
+        List<BalanceRange> removed = removedRecords.stream()
             .flatMap(record -> MedicationSnapshotChanges.storedTimes(record, curUtcTime).stream())
             .toList();
         snapshotChanges.markChanged(patientId, curUtcTime, removed, List.of());

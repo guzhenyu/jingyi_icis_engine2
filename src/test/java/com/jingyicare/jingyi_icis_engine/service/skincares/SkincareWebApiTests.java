@@ -75,8 +75,8 @@ class SkincareWebApiTests extends SkincareTestBase {
     @AfterEach
     void cleanup() {
         jdbc.update("DELETE FROM balance_stats_shifts WHERE dept_id = ?", DEPT);
-        jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key IN (?, ?)",
-            LockKeys.patientNursingReport(PID), LockKeys.medicationOrderGroup(PID));
+        jdbc.update("DELETE FROM app_transaction_locks WHERE resource_key = ?",
+            LockKeys.medicationOrderGroup(PID));
     }
 
     @Test

@@ -20,6 +20,12 @@ public interface PatientSkincareRecordRepository
     List<PatientSkincareRecord> findByPatientSkincarePlanIdAndIsDeletedFalse(
         Long patientSkincarePlanId);
 
+    @Query("""
+        select distinct r.createdAt from PatientSkincareRecord r
+        where r.pid = :pid and r.patientSkincarePlanId = :planId and r.isDeleted = false
+        """)
+    List<LocalDateTime> findActiveTimes(@Param("pid") long pid, @Param("planId") long planId);
+
     List<PatientSkincareRecord> findByPidAndCreatedAtBetweenAndIsDeletedFalse(
         Long pid, LocalDateTime startTime, LocalDateTime endTime
     );

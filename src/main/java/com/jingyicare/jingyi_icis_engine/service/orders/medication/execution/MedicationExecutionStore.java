@@ -222,7 +222,8 @@ public class MedicationExecutionStore {
         action.setMedicationExecutionRecordId(exeRecordId);
         action.setCreateAccountId(accountId);
         action.setCreateAccountName(accountName);
-        action.setCreatedAt(createdAtUtc == null ? TimeUtils.getNowUtc() : createdAtUtc);
+        action.setCreatedAt(createdAtUtc == null
+            ? TimeUtils.roundToMicros(TimeUtils.getNowUtc()) : createdAtUtc);
         action.setActionType(actionType);
         action.setAdministrationRate((administrationRate == null || administrationRate <= 0) ?
             null : administrationRate);
