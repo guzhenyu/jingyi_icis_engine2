@@ -72,7 +72,16 @@ public class MedicationIntakeService {
         BalanceExclusions exclusions
     ) {
         rebuildMedicationIntake(patientId, deptId, range, TimeUtils.getNowUtc(), accountId,
-            exclusions);
+            exclusions, false);
+    }
+
+    // 实际入量仍按当前时刻写回。仅返回护理单中需要替换的小时，含提前登记的单次用药。
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<MonitoringRecordFact> refreshForNursingReport(
+        long patientId, String deptId, RecordTimeRange range, String accountId
+    ) {
+        return rebuildMedicationIntake(patientId, deptId, range, TimeUtils.getNowUtc(), accountId,
+            null, true);
     }
 
     // 执行变更后使用派生事务确定的截止时刻，与清除旧药液和重建出入量统计共同回滚。
@@ -81,19 +90,23 @@ public class MedicationIntakeService {
         long patientId, String deptId, RecordTimeRange range,
         LocalDateTime calcTimeUtc, String accountId
     ) {
-        rebuildMedicationIntake(patientId, deptId, range, calcTimeUtc, accountId, null);
+        rebuildMedicationIntake(patientId, deptId, range, calcTimeUtc, accountId, null, false);
     }
 
-    private void rebuildMedicationIntake(
+    private List<MonitoringRecordFact> rebuildMedicationIntake(
         long patientId, String deptId, RecordTimeRange range, LocalDateTime calcTimeUtc,
-        String accountId, BalanceExclusions exclusions
+        String accountId, BalanceExclusions exclusions, boolean forNursingReport
     ) {
-        IntakeHours batch = collectHours(patientId, deptId, range, calcTimeUtc, exclusions);
+        IntakeHours batch = collectHours(patientId, deptId, range, calcTimeUtc, exclusions,
+            forNursingReport);
         recordWriter.deleteMedicationHours(patientId, batch.excludedOnly(), accountId);
         List<MedicationIntakeProjection.Hour> hours = batch.included();
-        if (hours.isEmpty()) return;
-        Set<String> paramCodes = hours.stream().map(MedicationIntakeProjection.Hour::paramCode)
-            .collect(Collectors.toSet());
+        if (hours.isEmpty() && batch.early().isEmpty()) return List.of();
+        Set<String> paramCodes = new HashSet<>();
+        for (MedicationIntakeProjection.Hour hour : hours) paramCodes.add(hour.paramCode());
+        for (MedicationIntakeProjection.Hour hour : batch.early()) {
+            paramCodes.add(hour.paramCode());
+        }
         Map<String, MonitoringParamPB> paramsByCode =
             deptMonMetaReader.getMonitoringParams(deptId, paramCodes);
 
@@ -115,6 +128,8 @@ public class MedicationIntakeService {
                 .build();
             recordWriter.saveMedicationRecord(record);
         }
+        return MedicationIntakeProjection.projectReportChanges(
+            range, paramsByCode, hours, batch.early());
     }
 
     // 调用方持患者用药锁。按实时口径返回计入的逐执行小时量，保留来源以供快照对账。
@@ -122,12 +137,14 @@ public class MedicationIntakeService {
     public List<MedicationIntakeProjection.Hour> readHours(
         long patientId, String deptId, RecordTimeRange range, LocalDateTime calcTimeUtc
     ) {
-        return List.copyOf(collectHours(patientId, deptId, range, calcTimeUtc, null).included());
+        return List.copyOf(collectHours(
+            patientId, deptId, range, calcTimeUtc, null, false).included());
     }
 
     private record IntakeHours(
         List<MedicationIntakeProjection.Hour> included,
-        List<MedicationIntakeProjection.Hour> excluded
+        List<MedicationIntakeProjection.Hour> excluded,
+        List<MedicationIntakeProjection.Hour> early
     ) {
         // 只清理由排除药品独占的编码和整点。其他执行明确登记的零量也占用该时点。
         Map<String, Set<LocalDateTime>> excludedOnly() {
@@ -147,7 +164,7 @@ public class MedicationIntakeService {
 
     private IntakeHours collectHours(
         long patientId, String deptId, RecordTimeRange range, LocalDateTime calcTimeUtc,
-        BalanceExclusions suppliedExclusions
+        BalanceExclusions suppliedExclusions, boolean forNursingReport
     ) {
         Objects.requireNonNull(calcTimeUtc, "calcTimeUtc");
         LocalDateTime startUtc = range.startUtc();
@@ -161,8 +178,10 @@ public class MedicationIntakeService {
             exeRecordRepo.findCompletedRecordsByPatientId(patientId, startUtc, endUtc)) {
             recordMap.put(record.getId(), record);
         }
-        recordMap.values().removeIf(record -> record.getStartTime().isAfter(calcTimeUtc));
-        if (recordMap.isEmpty()) return new IntakeHours(List.of(), List.of());
+        if (!forNursingReport) {
+            recordMap.values().removeIf(record -> record.getStartTime().isAfter(calcTimeUtc));
+        }
+        if (recordMap.isEmpty()) return new IntakeHours(List.of(), List.of(), List.of());
 
         Set<Long> orderGroupIds = recordMap.values().stream()
             .map(MedicationExecutionRecord::getMedicationOrderGroupId).collect(Collectors.toSet());
@@ -208,14 +227,15 @@ public class MedicationIntakeService {
         // 已完成执行优先读取已存小时统计，其余执行回放有效动作。
         List<MedicationIntakeProjection.Hour> included = new ArrayList<>();
         List<MedicationIntakeProjection.Hour> excluded = new ArrayList<>();
+        List<MedicationIntakeProjection.Hour> early = new ArrayList<>();
         for (Map.Entry<Long, MedicationExecutionRecord> entry : recordMap.entrySet()) {
             final Long recordId = entry.getKey();
             final MedicationExecutionRecord record = entry.getValue();
             final MedicationDosageGroupPB dosagePb = getDosageGroupPBOrDefault(
                 record, groupDosageMap.get(record.getMedicationOrderGroupId())
             );
-            List<MedicationIntakeProjection.Hour> hours =
-                exclusions.excludes(dosagePb) ? excluded : included;
+            boolean excludedFromBalance = exclusions.excludes(dosagePb);
+            List<MedicationIntakeProjection.Hour> hours = excludedFromBalance ? excluded : included;
 
             // 获取用药途径信息
             final String routeCode = StrUtils.isBlank(record.getAdministrationRouteCode())
@@ -252,9 +272,27 @@ public class MedicationIntakeService {
                             paramCode, time, ml, MedicationIntakeProjection.Source.ACTIONS));
                     }
                 });
+                // 护理单展示已登记的单次给药量。持续输注只算到当前时刻，不外推泵速。
+                if (!forNursingReport || excludedFromBalance || isContinuous
+                    || intake.isLeftZero()) continue;
+                List<MedicationExecutionAction> upcoming = actions.stream()
+                    .filter(action -> action.getCreatedAt().isAfter(calcTimeUtc)
+                        && action.getCreatedAt().isBefore(endUtc)
+                        && action.getIntakeVolMl() != null && action.getIntakeVolMl() > 0)
+                    .toList();
+                if (upcoming.isEmpty()) continue;
+                FluidIntakeData pending = new FluidIntakeData(
+                    intake.getRemainingMl(), endUtc, ZONE_ID);
+                MedicationIntakeCalculator.replay(false, upcoming, pending);
+                pending.intakeMap.forEach((time, ml) -> {
+                    if (range.contains(time)) {
+                        early.add(new MedicationIntakeProjection.Hour(recordId, routeCode,
+                            paramCode, time, ml, MedicationIntakeProjection.Source.ACTIONS));
+                    }
+                });
             }
         }
-        return new IntakeHours(included, excluded);
+        return new IntakeHours(included, excluded, early);
     }
 
     public Boolean isRouteContinuous(String deptId, String routeCode) {

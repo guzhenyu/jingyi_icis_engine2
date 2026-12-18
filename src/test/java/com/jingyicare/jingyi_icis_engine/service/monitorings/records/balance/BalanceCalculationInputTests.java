@@ -16,6 +16,23 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.Recor
 
 class BalanceCalculationInputTests {
     @Test
+    void reportIntakeKeepsManualRowsAndLeavesActualRecordsIntact() {
+        MonitoringRecordFact manual = row(1, "iv", START);
+        MonitoringRecordFact other = row(2, "iv", START);
+        MonitoringRecordFact actual = new MonitoringRecordFact(3, "iv", START.plusHours(1),
+            MonitoringValuePB.getDefaultInstance(), "80", "ml", "medication");
+        BalanceCalculationInput day = BalanceCalculationInput.fromRecords(
+            1, DAY, List.of(), List.of(manual, other, actual));
+        MonitoringRecordFact combined = new MonitoringRecordFact(-1, "iv", START.plusHours(1),
+            MonitoringValuePB.getDefaultInstance(), "100", "ml", "medication");
+        BalanceCalculationInput report = day.withReportIntake(List.of(
+            row(-1, "iv", START), combined));
+
+        assertThat(report.recordsByCode().get("iv")).containsExactly(manual, other, combined);
+        assertThat(day.recordsByCode().get("iv")).containsExactly(manual, other, actual);
+    }
+
+    @Test
     void halfDayPreservesTieOrderAndLeavesFullDayIntact() {
         LocalDateTime noon = START.plusHours(12);
         List<MonitoringRecordFact> rows = new ArrayList<>(List.of(

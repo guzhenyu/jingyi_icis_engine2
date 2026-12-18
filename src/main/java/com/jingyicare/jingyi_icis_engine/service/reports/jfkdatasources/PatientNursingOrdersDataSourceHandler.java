@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -190,16 +191,15 @@ public class PatientNursingOrdersDataSourceHandler extends AbstractJfkDataSource
         double charSpacing,
         double hPadding
     ) throws IOException {
+        // 护嘱名称和备注可能包含换行，先保留原文分行，再按列宽折行。
+        List<String> lines = Arrays.asList(safe(value).split("\\R", -1));
         if (font == null || colIndex < 0 || colIndex >= colWidths.size()) {
-            return List.of(value == null ? "" : value);
+            return lines;
         }
-        float availableWidth = (float) Math.max(0d, colWidths.get(colIndex) - 2d * Math.max(0d, hPadding));
+        float availableWidth = (float) Math.max(
+            0d, colWidths.get(colIndex) - 2d * Math.max(0d, hPadding));
         return JfkPdfUtils.getWrappedLines(
-            font,
-            (float) fontSize,
-            availableWidth,
-            (float) charSpacing,
-            List.of(value == null ? "" : value)
+            font, (float) fontSize, availableWidth, (float) charSpacing, lines
         );
     }
 

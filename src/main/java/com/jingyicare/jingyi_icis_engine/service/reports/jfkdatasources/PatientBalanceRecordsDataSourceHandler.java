@@ -171,7 +171,8 @@ public class PatientBalanceRecordsDataSourceHandler extends AbstractJfkDataSourc
         BalanceQuery query = BalanceQuery.forMedicationStatsDay(
             pid, deptId, account.autoAcctId(), window);
         return new PreparedBalance(query, () -> {
-            BalanceStats stats = balanceStatsService.calculateAndStore(query, groupBetaList);
+            BalanceStats stats =
+                balanceStatsService.calculateForNursingReport(query, groupBetaList);
             Map<String, MonitoringCodeRecordsPB> codeRecordsByCode =
                 indexCodeRecords(balanceMapper.toGroupRecords(stats, paramMap));
             Map<String, Map<Integer, MonitoringRecordValPB>> hourValsByCode =

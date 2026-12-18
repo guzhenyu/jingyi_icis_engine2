@@ -1,6 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.service.monitorings.records.balance;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -62,6 +63,27 @@ public final class BalanceCalculationInput {
 
     public BalanceCalculationInput until(LocalDateTime endExclusiveUtc) {
         return forDisplay(new RecordTimeRange(range.startUtc(), endExclusiveUtc), groups);
+    }
+
+    // 每个替换值已包含同小时的实际药液。沿用补写规则，手录或来源不明的记录优先。
+    BalanceCalculationInput withReportIntake(List<MonitoringRecordFact> replacements) {
+        Map<String, Map<LocalDateTime, MonitoringRecordFact>> byCode = new HashMap<>();
+        for (MonitoringRecordFact fact : replacements) {
+            byCode.computeIfAbsent(fact.paramCode(), ignored -> new HashMap<>())
+                .put(fact.effectiveTime(), fact);
+        }
+        Map<String, List<MonitoringRecordFact>> visible = new HashMap<>(recordsByCode);
+        byCode.forEach((code, hours) -> {
+            List<MonitoringRecordFact> rows = new ArrayList<>();
+            for (MonitoringRecordFact row : recordsByCode.getOrDefault(code, List.of())) {
+                if (!"medication".equals(row.source())) hours.remove(row.effectiveTime());
+                if (!hours.containsKey(row.effectiveTime())) rows.add(row);
+            }
+            rows.addAll(hours.values());
+            rows.sort(Comparator.comparing(MonitoringRecordFact::effectiveTime));
+            visible.put(code, List.copyOf(rows));
+        });
+        return new BalanceCalculationInput(pid, range, groups, Map.copyOf(visible));
     }
 
     private final long pid;

@@ -14,6 +14,8 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.DefaultResourceLoader;
 
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
@@ -33,6 +35,29 @@ import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
 
 public class PatientNursingOrdersDataSourceHandlerTests {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void preservesMultilineOrdersAndNotesInOneRow(boolean withWidths) {
+        TestContext ctx = new TestContext();
+        CompletedExecution record = executionRecord(
+            21L, "翻身护理\n观察皮肤", MON_START_UTC.plusMinutes(20), "101",
+            "第一行\r\n\r\n第二行\r末行");
+        when(ctx.nursingOrderReader.readCompleted(10001L, MON_START_UTC, MON_END_UTC))
+            .thenReturn(List.of(record));
+        when(ctx.accountRepo.findByIdInAndIsDeletedFalse(any()))
+            .thenReturn(List.of(account(101L, "张护士", "")));
+
+        Pair<ReturnCode, JfkDataSourcePB> result = ctx.handler().handle(
+            input(withWidths ? List.of(66d, 683.5d, 60d) : List.of()));
+
+        assertThat(result.getFirst().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        Map<String, List<List<String>>> output = toOutputMap(result.getSecond());
+        assertThat(output.get("content")).containsExactly(List.of(
+            "翻身护理", "观察皮肤(备注: 第一行", "", "第二行", "末行)"));
+        assertThat(output.get("record_time")).containsExactly(List.of("2026-04-17 07:20"));
+        assertThat(output.get("recorded_by")).containsExactly(List.of("张护士"));
+    }
+
     @Test
     public void handleReturnsNursingExecutionRows() {
         TestContext ctx = new TestContext();
@@ -80,6 +105,10 @@ public class PatientNursingOrdersDataSourceHandlerTests {
     }
 
     private static JfkDataSourcePB input() {
+        return input(List.of(66d, 683.5d, 60d));
+    }
+
+    private static JfkDataSourcePB input(List<Double> widths) {
         return JfkDataSourcePB.newBuilder()
             .setId(JfkDataSourceIds.compactTableScoped(JfkDataSourceIds.PATIENT_NURSING_ORDERS, "table-260-3"))
             .setMetaId(JfkDataSourceIds.PATIENT_NURSING_ORDERS)
@@ -88,7 +117,7 @@ public class PatientNursingOrdersDataSourceHandlerTests {
             .addInputData(strInput("query_start", "2026-04-17T00:00Z"))
             .addInputData(strInput("query_end", "2026-04-18T00:00Z"))
             .addInputData(strInput("table_id", "table-260-3"))
-            .addInputData(doubleArrayInput("col_widths", List.of(66d, 683.5d, 60d)))
+            .addInputData(doubleArrayInput("col_widths", widths))
             .addInputData(doubleInput("font_size", 6d))
             .addInputData(doubleInput("char_spacing", 0d))
             .addInputData(doubleInput("h_padding", 2d))

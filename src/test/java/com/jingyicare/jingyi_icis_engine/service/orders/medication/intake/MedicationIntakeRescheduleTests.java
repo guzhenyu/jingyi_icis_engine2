@@ -451,6 +451,22 @@ class MedicationIntakeRescheduleTests extends TestsBase {
     }
 
     @Test
+    void bolusAndCompletionAppearInTheirOwnHoursWhenCompletionTimeArrives() {
+        long recordId = newExecution(false, 100);
+        LocalDateTime completedAt = at(14, 10);
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            clock.when(TimeUtils::getNowUtc).thenReturn(completedAt.minusMinutes(1));
+            saveAction(recordId, 0, ACTION_TYPE_FAST_PUSH, at(13, 15), 50, 0);
+            saveAction(recordId, 0, ACTION_TYPE_COMPLETE, completedAt, 20, 0);
+            assertBalance(Map.of(at(13, 0), 50.0));
+
+            clock.when(TimeUtils::getNowUtc).thenReturn(completedAt);
+            assertRefreshedBalance(Map.of(at(13, 0), 50.0, at(14, 0), 20.0));
+            assertDailyIntake(Map.of(reportMidnight(completedAt), 70.0));
+        }
+    }
+
+    @Test
     void futureDatedBolusEntersBalanceOnlyWhenItsTimeArrives() {
         long recordId = newExecution(false, 3000);
         LocalDateTime completedAt = at(16, 45);

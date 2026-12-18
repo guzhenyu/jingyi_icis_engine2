@@ -6,7 +6,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
@@ -22,9 +24,12 @@ import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.assertj.core.groups.Tuple;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ResourceLoader;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -40,7 +45,10 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddPatientMonitoringRecordReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddTubeTypeReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddTubeTypeResp;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.NewOrderGroupReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.NewOrderGroupResp;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.NewPatientTubeReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.SaveOrderExeActionReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkDataSourceMetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkElementMetaPB;
@@ -52,22 +60,27 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkTablePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkTemplatePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValMetaPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisJfk.JfkValTypePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosageGroupPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosagePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportCommon.ReportMonGroupPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisReportCompact.CompactReportTemplatePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisTube.TubeTypePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
+import com.jingyicare.jingyi_icis_engine.repository.medications.AdministrationRouteRepository;
 import com.jingyicare.jingyi_icis_engine.repository.monitorings.*;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.repository.settings.BalanceStatsShiftRepository;
 import com.jingyicare.jingyi_icis_engine.repository.users.RbacDepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
+import com.jingyicare.jingyi_icis_engine.service.WebApiService;
 import com.jingyicare.jingyi_icis_engine.service.archives.ArchiveService;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockExecutor;
 import com.jingyicare.jingyi_icis_engine.service.locks.LockKeys;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.MonEnums;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.PatientMonitoringService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.DeptMonMetaService;
+import com.jingyicare.jingyi_icis_engine.service.orders.medication.MedicationOrderEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataService;
 import com.jingyicare.jingyi_icis_engine.service.reports.JfkDataSourceIds;
@@ -76,15 +89,23 @@ import com.jingyicare.jingyi_icis_engine.service.reports.ReportProperties;
 import com.jingyicare.jingyi_icis_engine.service.reports.compactreport.*;
 import com.jingyicare.jingyi_icis_engine.service.reports.jfkrenderer.JfkPdfRenderer;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
+import com.jingyicare.jingyi_icis_engine.service.tubes.DrainageParamCode;
 import com.jingyicare.jingyi_icis_engine.service.tubes.PatientTubeService;
 import com.jingyicare.jingyi_icis_engine.service.tubes.TubeService;
-import com.jingyicare.jingyi_icis_engine.service.tubes.DrainageParamCode;
+import com.jingyicare.jingyi_icis_engine.testutils.MedicationTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 class CompactBalanceReportStatisticsTests extends TestsBase {
+    @BeforeEach
+    void authenticate() {
+        SecurityContextHolder.getContext().setAuthentication(
+            new UsernamePasswordAuthenticationToken(
+                "admin", null, AuthorityUtils.createAuthorityList("ROLE_1")));
+    }
+
     @AfterEach
     void clearAuthentication() {
         SecurityContextHolder.clearContext();
@@ -95,10 +116,7 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
     void printingPreviousDayRecomputesItWithoutOverwritingCutoverDay(
         int cutoverHour, @TempDir Path temp
     ) throws IOException {
-        SecurityContextHolder.getContext().setAuthentication(
-            new UsernamePasswordAuthenticationToken(
-                "admin", null, AuthorityUtils.createAuthorityList("ROLE_1")));
-        PatientRecord patient = seedPatientWithCutover(cutoverHour);
+        PatientRecord patient = seedPatientWithCutover(cutoverHour, cutoverHour == 6 ? 608L : 628L);
         long pid = patient.getId();
         String tubeCode = insertTube(patient, at(CUTOVER_DAY, 10));
         LocalDateTime previousOutputTime = at(PREVIOUS_DAY, 9);
@@ -121,7 +139,8 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
         int cutoverFixedTotal = overlaps ? 125 : 54;
         int previousTotal = overlaps ? 78 : 56;
 
-        CompactReportService reports = compactReports(temp);
+        CompactReportService reports = compactReports(temp, List.of(FIXED_OUTPUT,
+            reportProperties.getCompact().getPatientBalanceRecords().getDrainageTubeParams()));
         Path cutoverPdf = temp.resolve("cutover.pdf");
         printDay(reports, patient, CUTOVER_DAY, cutoverPdf);
         assertThat(pdfText(cutoverPdf))
@@ -156,7 +175,87 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
             .isEqualTo(cutoverTotal);
     }
 
-    private PatientRecord seedPatientWithCutover(int cutoverHour) {
+    @Test
+    void printsRegisteredBolusCompletionWithoutAdvancingActualIntake(@TempDir Path temp)
+        throws IOException {
+        PatientRecord patient = seedPatientWithCutover(8, 618L);
+        LocalDateTime firstHour = at(CUTOVER_DAY, 13);
+        LocalDateTime secondHour = at(CUTOVER_DAY, 14);
+        LocalDateTime pushTime = firstHour.plusMinutes(15);
+        LocalDateTime completionTime = secondHour.plusMinutes(10);
+        CompactReportService reports = compactReports(temp, List.of(INTRAVENOUS_INTAKE));
+        Path pdf = temp.resolve("intake.pdf");
+        int type = config.getMedication().getIntakeTypes().getIntakeTypeList().stream()
+            .filter(t -> INTRAVENOUS_INTAKE.equals(t.getMonitoringParamCode()))
+            .findFirst().orElseThrow().getId();
+        routes.save(MedicationTestUtils.newAdministrationRoute(
+            patient.getDeptId(), "iv_push", "静推", false,
+            MedicationOrderEnums.ADMINISTRATION_ROUTE_GROUP_INTRAVENOUS_PUSH, type, true));
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            clock.when(TimeUtils::getNowUtc).thenReturn(firstHour.plusMinutes(57));
+            long recordId = newBolusOrder(patient, pushTime);
+            saveAction(recordId, MedicationOrderEnums.ACTION_TYPE_FAST_PUSH, pushTime, 50);
+            saveAction(recordId, MedicationOrderEnums.ACTION_TYPE_COMPLETE, completionTime, 20);
+
+            // 08:00 起算，hour6 和 hour7 分别对应 13:00 和 14:00。
+            printDay(reports, patient, CUTOVER_DAY, pdf);
+            assertThat(pdfText(pdf)).containsPattern("\\b70\\s+50\\s+20\\b");
+            assertActualIntake(patient.getId(), List.of(tuple(firstHour, 50f)), 50f);
+
+            // 同一患者还有另一组实际入量，提前登记的 20 ml 只在出单时并入 14 点。
+            clock.when(TimeUtils::getNowUtc).thenReturn(completionTime.minusMinutes(1));
+            long other = newBolusOrder(patient, firstHour.plusMinutes(30));
+            saveAction(other, MedicationOrderEnums.ACTION_TYPE_FAST_PUSH,
+                firstHour.plusMinutes(30), 20);
+            saveAction(other, MedicationOrderEnums.ACTION_TYPE_COMPLETE, secondHour, 80);
+            printDay(reports, patient, CUTOVER_DAY, pdf);
+            assertThat(pdfText(pdf)).containsPattern("\\b170\\s+70\\s+100\\b");
+            assertActualIntake(patient.getId(),
+                List.of(tuple(firstHour, 70f), tuple(secondHour, 80f)), 150f);
+
+            clock.when(TimeUtils::getNowUtc).thenReturn(completionTime);
+            printDay(reports, patient, CUTOVER_DAY, pdf);
+            assertThat(pdfText(pdf)).containsPattern("\\b170\\s+70\\s+100\\b");
+            assertActualIntake(patient.getId(),
+                List.of(tuple(firstHour, 70f), tuple(secondHour, 100f)), 170f);
+        }
+    }
+
+    private long newBolusOrder(PatientRecord patient, LocalDateTime start) {
+        String time = TimeUtils.toIso8601String(start, "UTC");
+        NewOrderGroupReq request = NewOrderGroupReq.newBuilder().setPatientId(patient.getId())
+            .setAdministrationRouteCode("iv_push").setAdministrationRouteName("静推")
+            .setDosageGroup(MedicationDosageGroupPB.newBuilder().setDisplayName("测试药液")
+                .addMd(MedicationDosagePB.newBuilder().setCode("compact_push")
+                    .setName("测试药液").setIntakeVolMl(100)))
+            .setOrderTimeIso8601(time).setPlanTimeIso8601(time).build();
+        NewOrderGroupResp order = api.newOrderGroup(ProtoUtils.protoToJson(request));
+        assertThat(order.getRt().getCode()).as(order.getRt().getMsg())
+            .isEqualTo(StatusCode.OK_VALUE);
+        return order.getOrderGroup().getExeRecord(0).getMedExeRec().getId();
+    }
+
+    private void saveAction(long recordId, int type, LocalDateTime time, double ml) {
+        SaveOrderExeActionReq request = SaveOrderExeActionReq.newBuilder()
+            .setMedExeRecId(recordId).setActionType(type).setIntakeVolMl(ml)
+            .setCreatedAtIso8601(TimeUtils.toIso8601String(time, "UTC")).build();
+        ReturnCode result = api.saveOrderExeAction(ProtoUtils.protoToJson(request)).getRt();
+        assertThat(result.getCode()).as(result.getMsg()).isEqualTo(StatusCode.OK_VALUE);
+    }
+
+    private void assertActualIntake(long pid, List<Tuple> expectedHours, float expectedTotal) {
+        for (String code : List.of(INTRAVENOUS_INTAKE, MonEnums.NET_HOURLY_IN_CODE)) {
+            assertHourlyValues(records.findByPidAndParamCodeAndEffectiveTimeRange(
+                pid, code, at(CUTOVER_DAY, 8), at(CUTOVER_DAY.plusDays(1), 8)), expectedHours);
+        }
+        PatientMonitoringRecordStatsDaily day = dailyStats
+            .findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
+                pid, MonEnums.DAILY_TOTAL_INTAKE_CODE, at(CUTOVER_DAY, 0)).orElseThrow();
+        assertThat(ProtoUtils.decodeGenericValue(day.getParamValue()).getFloatVal())
+            .isEqualTo(expectedTotal);
+    }
+
+    private PatientRecord seedPatientWithCutover(int cutoverHour, long patientId) {
         String deptId = DEPT_ID + "-" + cutoverHour;
         departments.save(new RbacDepartment(deptId, deptId));
         lockExecutor.execute(List.of(LockKeys.deptMonitoringGroup(deptId)), () -> {
@@ -166,7 +265,7 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
         shifts.saveAll(List.of(shift(deptId, PREVIOUS_DAY, 8),
             shift(deptId, CUTOVER_DAY, cutoverHour)));
         PatientRecord patient = PatientTestUtils.newPatientRecord(
-            cutoverHour == 6 ? 608L : 628L, PatientEnums.ADMISSION_STATUS_ADMITTED, deptId);
+            patientId, PatientEnums.ADMISSION_STATUS_ADMITTED, deptId);
         patient.setAdmissionTime(at(PREVIOUS_DAY.minusDays(1), 0));
         patient.setDischargeTime(null);
         return patients.save(patient);
@@ -207,19 +306,19 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
             .getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
     }
 
-    private CompactReportService compactReports(Path temp) throws IOException {
-        JfkTablePB outflow = JfkTablePB.newBuilder().setId(TABLE_ID).setType("table")
+    private CompactReportService compactReports(Path temp, List<String> codes) throws IOException {
+        JfkTablePB table = JfkTablePB.newBuilder().setId(TABLE_ID).setType("table")
             .setDataSourceMetaId(JfkDataSourceIds.PATIENT_BALANCE_RECORDS)
-            .setX(20).setY(500).setRows(2).setCols(2).setFontSize(10)
+            .setX(20).setY(500).setRows(2).setCols(4).setFontSize(10)
             .addCellHeights(18).addCellHeights(18).addCellWidths(150).addCellWidths(60)
-            .addColumnMetas(column("param_name")).addColumnMetas(column("acc_ml")).build();
+            .addCellWidths(60).addCellWidths(60)
+            .addColumnMetas(column("param_name")).addColumnMetas(column("acc_ml"))
+            .addColumnMetas(column("hour6")).addColumnMetas(column("hour7")).build();
         CompactReportTemplatePB template = CompactReportTemplatePB.newBuilder()
-            .setTemplate(JfkTemplatePB.newBuilder().setName("出量单").setPageSizeId(2)
-                .addPages(JfkPagePB.newBuilder().addTables(outflow)))
+            .setTemplate(JfkTemplatePB.newBuilder().setName("出入量单").setPageSizeId(2)
+                .addPages(JfkPagePB.newBuilder().addTables(table)))
             .addBalanceGroup(ReportMonGroupPB.newBuilder().setTableId(TABLE_ID)
-                .addParamCode(FIXED_OUTPUT)
-                .addParamCode(reportProperties.getCompact().getPatientBalanceRecords()
-                    .getDrainageTubeParams()))
+                .addAllParamCode(codes))
             .build();
         Path templatePath = Files.writeString(temp.resolve("balance-template.pb.txt"),
             template.toString());
@@ -231,7 +330,8 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
         Config.Builder renderConfig = config.toBuilder();
         renderConfig.getJfkBuilder().addDataSources(JfkDataSourceMetaPB.newBuilder()
             .setId(JfkDataSourceIds.PATIENT_BALANCE_RECORDS)
-            .addOutputFields(outputField("param_name")).addOutputFields(outputField("acc_ml")));
+            .addOutputFields(outputField("param_name")).addOutputFields(outputField("acc_ml"))
+            .addOutputFields(outputField("hour6")).addOutputFields(outputField("hour7")));
         ConfigProtoService proto = new ConfigProtoService(renderConfig.build(), null, null, null);
         ArchiveService archive = mock(ArchiveService.class);
         when(archive.buildRelativeUrl(anyLong(), anyInt(), any(), anyString()))
@@ -305,12 +405,15 @@ class CompactBalanceReportStatisticsTests extends TestsBase {
 
     private static final String DEPT_ID = "compact-balance-cutover-test";
     private static final String FIXED_OUTPUT = "test_param3_out";
+    private static final String INTRAVENOUS_INTAKE = "intravenous_intake";
     private static final String TUBE_NAME = "CutoverDrainage";
-    private static final String TABLE_ID = "test-outflow";
+    private static final String TABLE_ID = "test-balance";
     private static final LocalDate PREVIOUS_DAY = LocalDate.of(2025, 1, 18);
     private static final LocalDate CUTOVER_DAY = PREVIOUS_DAY.plusDays(1);
 
     @Autowired private Config config;
+    @Autowired private WebApiService api;
+    @Autowired private AdministrationRouteRepository routes;
     @Autowired private ReportProperties reportProperties;
     @Autowired private ResourceLoader resources;
     @Autowired private CompactReportDataSourceBuilder dataSourceBuilder;

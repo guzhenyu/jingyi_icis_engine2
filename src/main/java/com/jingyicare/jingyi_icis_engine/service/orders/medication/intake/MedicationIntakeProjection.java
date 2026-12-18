@@ -4,8 +4,10 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringParamPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringValuePB;
@@ -28,6 +30,24 @@ public final class MedicationIntakeProjection {
         long executionId, String routeCode, String paramCode, LocalDateTime hourUtc,
         double intakeMl, Source source
     ) {}
+
+    // 只替换有提前登记量的小时。同码同小时先合并全部执行，再按观察项精度转换。
+    static List<MonitoringRecordFact> projectReportChanges(
+        RecordTimeRange range, Map<String, MonitoringParamPB> paramsByCode,
+        List<Hour> actual, List<Hour> early
+    ) {
+        if (early.isEmpty()) return List.of();
+        record Slot(String code, LocalDateTime hour) {}
+        Set<Slot> affected = new HashSet<>();
+        for (Hour hour : early) affected.add(new Slot(hour.paramCode(), hour.hourUtc()));
+        List<Hour> reportHours = new ArrayList<>(early);
+        for (Hour hour : actual) {
+            if (affected.contains(new Slot(hour.paramCode(), hour.hourUtc()))) {
+                reportHours.add(hour);
+            }
+        }
+        return project(range, paramsByCode, reportHours);
+    }
 
     public static List<MonitoringRecordFact> project(
         RecordTimeRange range, Map<String, MonitoringParamPB> paramsByCode, List<Hour> hours

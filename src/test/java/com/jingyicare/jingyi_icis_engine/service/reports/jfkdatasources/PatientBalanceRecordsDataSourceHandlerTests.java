@@ -131,7 +131,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
         order.verify(ctx.patientMonMetaService).listPatientMonitoringGroups(
             10001L, "patient-dept", 1, List.of(), "42");
         order.verify(ctx.lockExecutor).execute(eq(handler.transactionLockKeys(request)), any());
-        order.verify(ctx.balanceStatsService).calculateAndStore(
+        order.verify(ctx.balanceStatsService).calculateForNursingReport(
             eq(expectedQuery(day)), same(groups));
         order.verify(ctx.balanceMapper).toGroupRecords(same(stats), same(params));
         verify(ctx.deptMonMetaReader).getMonitoringParams("patient-dept");
@@ -173,7 +173,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
         LocalDateTime start = midnight.plusHours(7);
         StatsDayWindow day = new StatsDayWindow(
             midnight, start, start.plusDays(1), start, start.plusDays(1), 7, 7, 12);
-        verify(ctx.balanceStatsService).calculateAndStore(eq(expectedQuery(day)), any());
+        verify(ctx.balanceStatsService).calculateForNursingReport(eq(expectedQuery(day)), any());
     }
 
     @Test
@@ -264,7 +264,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
 
         assertThat(result.getFirst().getCode()).isEqualTo(StatusCode.OK.ordinal());
         assertThat(toOutputMap(result.getSecond()).get("hour1")).containsExactly(List.of("12"));
-        verify(ctx.balanceStatsService).calculateAndStore(eq(expectedQuery(day)), any());
+        verify(ctx.balanceStatsService).calculateForNursingReport(eq(expectedQuery(day)), any());
     }
 
     @ParameterizedTest
@@ -465,7 +465,7 @@ public class PatientBalanceRecordsDataSourceHandlerTests {
 
         private BalanceStats withBalanceRecords(List<MonitoringCodeRecordsPB> codeRecords) {
             BalanceStats stats = mock(BalanceStats.class);
-            when(balanceStatsService.calculateAndStore(any(), any())).thenReturn(stats);
+            when(balanceStatsService.calculateForNursingReport(any(), any())).thenReturn(stats);
             when(balanceMapper.toGroupRecords(same(stats), any()))
                 .thenReturn(List.of(MonitoringGroupRecordsPB.newBuilder()
                     .setDeptMonitoringGroupId(1)

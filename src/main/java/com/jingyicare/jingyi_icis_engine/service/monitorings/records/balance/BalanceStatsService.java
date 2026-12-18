@@ -11,6 +11,7 @@ import lombok.RequiredArgsConstructor;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMonitoring.MonitoringGroupBetaPB;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.meta.PatientMonMetaService;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.BalanceRecordReader;
+import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordFact;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.BalanceQuery;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordQueryContext;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
@@ -40,7 +41,27 @@ public class BalanceStatsService {
             medication.refreshMedicationIntake(
                 context.pid(), context.deptId(), range, context.accountId(), exclusions);
         }
-        BalanceStats stats = calculate(context.pid(), range, groups);
+        return storeActual(query, groups);
+    }
+
+    // 护理记录单按登记时段展示单次给药。写回、快照和普通出入量仍只使用实际发生的量。
+    public BalanceStats calculateForNursingReport(
+        BalanceQuery query, List<MonitoringGroupBetaPB> statsGroups
+    ) {
+        RecordQueryContext context = query.context();
+        List<MonitoringRecordFact> replacements = medication.refreshForNursingReport(
+            context.pid(), context.deptId(), query.readRange(), context.accountId());
+        BalanceStats actual = storeActual(query, PatientMonMetaService.BalanceGroups.shared(
+            statsGroups));
+        if (replacements.isEmpty()) return actual;
+        return BalanceStatsCalculator.aggregate(actual.input().withReportIntake(replacements));
+    }
+
+    private BalanceStats storeActual(
+        BalanceQuery query, PatientMonMetaService.BalanceGroups groups
+    ) {
+        RecordQueryContext context = query.context();
+        BalanceStats stats = calculate(context.pid(), query.readRange(), groups);
         writer.storeForQuery(stats, query.statsDays(), context.deptId(), context.accountId());
         return stats;
     }
