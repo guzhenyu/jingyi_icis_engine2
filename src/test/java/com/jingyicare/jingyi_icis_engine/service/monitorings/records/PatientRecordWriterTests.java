@@ -31,6 +31,7 @@ import com.jingyicare.jingyi_icis_engine.entity.reports.PatientNursingReport;
 import com.jingyicare.jingyi_icis_engine.entity.users.RbacDepartment;
 import com.jingyicare.jingyi_icis_engine.proto.IcisConfig.Config;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddPatientMonitoringRecordReq;
+import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.AddPatientMonitoringTimePointsReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.DeletePatientMonitoringRecordReq;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.UpdatePatientMonitoringRecordReq;
@@ -62,6 +63,92 @@ class PatientRecordWriterTests extends TestsBase {
     @AfterEach
     void clearAuthentication() {
         SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    void admissionHourAllowsEditingHourlyOutputAndTemperatureAtAdmission() {
+        LocalDateTime hour = time.plusHours(2);
+        LocalDateTime admission = hour.plusMinutes(30);
+        long pid = seedPatient(23997, admission, null);
+        assertThat(addAt(pid, "test_param3_out", hour)).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(addAt(pid, "temperature", hour))
+            .isEqualTo(StatusCode.EFFECTIVE_TIME_BEFORE_ADMISSION_VALUE);
+
+        AddPatientMonitoringTimePointsReq custom = AddPatientMonitoringTimePointsReq.newBuilder()
+            .setPid(pid).setDeptId(DEPT)
+            .addTimePointIso8601(TimeUtils.toIso8601String(admission, "UTC")).build();
+        assertThat(service.addPatientMonitoringTimePoints(ProtoUtils.protoToJson(custom))
+            .getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(addAt(pid, "temperature", admission)).isEqualTo(StatusCode.OK_VALUE);
+        List<PatientMonitoringRecord> original = records.findByPidAndIsDeletedFalse(pid);
+        assertThat(original).hasSize(2);
+        for (PatientMonitoringRecord row : original) {
+            assertThat(write(Operation.UPDATE, pid, row.getId(), 37))
+                .isEqualTo(StatusCode.OK_VALUE);
+        }
+        assertThat(records.findByPidAndIsDeletedFalse(pid)).hasSize(2).allSatisfy(row -> {
+            boolean temperature = row.getMonitoringParamCode().equals("temperature");
+            assertThat(row.getEffectiveTime()).isEqualTo(temperature ? admission : hour);
+            assertThat(ProtoUtils.decodeMonitoringValue(row.getParamValue()).getValue()
+                .getFloatVal()).isEqualTo(37f);
+        });
+    }
+
+    @Test
+    void temperatureBeforeCorrectedAdmissionCanOnlyBeDeleted() {
+        LocalDateTime hour = time.plusHours(2);
+        long pid = seedPatient(23998, hour, null);
+        assertThat(addAt(pid, "temperature", hour)).isEqualTo(StatusCode.OK_VALUE);
+        PatientMonitoringRecord original = records.findByPidAndIsDeletedFalse(pid).getFirst();
+        PatientRecord patient = patients.findById(pid).orElseThrow();
+        patient.setAdmissionTime(hour.plusMinutes(30));
+        patients.save(patient);
+
+        assertThat(write(Operation.UPDATE, pid, original.getId(), 37))
+            .isEqualTo(StatusCode.EFFECTIVE_TIME_BEFORE_ADMISSION_VALUE);
+        assertThat(records.findByPidAndIsDeletedFalse(pid)).containsExactly(original);
+        assertThat(records.findByPidAndIsDeletedTrue(pid)).isEmpty();
+        assertThat(write(Operation.DELETE, pid, original.getId(), 0))
+            .isEqualTo(StatusCode.OK_VALUE);
+        assertThat(records.findByPidAndIsDeletedFalse(pid)).isEmpty();
+    }
+
+    @Test
+    void correctedAdmissionOnlyGivesExactHourIntakeThe59MinuteAllowance() {
+        long pid = seedPatient(23999, time, null);
+        assertThat(addAt(pid, "test_param1_in", time)).isEqualTo(StatusCode.OK_VALUE);
+        assertThat(addAt(pid, "test_param1_in", time.plusMinutes(1)))
+            .isEqualTo(StatusCode.OK_VALUE);
+        PatientRecord patient = patients.findById(pid).orElseThrow();
+        patient.setAdmissionTime(time.plusMinutes(59));
+        patients.save(patient);
+
+        for (PatientMonitoringRecord row : records.findByPidAndIsDeletedFalse(pid)) {
+            int expected = row.getEffectiveTime().equals(time)
+                ? StatusCode.OK_VALUE : StatusCode.EFFECTIVE_TIME_BEFORE_ADMISSION_VALUE;
+            assertThat(write(Operation.UPDATE, pid, row.getId(), 30)).isEqualTo(expected);
+        }
+        patient.setAdmissionTime(time.plusMinutes(59).plusSeconds(1));
+        patients.save(patient);
+        PatientMonitoringRecord hourly = records
+            .findByPidAndMonitoringParamCodeAndEffectiveTimeAndIsDeletedFalse(
+                pid, "test_param1_in", time).orElseThrow();
+        assertThat(write(Operation.UPDATE, pid, hourly.getId(), 20))
+            .isEqualTo(StatusCode.EFFECTIVE_TIME_BEFORE_ADMISSION_VALUE);
+    }
+
+    @Test
+    void correctingDischargeDoesNotBlockEditingAnExistingRecord() {
+        long pid = seedPatient(24000);
+        assertThat(addAt(pid, "temperature", time)).isEqualTo(StatusCode.OK_VALUE);
+        long id = records.findByPidAndIsDeletedFalse(pid).getFirst().getId();
+        PatientRecord patient = patients.findById(pid).orElseThrow();
+        patient.setAdmissionStatus(PatientEnums.ADMISSION_STATUS_DISCHARGED);
+        patient.setDischargeTime(time.minusMinutes(1));
+        patients.save(patient);
+
+        assertThat(write(Operation.UPDATE, pid, id, 37)).isEqualTo(StatusCode.OK_VALUE);
+        assertSingleValue(pid, 37);
     }
 
     @Test

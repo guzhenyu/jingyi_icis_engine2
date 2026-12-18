@@ -100,9 +100,7 @@ public class PatientRecordWriter {
         if (recordedAt == null) return addError(StatusCode.INVALID_TIME_FORMAT);
         if (pid <= 0) return addError(StatusCode.PATIENT_NOT_FOUND);
         LocalDateTime time = TimeUtils.truncateToMinute(recordedAt);
-        // 整点出入量代表整个小时，仅入科校验使用该小时的最后一分钟。
-        LocalDateTime admissionCheckTime = isHourlyBalance(param, recordedAt)
-            ? time.plusMinutes(59) : time;
+        LocalDateTime admissionCheckTime = admissionCheckTime(param, recordedAt);
         record.setEffectiveTime(time);
         return locks.execute(MonitoringRecordLocks.observationWrite(pid), () -> {
             PatientRecord patient = patients.findById(pid).orElse(null);
@@ -128,11 +126,14 @@ public class PatientRecordWriter {
         });
     }
 
-    private boolean isHourlyBalance(MonitoringParamPB param, LocalDateTime recordedAt) {
+    private LocalDateTime admissionCheckTime(MonitoringParamPB param, LocalDateTime recordedAt) {
+        // 按原始时间判定整点，避免带秒的记录截到分钟后也享受整小时的入科宽限。
         int type = param.getBalanceType();
-        if (type != MonEnums.BALANCE_TYPE_IN && type != MonEnums.BALANCE_TYPE_OUT) return false;
-        LocalDateTime localTime = TimeUtils.getLocalDateTimeFromUtc(recordedAt, proto.getZoneId());
-        return localTime.equals(TimeUtils.truncateToHour(localTime));
+        if (type == MonEnums.BALANCE_TYPE_IN || type == MonEnums.BALANCE_TYPE_OUT) {
+            LocalDateTime local = TimeUtils.getLocalDateTimeFromUtc(recordedAt, proto.getZoneId());
+            if (local.equals(TimeUtils.truncateToHour(local))) return recordedAt.plusMinutes(59);
+        }
+        return TimeUtils.truncateToMinute(recordedAt);
     }
 
     public GenericResp updateRecord(UpdatePatientMonitoringRecordReq req, String accountId) {
@@ -149,6 +150,12 @@ public class PatientRecordWriter {
                 } catch (IllegalArgumentException e) {
                     return response(StatusCode.INVALID_PARAM_VALUE);
                 }
+                // 入科时间可能在首次录入后更正。修改只复核入科时间，删除仍可清理旧记录。
+                PatientRecord patient = patients.findById(existing.getPid()).orElse(null);
+                if (patient == null) return response(StatusCode.PATIENT_NOT_FOUND);
+                StatusCode status = patients.validateAdmissionTime(
+                    patient, admissionCheckTime(param, existing.getEffectiveTime()));
+                if (status != StatusCode.OK) return response(status);
                 // 评分联写未存单位。原样确认时不能仅因字典补了单位而解除评分归属。
                 if (existing.getSource().startsWith(SCORE_PREFIX)
                     && Objects.equals(existing.getParamValue(), next.getParamValue())

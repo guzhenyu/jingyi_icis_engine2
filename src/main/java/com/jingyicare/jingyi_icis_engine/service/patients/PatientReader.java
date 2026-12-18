@@ -94,20 +94,29 @@ public class PatientReader {
         return validateTime(patientRecord, timepoint, timepoint);
     }
 
-    // 时段记录可单独指定入科校验时间，出科仍按原记录时间判断。
-    public StatusCode validateTime(
-        PatientRecord patientRecord, LocalDateTime timepoint, LocalDateTime admissionCheckTime
-    ) {
-        if (timepoint == null || admissionCheckTime == null) {
+    public StatusCode validateAdmissionTime(PatientRecord patientRecord, LocalDateTime checkTime) {
+        if (checkTime == null) {
             log.error("Timepoint is null");
             return StatusCode.INVALID_SHIFT_TIME;
         }
         LocalDateTime admissionTime = patientRecord.getAdmissionTime();
-        if (admissionTime == null || admissionCheckTime.isBefore(admissionTime)) {
-            log.error("Timepoint is before admission time: {} - {}", admissionCheckTime,
-                admissionTime);
+        if (admissionTime == null || checkTime.isBefore(admissionTime)) {
+            log.error("Timepoint is before admission time: {} - {}", checkTime, admissionTime);
             return StatusCode.EFFECTIVE_TIME_BEFORE_ADMISSION;
         }
+        return StatusCode.OK;
+    }
+
+    // 时段记录可单独指定入科校验时间，出科仍按原记录时间判断。
+    public StatusCode validateTime(
+        PatientRecord patientRecord, LocalDateTime timepoint, LocalDateTime admissionCheckTime
+    ) {
+        if (timepoint == null) {
+            log.error("Timepoint is null");
+            return StatusCode.INVALID_SHIFT_TIME;
+        }
+        StatusCode status = validateAdmissionTime(patientRecord, admissionCheckTime);
+        if (status != StatusCode.OK) return status;
         LocalDateTime dischargeTime = patientRecord.getDischargeTime();
         if (dischargeTime != null && timepoint.isAfter(dischargeTime)) {
             log.error("Timepoint is after discharge time: {} - {}", timepoint, dischargeTime);
