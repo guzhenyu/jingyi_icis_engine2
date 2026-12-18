@@ -19,6 +19,7 @@ import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.GenericValuePB;
 import com.jingyicare.jingyi_icis_engine.proto.shared.ValueMeta.TimedGenericValuePB;
 import com.jingyicare.jingyi_icis_engine.service.doctors.PatientEnums.*;
+import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreCalculator;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService;
@@ -349,7 +350,7 @@ class DoctorFactorServiceTests extends DoctorFactorFixture {
     }
 
     @Test
-    void ordinaryTemperatureRequiresSameTimeCoreSiteAndRanksByPointsBeforeTime() {
+    void verifiedCoreTemperaturesTakePriorityOverUnspecifiedSitesAcrossTheWindow() {
         String core = "body_temperature";
         PatientSnapshotPB day = PatientSnapshotPB.newBuilder()
             .setObservation(ObservationDaySnapshotPB.newBuilder()
@@ -370,6 +371,140 @@ class DoctorFactorServiceTests extends DoctorFactorFixture {
         assertThat(request.evidence).filteredOn(e -> e.getReason().contains("测量部位")).hasSize(2);
         assertThat(request.evidence).filteredOn(DoctorFactorEvidencePB::getSelected)
             .extracting(DoctorFactorEvidencePB::getExternalCode).containsExactly(Monitoring.TEMPERATURE);
+        assertThat(request.evidence).filteredOn(DoctorFactorEvidencePB::getSelected)
+            .noneMatch(DoctorFactorEvidencePB::getNeedsTemperatureSiteReview);
+    }
+
+    @Test
+    void absentSitePrefillsWorstTemperatureWithReviewAndConsistentDetails() {
+        String code = "body_temperature";
+        LocalDateTime later = START.plusHours(1);
+        PatientSnapshotPB day = PatientSnapshotPB.newBuilder()
+            .setObservation(ObservationDaySnapshotPB.newBuilder()
+                .addRecord(observation(9, Monitoring.TEMPERATURE, 40.5f, START))
+                .addRecord(observation(5, Monitoring.TEMPERATURE, 104, later).toBuilder()
+                    .setUnit("°F"))
+                .addRecord(observation(4, Monitoring.TEMPERATURE, 40, later))
+                .addRecord(observation(6, Monitoring.TEMPERATURE, 37, START.plusHours(2)))
+                .addRecord(observation(7, Monitoring.TEMPERATURE, 0, START.plusHours(3)))
+                .addRecord(observation(8, Monitoring.TEMPERATURE, 41, END)))
+            .build();
+        when(reader.read(1L, "U", START, END, false)).thenReturn(List.of(day));
+        DoctorFactorService.Result result = service.fill("ApacheII", patient, "", "", "",
+            ApacheIIScorePB.newBuilder().setAge(45).build(), skipExcept(code));
+        assertThat(((ApacheIIScorePB) result.score()).getApsParamList())
+            .singleElement().satisfies(item -> {
+                assertThat(item.getCode()).isEqualTo(code);
+                assertThat(item.getValue().getFloatVal()).isEqualTo(40f);
+            });
+        assertThat(result.evidence()).filteredOn(DoctorFactorEvidencePB::getSelected)
+            .singleElement().satisfies(item -> {
+                assertThat(item.getSourceId()).isEqualTo("5");
+                assertThat(item.getExternalCode()).isEqualTo(Monitoring.TEMPERATURE);
+                assertThat(item.getNeedsTemperatureSiteReview()).isTrue();
+                assertThat(item.getReason()).contains("核对测量部位");
+                assertThat(item.getValue().getValue().getFloatVal()).isEqualTo(40f);
+            });
+        DiseaseItemDetailsPB details = service.details("ApacheII", patient, code,
+            iso(START), iso(END));
+        assertThat(details.getOrigValueMeta().getUnit()).isEqualTo("℃");
+        assertThat(details.getItem().getValue().getFloatVal()).isEqualTo(40f);
+        assertThat(details.getOrigValueList()).extracting(v -> v.getValue().getFloatVal())
+            .containsExactly(40.5f, 40f, 37f);
+    }
+
+    @Test
+    void normalTemperaturesWithoutSiteFillTheLatestAndScoreZeroInsteadOfMissing() {
+        String code = "body_temperature";
+        PatientSnapshotPB day = PatientSnapshotPB.newBuilder()
+            .setObservation(ObservationDaySnapshotPB.newBuilder()
+                .addRecord(observation(3, Monitoring.TEMPERATURE, 37.9f, START))
+                .addRecord(observation(2, Monitoring.TEMPERATURE, 37.2f, START.plusMinutes(15)))
+                .addRecord(observation(1, Monitoring.TEMPERATURE, 36.8f, START.plusMinutes(30))))
+            .build();
+        when(reader.read(1L, "U", START, END, false)).thenReturn(List.of(day));
+        DoctorFactorService.Result filled = service.fill("ApacheII", patient, "", "", "",
+            ApacheIIScorePB.newBuilder().setAge(45).build(), skipExcept(code));
+        Config.Builder rules = config.toBuilder();
+        rules.getTextBuilder().addStatusCodeMsg("OK");
+        DoctorScoreCalculator.Result scored = new DoctorScoreCalculator(rules.build())
+            .calculate("ApacheII", filled.score());
+        assertThat(scored.assessment().getMissingCodeList()).doesNotContain(code);
+        assertThat(((ApacheIIScorePB) scored.score()).getApsParamList())
+            .singleElement().satisfies(item -> {
+                assertThat(item.getCode()).isEqualTo(code);
+                assertThat(item.getValue().getFloatVal()).isEqualTo(36.8f);
+                assertThat(item.hasScore()).isTrue();
+                assertThat(item.getScore()).isZero();
+            });
+    }
+
+    @Test
+    void blankInvalidNonCoreOrConflictingSiteIsNotAnAbsentSite() {
+        LocalDateTime second = START.plusHours(1);
+        LocalDateTime third = START.plusHours(2);
+        LocalDateTime fourth = START.plusHours(3);
+        PatientSnapshotPB day = PatientSnapshotPB.newBuilder()
+            .setObservation(ObservationDaySnapshotPB.newBuilder()
+                .addRecord(observation(1, Monitoring.TEMPERATURE, 40, START))
+                .addRecord(temperatureSite(2, START, "  "))
+                .addRecord(observation(3, Monitoring.TEMPERATURE, 40, second))
+                .addRecord(observation(4, Monitoring.TEMPERATURE_SOURCE, 1, second))
+                .addRecord(observation(5, Monitoring.TEMPERATURE, 40, third))
+                .addRecord(temperatureSite(6, third, "腋温"))
+                .addRecord(observation(7, Monitoring.TEMPERATURE, 40, fourth))
+                .addRecord(temperatureSite(8, fourth, "肛温"))
+                .addRecord(temperatureSite(9, fourth, "口温")))
+            .build();
+        FactorSession request = session("ApacheII", "body_temperature");
+        ObservationFactors.collect(request, List.of(day), dictionary, settings);
+        assertThat(request.added).isEmpty();
+        assertThat(request.evidence).hasSize(4).noneMatch(DoctorFactorEvidencePB::getSelected);
+    }
+
+    @Test
+    void conflictingUnspecifiedTemperaturesAtTheSameTimeAreNotPrefilled() {
+        PatientSnapshotPB day = PatientSnapshotPB.newBuilder()
+            .setObservation(ObservationDaySnapshotPB.newBuilder()
+                .addRecord(observation(1, Monitoring.TEMPERATURE, 36, START))
+                .addRecord(observation(2, Monitoring.TEMPERATURE, 41, START)))
+            .build();
+        FactorSession request = session("ApacheII", "body_temperature");
+        ObservationFactors.collect(request, List.of(day), dictionary, settings);
+        assertThat(request.added).isEmpty();
+        assertThat(request.evidence).hasSize(2).noneMatch(DoctorFactorEvidencePB::getSelected);
+    }
+
+    @Test
+    void unspecifiedReadingCannotDisplaceRectalOrResolveARectalConflictAtTheSameTime() {
+        String code = "body_temperature";
+        ObservationDaySnapshotPB.Builder readings = ObservationDaySnapshotPB.newBuilder()
+            .addRecord(observation(1, Monitoring.RECTAL_TEMPERATURE, 37, START))
+            .addRecord(observation(2, Monitoring.TEMPERATURE, 41, START));
+        FactorSession verified = session("ApacheII", code);
+        ObservationFactors.collect(verified,
+            List.of(PatientSnapshotPB.newBuilder().setObservation(readings).build()),
+            dictionary, settings);
+        assertThat(number(verified, code)).isEqualTo(37f);
+        readings.addRecord(observation(3, Monitoring.RECTAL_TEMPERATURE, 39, START));
+        FactorSession conflict = session("ApacheII", code);
+        ObservationFactors.collect(conflict,
+            List.of(PatientSnapshotPB.newBuilder().setObservation(readings).build()),
+            dictionary, settings);
+        assertThat(conflict.added).isEmpty();
+        assertThat(conflict.evidence).hasSize(3).noneMatch(DoctorFactorEvidencePB::getSelected);
+    }
+
+    @Test
+    void manualOrExplicitlyClearedTemperatureDoesNotTriggerPrefill() {
+        String code = "body_temperature";
+        ApacheIIScorePB empty = ApacheIIScorePB.newBuilder().setAge(45).build();
+        ApacheIIScorePB manual = empty.toBuilder().addApsParam(factor(code, 36.5f)).build();
+        assertThat(service.fill("ApacheII", patient, "", "", "", manual, skipExcept(code)).score())
+            .isEqualTo(manual);
+        assertThat(service.fill("ApacheII", patient, "", "", "", empty, skipExcept()).score())
+            .isEqualTo(empty);
+        verifyNoInteractions(reader, metadata);
     }
 
     @Test

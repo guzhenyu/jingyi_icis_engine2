@@ -248,4 +248,6 @@ message DoctorFactorEvidencePB {
     string reason = 7;
     shared.TimedGenericValuePB value = 8;
     bool selected = 9;
+    // APACHE II 无同刻部位记录时的普通体温预填，仅用于本次预览提示。
+    optional bool needs_temperature_site_review = 10;
 }

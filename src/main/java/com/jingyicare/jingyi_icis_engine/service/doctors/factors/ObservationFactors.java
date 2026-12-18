@@ -65,6 +65,7 @@ final class ObservationFactors {
         boolean badUrine = false;
         Map<String, List<Reading>> candidates = new TreeMap<>();
         Map<LocalDateTime, List<Reading>> temperatures = new TreeMap<>();
+        Map<LocalDateTime, List<Reading>> temperaturesWithoutSite = new TreeMap<>();
         Map<LocalDateTime, Reading> invasive = new HashMap<>();
         List<Reading> nonInvasive = new ArrayList<>();
         for (MonitoringRecordFactPB fact : records.values()) {
@@ -93,8 +94,15 @@ final class ObservationFactors {
                 continue;
             }
             if (key.equals(Monitoring.TEMPERATURE)) {
-                Set<String> site = sites.getOrDefault(time, Set.of());
-                if (site.size() != 1 || site.contains("")
+                // 仅缺少同刻部位记录时允许预填。已记录但无法核实的部位仍需人工处理。
+                Set<String> site = sites.get(time);
+                if (site == null && request.apache()) {
+                    item = item.toBuilder().setNeedsTemperatureSiteReview(true).build();
+                    temperaturesWithoutSite.computeIfAbsent(time, k -> new ArrayList<>())
+                        .add(new Reading(code, converted, time, fact.getRecordId(), item));
+                    continue;
+                }
+                if (site == null || site.size() != 1 || site.contains("")
                     || !settings.getCoreTemperatureSites().contains(site.iterator().next())) {
                     request.review(item, "请核对同一时刻的核心体温测量部位");
                     continue;
@@ -113,18 +121,8 @@ final class ObservationFactors {
                 default -> candidates.computeIfAbsent(code, k -> new ArrayList<>()).add(reading);
             }
         }
-        // 同一时刻只有一个可信温度才能参与评分。相同读数优先采用明确部位的专用观察项。
-        for (List<Reading> group : temperatures.values()) {
-            Reading preferred = group.stream().max(Comparator.comparing((Reading item) ->
-                Monitoring.RECTAL_TEMPERATURE.equals(item.evidence().getExternalCode()))
-                .thenComparingLong(Reading::id)).orElseThrow();
-            boolean conflict = group.stream()
-                .anyMatch(item -> (float) item.number() != (float) preferred.number());
-            for (Reading item : group) {
-                if (conflict) request.review(item.evidence(), "同一时刻核心体温记录不一致，请核对");
-                else if (item != preferred) request.review(item.evidence(), "同刻相同核心体温已去重");
-                else candidates.computeIfAbsent(TEMP, k -> new ArrayList<>()).add(item);
-            }
+        if (request.needs(TEMP)) {
+            selectTemperature(request, temperatures, temperaturesWithoutSite);
         }
         for (Reading item : nonInvasive) {
             if (invasive.containsKey(item.time()))
@@ -134,6 +132,43 @@ final class ObservationFactors {
         }
         candidates.values().forEach(request::worst);
         if (request.needs(URINE)) urine(request, days, urine, badUrine);
+    }
+
+    private static void selectTemperature(FactorSession request,
+        Map<LocalDateTime, List<Reading>> core, Map<LocalDateTime, List<Reading>> withoutSite) {
+        List<Reading> verified = new ArrayList<>();
+        core.values().forEach(group -> addTemperature(request, group, verified));
+        // 未记录部位的普通体温不与核心体温竞争，也不能绕过同刻核心体温冲突。
+        List<Reading> fallback = new ArrayList<>();
+        withoutSite.forEach((time, group) -> {
+            if (verified.isEmpty() && !core.containsKey(time)) {
+                addTemperature(request, group, fallback);
+            } else {
+                for (Reading item : group) {
+                    request.review(item.evidence(), "同刻未记录测量部位，仅供核对");
+                }
+            }
+        });
+        if (!verified.isEmpty()) {
+            request.worst(verified);
+            return;
+        }
+        request.worst(fallback, "已按窗口内最差评分预填普通体温，请核对测量部位");
+    }
+
+    // 同刻相同温度只取一条，优先用专用肛温。换算后相互矛盾的读数均交医生核对。
+    private static void addTemperature(FactorSession request, List<Reading> group,
+        /* OUT */ List<Reading> candidates) {
+        Reading preferred = group.stream().max(Comparator.comparing((Reading item) ->
+            Monitoring.RECTAL_TEMPERATURE.equals(item.evidence().getExternalCode()))
+            .thenComparingLong(Reading::id)).orElseThrow();
+        boolean conflict = group.stream()
+            .anyMatch(item -> (float) item.number() != (float) preferred.number());
+        for (Reading item : group) {
+            if (conflict) request.review(item.evidence(), "同一时刻体温记录不一致，请核对");
+            else if (item != preferred) request.review(item.evidence(), "同刻相同体温已去重");
+            else candidates.add(item);
+        }
     }
 
     private static void gcs(FactorSession request, List<PatientSnapshotPB> days) {

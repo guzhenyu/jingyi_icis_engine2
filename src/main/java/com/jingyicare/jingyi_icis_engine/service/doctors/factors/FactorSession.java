@@ -92,12 +92,16 @@ final class FactorSession {
     }
 
     void worst(List<Reading> readings) {
+        worst(readings, "窗口内最差评分，同分按时刻和记录 ID 取较晚值");
+    }
+
+    void worst(List<Reading> readings, String selectedReason) {
         if (readings.isEmpty()) return;
         Reading selected = readings.stream().max(Comparator.comparingInt(this::points)
             .thenComparing(Reading::time).thenComparingLong(Reading::id)).orElseThrow();
         for (Reading item : readings) {
             if (item == selected)
-                select(item, "窗口内最差评分，同分按时刻和记录 ID 取较晚值");
+                select(item, selectedReason);
             else
                 evidence.add(item.marked(false, "其他有效候选"));
         }
