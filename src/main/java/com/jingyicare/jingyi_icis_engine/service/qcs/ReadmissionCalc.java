@@ -33,7 +33,7 @@ class ReadmissionCalc {
         accumulate(patients, reader.findReadmissions(ids), series);
     }
 
-    private void accumulate(
+    void accumulate(
         List<PatientRecord> patients, Map<Long, List<ReadmissionHistory>> histories,
         /* OUT */ QcSeries series
     ) {

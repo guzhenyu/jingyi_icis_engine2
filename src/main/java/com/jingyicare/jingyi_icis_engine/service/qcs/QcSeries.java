@@ -50,6 +50,19 @@ final class QcSeries {
         return months.get(index(utc));
     }
 
+    List<QcBucket> buckets() {
+        List<QcBucket> buckets = new ArrayList<>(months.size() + 1);
+        buckets.add(total);
+        buckets.addAll(months);
+        return buckets;
+    }
+
+    List<QcBucket> at(LocalDateTime utc) {
+        if (!contains(utc)) return List.of();
+        QcBucket bucket = month(utc);
+        return bucket == null ? List.of(total) : List.of(total, bucket);
+    }
+
     // 早于查询起点和晚于终点的时间分别裁剪到首月、尾月之后。
     int index(LocalDateTime utc) {
         if (months.isEmpty() || !utc.isBefore(end)) return months.size();

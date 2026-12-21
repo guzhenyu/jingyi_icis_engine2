@@ -19,9 +19,11 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicalOrde
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosagePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationExecutionDayEntryPB;
-import com.jingyicare.jingyi_icis_engine.repository.qcs.PathogenQcRepository.*;
+import com.jingyicare.jingyi_icis_engine.repository.qcs.QcOrderRepository.*;
+import com.jingyicare.jingyi_icis_engine.repository.qcs.PathogenQcRepository.Sample;
 import com.jingyicare.jingyi_icis_engine.service.lis.LisMapper;
 import com.jingyicare.jingyi_icis_engine.service.qcs.PathogenQcReader.Cache;
+import com.jingyicare.jingyi_icis_engine.service.qcs.facts.QcPatientFacts;
 import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 
@@ -49,7 +51,8 @@ class PathogenCalc {
         final boolean pending;
     }
 
-    void calculate(List<PatientRecord> patients, IcuQcPreAntibioticPathogenTestRateConfigPB rule,
+    void calculate(List<QcPatientFacts> patients,
+        IcuQcPreAntibioticPathogenTestRateConfigPB rule,
         /* OUT */ QcSeries series) {
         if (patients.isEmpty()) return;
         Set<String> voided;
@@ -59,46 +62,40 @@ class PathogenCalc {
             throw new InvalidData("检验作废状态配置损坏，请核验系统设置。");
         }
         Set<String> routes = Set.copyOf(rule.getSystemicAdministrationRouteCodeList());
-        Map<String, String> canceled = new HashMap<>();
         for (int i = 0; i < patients.size(); i += BATCH) {
-            List<PatientRecord> batch = patients.subList(i, Math.min(patients.size(), i + BATCH));
-            Map<Long, PatientRecord> byPid = new HashMap<>();
-            for (PatientRecord p : batch) {
-                if (!p.getHisPatientId().isBlank()) byPid.put(p.getId(), p);
-            }
-            if (byPid.isEmpty()) continue;
+            List<QcPatientFacts> batch = patients.subList(i, Math.min(patients.size(), i + BATCH));
+            Map<Long, QcPatientFacts> byPid = new HashMap<>();
             Map<Long, Stay> candidates = new HashMap<>();
-            Map<Long, Map<String, HisOrder>> orders = new HashMap<>();
-            for (HisOrder order : reader.orders(List.copyOf(byPid.keySet()), series.end())) {
-                PatientRecord p = byPid.get(order.getPid());
-                String cancel = canceled.computeIfAbsent(p.getDeptId(),
-                    dept -> settings.getMedOrderGroupSettingsPB(dept).getStatusCanceledTxt());
-                if (!cancel.isBlank() && cancel.equals(order.getStatus())) continue;
-                if (order.getOrderId().isBlank()) continue;
-                orders.computeIfAbsent(p.getId(), k -> new HashMap<>())
-                    .put(order.getOrderId(), order);
-                if (!isTest(order) && matches(order.getOrderName(),
-                    rule.getAntibioticOrderKeywordList())) {
-                    candidates.computeIfAbsent(p.getId(), k -> new Stay())
-                        .antibiotics.put(order.getOrderId(), order);
+            Map<Long, Cache> caches = new HashMap<>();
+            for (QcPatientFacts facts : batch) {
+                PatientRecord p = facts.patient();
+                Stay stay = new Stay();
+                for (HisOrder order : facts.orders().values()) {
+                    if (!order.getOrderTime().isBefore(series.end())) continue;
+                    if (!isTest(order) && matches(order.getOrderName(),
+                        rule.getAntibioticOrderKeywordList())) {
+                        stay.antibiotics.put(order.getOrderId(), order);
+                    }
+                }
+                if (stay.antibiotics.isEmpty()) continue;
+                candidates.put(p.getId(), stay);
+                byPid.put(p.getId(), facts);
+                Cache cache = new Cache(facts);
+                caches.put(p.getId(), cache);
+                for (Execution row : facts.executions()) {
+                    if (row.getRouteCode() == null || !routes.contains(row.getRouteCode())) continue;
+                    List<HisOrder> members = stay.members(row);
+                    if (members.isEmpty()) continue;
+                    MedicationExecutionDayEntryPB entry = cache.dose(row);
+                    if (entry == null) continue;
+                    LocalDateTime at = LisMapper.time(entry.getStartTimeIso8601());
+                    if (at == null || !at.isBefore(series.end())) continue;
+                    facts.stays().stream().filter(period -> period.contains(at)).findFirst()
+                        .ifPresent(period -> stay.addDose(members.stream().filter(order ->
+                            period.contains(order.getOrderTime())).toList(), entry, at, series));
                 }
             }
-            if (candidates.isEmpty()) continue;
             List<Long> ids = List.copyOf(candidates.keySet());
-            Map<Long, Cache> caches = reader.snapshots(ids, byPid, series.end(), series.zoneId());
-            for (Execution row : reader.executions(ids, series.end())) {
-                if (row.getRouteCode() == null || !routes.contains(row.getRouteCode())) continue;
-                Stay stay = candidates.get(row.getPid());
-                List<HisOrder> members = stay.members(row);
-                if (members.isEmpty()) continue;
-                MedicationExecutionDayEntryPB entry = caches.get(row.getPid()).dose(row);
-                if (entry == null) continue;
-                PatientRecord p = byPid.get(row.getPid());
-                LocalDateTime at = LisMapper.time(entry.getStartTimeIso8601());
-                if (at == null || at.isBefore(p.getAdmissionTime()) || !at.isBefore(series.end())
-                    || p.getDischargeTime() != null && !at.isBefore(p.getDischargeTime())) continue;
-                stay.addDose(members, entry, at, series);
-            }
             List<Long> active = ids.stream()
                 .filter(id -> candidates.get(id).inPeriod != null).toList();
             if (active.isEmpty()) continue;
@@ -107,10 +104,16 @@ class PathogenCalc {
                 String name = caches.get(row.getPid()).name(row);
                 if (!matches(name, rule.getPathogenTestKeywordList())
                     || excluded(name, rule.getExcludedPathogenTestKeywordList())) continue;
-                HisOrder linked = orders.get(row.getPid()).get(row.getOrderId());
+                QcPatientFacts facts = byPid.get(row.getPid());
+                QcPatientFacts.Stay period = facts.stays().stream()
+                    .filter(stay -> stay.contains(row.getObserved())).findFirst().orElse(null);
+                if (period == null) continue;
+                HisOrder linked = facts.orders().get(row.getOrderId());
+                if (linked != null && !period.contains(linked.getOrderTime())) linked = null;
                 candidates.get(row.getPid()).addTest(row, name, linked);
             }
-            for (PatientRecord p : batch) {
+            for (QcPatientFacts facts : batch) {
+                PatientRecord p = facts.patient();
                 Stay stay = candidates.get(p.getId());
                 if (stay != null && stay.inPeriod != null) stay.finish(p, series);
             }

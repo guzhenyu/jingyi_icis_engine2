@@ -1,5 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.service.qcs;
 
+import static com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.IcuQcTrialRateStatePB.*;
+
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,6 +28,8 @@ final class QcBucket {
         denominator += population;
     }
 
+    void review() { reviewCount++; }
+
     void addTrial(boolean hit, boolean testPending) {
         add(hit ? 1 : 0, 1);
         reviewCount++;
@@ -36,21 +40,46 @@ final class QcBucket {
         patients.add(detail);
     }
 
+    static IcuQcTrialRatePB rate(int hits, int denominator, boolean configured,
+        boolean incomplete) {
+        IcuQcTrialRatePB.Builder rate = IcuQcTrialRatePB.newBuilder();
+        if (!configured) return rate.setState(ICU_QC_TRIAL_RATE_UNCONFIGURED).build();
+        rate.setNumerator(hits);
+        if (incomplete) return rate.setState(ICU_QC_TRIAL_RATE_INCOMPLETE).build();
+        if (denominator == 0) return rate.setState(ICU_QC_TRIAL_RATE_EMPTY).build();
+        return rate.setState(ICU_QC_TRIAL_RATE_AVAILABLE)
+            .setRatio((double) hits / denominator).build();
+    }
+
+    void nutrition(IcuQcNutritionTrialPB value) {
+        nutrition = value;
+    }
+
+    void infection(IcuQcInfectionTrialPB value) {
+        infection = value;
+    }
+
     IcuQcMetricItemPB value() {
+        IcuQcMetricItemPB.Builder item = IcuQcMetricItemPB.newBuilder()
+            .setStatsStartIso8601(TimeUtils.toIso8601StringWithNanos(start, zoneId))
+            .setStatsEndIso8601(TimeUtils.toIso8601StringWithNanos(end, zoneId));
+        if (infection != null) return item.setInfection(infection).build();
+        if (nutrition != null) return item.setNutrition(nutrition).build();
         IcuQcSingleResultPB.Builder result = IcuQcSingleResultPB.newBuilder()
             .setNumerator(numerator).setDenominator(denominator)
             .setReviewCount(reviewCount).setTestReviewCount(testReviewCount);
         if (denominator != 0) result.setRatio(numerator / denominator);
-        return IcuQcMetricItemPB.newBuilder()
-            .setStatsStartIso8601(TimeUtils.toIso8601StringWithNanos(start, zoneId))
-            .setStatsEndIso8601(TimeUtils.toIso8601StringWithNanos(end, zoneId))
-            .setSingle(result).build();
+        return item.setSingle(result).build();
     }
 
     private final LocalDateTime start;
     private final LocalDateTime end;
     private final String zoneId;
     private final boolean includeDept;
+    private IcuQcInfectionTrialPB infection;
+    private IcuQcNutritionTrialPB nutrition;
+    private final List<IcuQcInfectionStayPB> infectionStays = new ArrayList<>();
+    private final List<IcuQcNutritionStayPB> nutritionStays = new ArrayList<>();
     private int reviewCount;
     private int testReviewCount;
     private double numerator;

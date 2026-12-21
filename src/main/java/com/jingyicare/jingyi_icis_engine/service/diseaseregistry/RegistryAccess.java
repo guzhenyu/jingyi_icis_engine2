@@ -16,7 +16,12 @@ import com.jingyicare.jingyi_icis_engine.service.users.menu.MenuMeta;
 /** 配置页只需字典。病人明细和导出必须重新核验请求科室的统计权限。 */
 @Component
 @RequiredArgsConstructor
-class RegistryAccess {
+public class RegistryAccess {
+    /** 疾病登记与 ICU 统计共用质控菜单 24 和统计权限。 */
+    public boolean canQueryQualityControl(String deptId) {
+        return permissions(deptId).query();
+    }
+
     record Permissions(boolean metadata, boolean query) {}
 
     Permissions permissions(String deptId) {

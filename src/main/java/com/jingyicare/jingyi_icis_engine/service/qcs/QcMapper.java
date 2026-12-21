@@ -47,7 +47,8 @@ final class QcMapper {
             .setCode(metric.code).setValue(bucket.value())
             .addAllPatient(bucket.patients()).addAllBundle(bucket.bundles())
             .addAllUsage(bucket.usage()).addAllAvailable(bucket.available())
-            .addAllStaff(bucket.staff()).build();
+            .addAllStaff(bucket.staff()).addAllInfectionStay(bucket.infectionStays())
+            .addAllNutritionStay(bucket.nutritionStays()).build();
     }
 
     static void addBedRate(String dept, QcICUBedUtilizationRatioPB rate, boolean details,

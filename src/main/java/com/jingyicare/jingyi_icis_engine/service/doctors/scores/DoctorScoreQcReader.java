@@ -73,7 +73,7 @@ public class DoctorScoreQcReader {
         return result;
     }
 
-    private static boolean executed(DoctorScoreFactorPB factor) {
+    public static boolean executed(DoctorScoreFactorPB factor) {
         return factor.hasValue() && factor.getValue().getBoolVal() && switch (factor.getCode()) {
             case "prevention_anticoagulant_only_exec", "prevention_physical_only_exec",
                 "prevention_anticoagulant_physical_exec" -> true;

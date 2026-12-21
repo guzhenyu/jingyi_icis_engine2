@@ -7,7 +7,7 @@ import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosageGroupPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationExecutionDayEntryPB;
-import com.jingyicare.jingyi_icis_engine.repository.qcs.PathogenQcRepository.Execution;
+import com.jingyicare.jingyi_icis_engine.repository.qcs.QcOrderRepository.Execution;
 import com.jingyicare.jingyi_icis_engine.repository.qcs.PathogenQcRepository.Sample;
 import com.jingyicare.jingyi_icis_engine.service.qcs.PathogenCalc.*;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
