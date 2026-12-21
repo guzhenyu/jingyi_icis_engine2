@@ -107,6 +107,26 @@ class IcuQcConfigServiceTests extends TestsBase {
     }
 
     @Test
+    void savesAndClearsPathogenTrialWithoutChangingOtherSettings() {
+        IcuQcConfigPB.Builder next = previousConfig.toBuilder();
+        next.getPreAntibioticPathogenTestRateBuilder().clear()
+            .addPathogenTestKeyword(" 培养 ").addPathogenTestKeyword("培养")
+            .addExcludedPathogenTestKeyword("污染").addAntibioticOrderKeyword("  ")
+            .addAntibioticOrderKeyword("青霉素").addSystemicAdministrationRouteCode("IV");
+        assertOk(service.updateIqcConfig(request(next.build())));
+        next.getPreAntibioticPathogenTestRateBuilder().clearPathogenTestKeyword()
+            .addPathogenTestKeyword("培养").clearAntibioticOrderKeyword()
+            .addAntibioticOrderKeyword("青霉素");
+        assertThat(service.getIcuQcConfigPb()).isEqualTo(next.build());
+        assertThat(ProtoUtils.protoToJson(service.getIqcConfig("{}")))
+            .contains("pathogenTestKeyword", "antibioticOrderKeyword",
+                "excludedPathogenTestKeyword", "systemicAdministrationRouteCode");
+        next.getPreAntibioticPathogenTestRateBuilder().clear();
+        assertOk(service.updateIqcConfig(request(next.build())));
+        assertThat(service.getIcuQcConfigPb()).isEqualTo(next.build());
+    }
+
+    @Test
     void savesAndClearsLactateCodesThroughQualityControlConfig() {
         IcuQcConfigService second = newService(executor);
         IcuQcConfigPB.Builder config = previousConfig.toBuilder();

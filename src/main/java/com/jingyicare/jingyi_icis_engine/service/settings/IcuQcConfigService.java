@@ -209,6 +209,20 @@ public class IcuQcConfigService {
             builder.setApache2Over15AdmissionRate(fallbackConfig.getApache2Over15AdmissionRate());
         }
         setDefaultEmptyMetricConfigs(builder, fallbackConfig);
+        if (builder.hasPreAntibioticPathogenTestRate()) {
+            IcuQcPreAntibioticPathogenTestRateConfigPB.Builder rule =
+                builder.getPreAntibioticPathogenTestRateBuilder();
+            IcuQcPreAntibioticPathogenTestRateConfigPB raw = rule.build();
+            rule.clearPathogenTestKeyword()
+                .addAllPathogenTestKeyword(clean(raw.getPathogenTestKeywordList()))
+                .clearAntibioticOrderKeyword()
+                .addAllAntibioticOrderKeyword(clean(raw.getAntibioticOrderKeywordList()))
+                .clearExcludedPathogenTestKeyword()
+                .addAllExcludedPathogenTestKeyword(clean(raw.getExcludedPathogenTestKeywordList()))
+                .clearSystemicAdministrationRouteCode()
+                .addAllSystemicAdministrationRouteCode(
+                    clean(raw.getSystemicAdministrationRouteCodeList()));
+        }
 
         SepsisSepticShockDiagnosisConfigPB fallbackSepsisConfig =
             fallbackConfig != null && fallbackConfig.hasSepsisSepticShockDiagnosis()
@@ -222,6 +236,10 @@ public class IcuQcConfigService {
             normalizeSepsisDiagnosisConfig(sepsisConfig, fallbackSepsisConfig));
 
         return builder.build();
+    }
+
+    private static List<String> clean(List<String> values) {
+        return values.stream().map(String::strip).filter(v -> !v.isBlank()).distinct().toList();
     }
 
     private void setDefaultEmptyMetricConfigs(

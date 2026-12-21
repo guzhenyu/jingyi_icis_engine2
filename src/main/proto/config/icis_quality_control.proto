@@ -70,7 +70,12 @@ message IcuQcApache2Over15AdmissionRateConfigPB {
 }
 
 message IcuQcSepticShockBundleCompletionRateConfigPB {}
-message IcuQcPreAntibioticPathogenTestRateConfigPB {}
+message IcuQcPreAntibioticPathogenTestRateConfigPB {
+    repeated string pathogen_test_keyword = 1;  // 外部检验参数名
+    repeated string antibiotic_order_keyword = 2;  // 抗菌药医嘱名称
+    repeated string excluded_pathogen_test_keyword = 3;  // 补充排除，固定排除项始终生效
+    repeated string systemic_administration_route_code = 4;  // 本院全身给药途径编码
+}
 message IcuQcDvtPreventionRateConfigPB {}
 message IcuQcArdsPronePositionRateConfigPB {}
 message IcuQcPainAssessmentRateConfigPB {}
@@ -161,6 +166,8 @@ message IcuQcMetricItemPB {
     double numerator = 3;
     double denominator = 4;
     double ratio = 5;
+    int32 review_count = 6;  // 需核验的候选人数
+    int32 test_review_count = 7;  // 其中检验证据不完整的人数
 }
 
 message IcuQcPatientPB {
@@ -190,6 +197,25 @@ message IcuQcPatientMetricDetailPB {
     int32 apache2_score = 10;
     double predicted_mortality_rate = 11;
     string readmission_time_iso8601 = 12;
+    IcuQcPathogenEvidencePB pathogen = 13;
+}
+
+message IcuQcPathogenEvidencePB {
+    string antibiotic_name = 1;
+    string route_code = 2;
+    string route_name = 3;
+    string first_dose_iso8601 = 4;  // 本次入科首次实际给药，可早于统计起点
+    string test_name = 5;
+    string test_order_iso8601 = 6;
+    string collection_iso8601 = 7;
+    string test_finding = 8;
+    bool purpose_pending = 9;
+    bool test_pending = 10;
+    string antibiotic_order_id = 11;
+    int64 execution_id = 12;
+    string report_id = 13;
+    string test_request_id = 14;
+    int64 result_id = 15;
 }
 
 message IcuQcPatientMetricItemPB {
