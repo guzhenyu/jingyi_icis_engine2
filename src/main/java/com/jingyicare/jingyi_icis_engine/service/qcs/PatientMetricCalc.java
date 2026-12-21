@@ -1,6 +1,7 @@
 package com.jingyicare.jingyi_icis_engine.service.qcs;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -14,25 +15,29 @@ import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreQcRea
 import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreQcReader.VteExecution;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.write.PatientRecordMapper;
+import com.jingyicare.jingyi_icis_engine.service.qcs.facts.QcPatientFacts;
+import com.jingyicare.jingyi_icis_engine.service.qcs.facts.QcPatientFacts.Stay;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 /** 先按患者选证据，再分别计入全期和实际归属的月份。 */
 final class PatientMetricCalc {
-    static Map<Long, ApacheScore> firstScores(List<PatientRecord> patients,
+    static Map<Long, ApacheScore> firstScores(List<QcPatientFacts> facts,
         Map<Long, List<ApacheScore>> scores) {
         Map<Long, ApacheScore> first = new HashMap<>();
-        for (PatientRecord patient : patients) {
-            scores.getOrDefault(patient.getId(), List.of()).stream()
-                .filter(score -> inStay(patient, score.scoreTime()))
+        for (QcPatientFacts patient : facts) {
+            Long pid = patient.patient().getId();
+            scores.getOrDefault(pid, List.of()).stream()
+                .filter(score -> inStay(patient, score.scoreTime(), true))
                 .min(Comparator.comparing(ApacheScore::scoreTime))
-                .ifPresent(score -> first.put(patient.getId(), score));
+                .ifPresent(score -> first.put(pid, score));
         }
         return first;
     }
 
-    static void apache(List<PatientRecord> patients, Map<Long, ApacheScore> first,
+    static void apache(List<QcPatientFacts> facts, Map<Long, ApacheScore> first,
         boolean byAdmission, /* OUT */ QcSeries series) {
-        for (PatientRecord patient : patients) {
+        for (QcPatientFacts fact : facts) {
+            PatientRecord patient = fact.patient();
             ApacheScore score = first.get(patient.getId());
             LocalDateTime at = byAdmission ? patient.getAdmissionTime()
                 : score == null ? null : score.scoreTime();
@@ -45,6 +50,7 @@ final class PatientMetricCalc {
 
     private static void addApache(PatientRecord patient, ApacheScore score, LocalDateTime at,
         boolean details, /* OUT */ QcBucket bucket) {
+        // 按入科归期时，各桶仅采用自身截止前的首评，避免跨月或同日快照带入未来评分。
         boolean valid = score != null && score.scoreTime().isBefore(bucket.end());
         int points = valid ? score.totalScore() : 0;
         boolean hit = points >= 15;
@@ -57,38 +63,39 @@ final class PatientMetricCalc {
             .setDenominatorTimeIso8601(TimeUtils.toIso8601String(at, bucket.zoneId())).build());
     }
 
-    static void dvt(List<PatientRecord> patients, Map<Long, List<VteExecution>> actions,
+    static void dvt(List<QcPatientFacts> facts, Map<Long, List<VteExecution>> actions,
         /* OUT */ QcSeries series) {
-        assessment(patients, actions, true,
+        assessment(facts, actions, true,
             item -> new Evidence(item.time(), item.type(), ""), series);
     }
 
-    static void nursing(List<PatientRecord> patients, Map<Long, List<PatientScore>> scores,
+    static void nursing(List<QcPatientFacts> facts, Map<Long, List<PatientScore>> scores,
         /* OUT */ QcSeries series) {
-        assessment(patients, scores, false, item -> new Evidence(
+        assessment(facts, scores, false, item -> new Evidence(
             item.getEffectiveTime(), item.getScoreGroupCode(), item.getScoreStr()), series);
     }
 
-    private static <T> void assessment(List<PatientRecord> patients, Map<Long, List<T>> records,
+    private static <T> void assessment(List<QcPatientFacts> facts, Map<Long, List<T>> records,
         boolean includeDischarge, Function<T, Evidence> convert,
         /* OUT */ QcSeries series) {
         int[] population = new int[series.months().size() + 1];
-        for (PatientRecord patient : patients) {
-            Span span = span(patient, series, includeDischarge);
-            if (span == null) continue;
-            population[span.from()]++;
-            population[span.to()]--;
+        for (QcPatientFacts fact : facts) {
+            List<Span> spans = spans(fact, series, includeDischarge);
+            if (spans.isEmpty()) continue;
+            PatientRecord patient = fact.patient();
+            for (Span span : spans) {
+                population[span.from()]++;
+                population[span.to()]--;
+            }
             Evidence first = null;
             Map<Integer, Evidence> byMonth = new HashMap<>();
             for (T row : records.getOrDefault(patient.getId(), List.of())) {
                 Evidence event = convert.apply(row);
                 if (!series.contains(event.time())) continue;
-                if (!inStay(patient, event.time())) continue;
-                if (!includeDischarge
-                    && event.time().equals(patient.getDischargeTime())) continue;
+                if (!inStay(fact, event.time(), includeDischarge)) continue;
                 if (first == null || event.before(first, includeDischarge)) first = event;
+                if (series.months().isEmpty()) continue;
                 int index = series.index(event.time());
-                if (index < span.from() || index >= span.to()) continue;
                 Evidence previous = byMonth.get(index);
                 if (previous == null || event.before(previous, includeDischarge)) {
                     byMonth.put(index, event);
@@ -98,8 +105,10 @@ final class PatientMetricCalc {
             for (int index : byMonth.keySet()) series.months().get(index).add(1, 0);
             if (series.details()) {
                 addEvidence(patient, first, series.total());
-                for (int i = span.from(); i < span.to(); i++) {
-                    addEvidence(patient, byMonth.get(i), series.months().get(i));
+                for (Span span : spans) {
+                    for (int i = span.from(); i < span.to(); i++) {
+                        addEvidence(patient, byMonth.get(i), series.months().get(i));
+                    }
                 }
             }
         }
@@ -129,16 +138,17 @@ final class PatientMetricCalc {
         }
     }
 
-    static void mortality(List<PatientRecord> patients, Map<Long, ApacheScore> first,
+    static void mortality(List<QcPatientFacts> facts, Map<Long, ApacheScore> first,
         /* OUT */ QcSeries series) {
         // 旧院内口径的实际率与预计率分母不同，分别维护在科和已评分区间。
         int count = series.months().size();
         Mortality[] changes = new Mortality[count + 1];
         for (int i = 0; i <= count; i++) changes[i] = new Mortality();
         Mortality total = new Mortality();
-        for (PatientRecord patient : patients) {
-            Span span = span(patient, series, true);
-            if (span == null) continue;
+        for (QcPatientFacts fact : facts) {
+            List<Span> spans = spans(fact, series, true);
+            if (spans.isEmpty()) continue;
+            PatientRecord patient = fact.patient();
             boolean dead = PatientEnums.DISCHARGE_TYPE_DEAD.equals(patient.getDischargeType());
             ApacheScore score = first.get(patient.getId());
             if (score != null && !score.scoreTime().isBefore(series.end())) score = null;
@@ -146,15 +156,19 @@ final class PatientMetricCalc {
                 ? 0 : score.predictedMortalityRate();
             if (risk > 1) risk /= 100;
             total.outcome(dead, 1);
-            changes[span.from()].outcome(dead, 1);
-            changes[span.to()].outcome(dead, -1);
-            if (risk > 0) {
-                total.risk(risk, 1);
-                changes[series.index(score.scoreTime())].risk(risk, 1);
-                changes[span.to()].risk(risk, -1);
-            }
-            if (series.details()) {
-                addRisk(patient, score, dead, risk, series.total());
+            if (risk > 0) total.risk(risk, 1);
+            if (series.details()) addRisk(patient, score, dead, risk, series.total());
+            int scoredFrom = risk > 0 ? series.index(score.scoreTime()) : count;
+            for (Span span : spans) {
+                changes[span.from()].outcome(dead, 1);
+                changes[span.to()].outcome(dead, -1);
+                // 首评随同一患者延续到重返后的月份，但不计入中间整月离科的空档。
+                int from = Math.max(scoredFrom, span.from());
+                if (from < span.to()) {
+                    changes[from].risk(risk, 1);
+                    changes[span.to()].risk(risk, -1);
+                }
+                if (!series.details()) continue;
                 for (int i = span.from(); i < span.to(); i++) {
                     addRisk(patient, score, dead, risk, series.months().get(i));
                 }
@@ -241,25 +255,37 @@ final class PatientMetricCalc {
             .setIsInNumerator(hit).setShownInNumerator(hit);
     }
 
-    private static boolean inStay(PatientRecord patient, LocalDateTime time) {
-        return time != null && patient.getAdmissionTime() != null
-            && !time.isBefore(patient.getAdmissionTime())
-            && (patient.getDischargeTime() == null || !time.isAfter(patient.getDischargeTime()));
+    private static boolean inStay(QcPatientFacts facts, LocalDateTime time,
+        boolean includeDischarge) {
+        if (time == null || facts.stays().isEmpty()) return false;
+        if (facts.stayAt(time) != null) return true;
+        if (!includeDischarge) return false;
+        // 医生评分允许恰在出科时刻完成，含首尾相同的最终在科段。
+        if (time.equals(facts.stays().getLast().end())) return true;
+        Stay previous = time.equals(LocalDateTime.MIN) ? null : facts.stayAt(time.minusNanos(1));
+        return previous != null && time.equals(previous.end());
     }
 
     private record Span(int from, int to) {}
 
-    // 分母起止月的差分位置。医生评分允许恰好在出科时刻完成。
-    private static Span span(PatientRecord patient, QcSeries series, boolean includeDischarge) {
-        LocalDateTime start = patient.getAdmissionTime();
-        LocalDateTime out = patient.getDischargeTime();
-        if (start == null || !start.isBefore(series.end())) return null;
-        int limit = series.months().size();
-        if (out != null && out.isBefore(series.end())) {
-            if (out.isBefore(series.start()) || (!includeDischarge && out.equals(series.start()))
-                || out.isBefore(start)) return null;
-            if (limit > 0) limit = series.index(includeDischarge ? out : out.minusNanos(1)) + 1;
+    // 将有序在科段投影到月份，合并重复月份。单期明细不建月桶，只需判定有无交集。
+    private static List<Span> spans(QcPatientFacts facts, QcSeries series,
+        boolean includeDischarge) {
+        List<Span> spans = new ArrayList<>();
+        for (Stay stay : facts.stays()) {
+            if (!stay.start().isBefore(series.end())) break;
+            LocalDateTime out = stay.end();
+            if (out != null && (out.isBefore(series.start()) || !includeDischarge
+                && (out.equals(series.start()) || out.equals(stay.start())))) continue;
+            if (series.months().isEmpty()) return List.of(new Span(0, 0));
+            int from = series.index(stay.start());
+            int to = out == null || !out.isBefore(series.end()) ? series.months().size()
+                : series.index(includeDischarge ? out : out.minusNanos(1)) + 1;
+            if (!spans.isEmpty() && spans.getLast().to() >= from) {
+                from = spans.removeLast().from();
+            }
+            spans.add(new Span(from, to));
         }
-        return new Span(series.index(start), limit);
+        return spans;
     }
 }
