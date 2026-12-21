@@ -3,24 +3,36 @@ package com.jingyicare.jingyi_icis_engine.service.qcs;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.LocalDateTime;
-import java.util.*;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+
+import jakarta.persistence.EntityManager;
+
+import org.hibernate.SessionFactory;
+import org.hibernate.stat.Statistics;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.annotation.Transactional;
 
-import lombok.extern.slf4j.Slf4j;
-
-import com.jingyicare.jingyi_icis_engine.entity.patients.*;
-import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisDevice.*;
-import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.*;
-import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
-import com.jingyicare.jingyi_icis_engine.repository.patients.*;
+import com.jingyicare.jingyi_icis_engine.entity.patients.BedConfig;
+import com.jingyicare.jingyi_icis_engine.entity.patients.BedCount;
+import com.jingyicare.jingyi_icis_engine.entity.patients.PatientBedHistory;
+import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.IcuQcBedSharedDayModePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.QcICUBedAvailablePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.QcICUBedUsagePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.QcICUBedUtilizationRatioPB;
+import com.jingyicare.jingyi_icis_engine.repository.patients.BedConfigRepository;
+import com.jingyicare.jingyi_icis_engine.repository.patients.BedCountRepository;
+import com.jingyicare.jingyi_icis_engine.repository.patients.PatientBedHistoryRepository;
+import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
-import com.jingyicare.jingyi_icis_engine.testutils.*;
-import com.jingyicare.jingyi_icis_engine.utils.*;
+import com.jingyicare.jingyi_icis_engine.testutils.PatientTestUtils;
+import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
+import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
-@Slf4j
 public class BedUtilizationCalcTests extends TestsBase {
     public BedUtilizationCalcTests(
         @Autowired BedUtilizationCalc bedUtilizationCalc,
@@ -77,7 +89,8 @@ public class BedUtilizationCalcTests extends TestsBase {
         );
         assertThat(bedAvailableList).isNotNull();
         assertThat(bedAvailableList.size()).isEqualTo(1);
-        assertThat(bedAvailableList.get(0).getStartDateIso8601()).isEqualTo("2025-02-10T00:00+08:00");
+        assertThat(bedAvailableList.get(0).getStartDateIso8601())
+            .isEqualTo("2025-02-10T00:00+08:00");
         assertThat(bedAvailableList.get(0).getEndDateIso8601()).isEqualTo("2025-03-01T00:00+08:00");
         assertThat(bedAvailableList.get(0).getBedDays()).isEqualTo(190);
 
@@ -86,7 +99,8 @@ public class BedUtilizationCalcTests extends TestsBase {
         );
         assertThat(bedAvailableList).isNotNull();
         assertThat(bedAvailableList.size()).isEqualTo(1);
-        assertThat(bedAvailableList.get(0).getStartDateIso8601()).isEqualTo("2025-03-01T00:00+08:00");
+        assertThat(bedAvailableList.get(0).getStartDateIso8601())
+            .isEqualTo("2025-03-01T00:00+08:00");
         assertThat(bedAvailableList.get(0).getEndDateIso8601()).isEqualTo("2025-04-01T00:00+08:00");
         assertThat(bedAvailableList.get(0).getBedDays()).isEqualTo(310);
 
@@ -95,7 +109,8 @@ public class BedUtilizationCalcTests extends TestsBase {
         );
         assertThat(bedAvailableList).isNotNull();
         assertThat(bedAvailableList.size()).isEqualTo(1);
-        assertThat(bedAvailableList.get(0).getStartDateIso8601()).isEqualTo("2025-04-01T00:00+08:00");
+        assertThat(bedAvailableList.get(0).getStartDateIso8601())
+            .isEqualTo("2025-04-01T00:00+08:00");
         assertThat(bedAvailableList.get(0).getEndDateIso8601()).isEqualTo("2025-05-01T00:00+08:00");
         assertThat(bedAvailableList.get(0).getBedDays()).isEqualTo(300);
 
@@ -104,7 +119,8 @@ public class BedUtilizationCalcTests extends TestsBase {
         );
         assertThat(bedAvailableList).isNotNull();
         assertThat(bedAvailableList.size()).isEqualTo(1);
-        assertThat(bedAvailableList.get(0).getStartDateIso8601()).isEqualTo("2025-05-01T00:00+08:00");
+        assertThat(bedAvailableList.get(0).getStartDateIso8601())
+            .isEqualTo("2025-05-01T00:00+08:00");
         assertThat(bedAvailableList.get(0).getEndDateIso8601()).isEqualTo("2025-06-01T00:00+08:00");
         assertThat(bedAvailableList.get(0).getBedDays()).isEqualTo(310);
 
@@ -113,10 +129,12 @@ public class BedUtilizationCalcTests extends TestsBase {
         );
         assertThat(bedAvailableList).isNotNull();
         assertThat(bedAvailableList.size()).isEqualTo(2);
-        assertThat(bedAvailableList.get(0).getStartDateIso8601()).isEqualTo("2025-06-01T00:00+08:00");
+        assertThat(bedAvailableList.get(0).getStartDateIso8601())
+            .isEqualTo("2025-06-01T00:00+08:00");
         assertThat(bedAvailableList.get(0).getEndDateIso8601()).isEqualTo("2025-06-20T00:00+08:00");
         assertThat(bedAvailableList.get(0).getBedDays()).isEqualTo(190);
-        assertThat(bedAvailableList.get(1).getStartDateIso8601()).isEqualTo("2025-06-20T00:00+08:00");
+        assertThat(bedAvailableList.get(1).getStartDateIso8601())
+            .isEqualTo("2025-06-20T00:00+08:00");
         assertThat(bedAvailableList.get(1).getEndDateIso8601()).isEqualTo("2025-07-01T00:00+08:00");
         assertThat(bedAvailableList.get(1).getBedDays()).isEqualTo(220);
 
@@ -125,10 +143,12 @@ public class BedUtilizationCalcTests extends TestsBase {
         );
         assertThat(bedAvailableList).isNotNull();
         assertThat(bedAvailableList.size()).isEqualTo(2);
-        assertThat(bedAvailableList.get(0).getStartDateIso8601()).isEqualTo("2025-07-01T00:00+08:00");
+        assertThat(bedAvailableList.get(0).getStartDateIso8601())
+            .isEqualTo("2025-07-01T00:00+08:00");
         assertThat(bedAvailableList.get(0).getEndDateIso8601()).isEqualTo("2025-07-04T00:00+08:00");
         assertThat(bedAvailableList.get(0).getBedDays()).isEqualTo(60);
-        assertThat(bedAvailableList.get(1).getStartDateIso8601()).isEqualTo("2025-07-04T00:00+08:00");
+        assertThat(bedAvailableList.get(1).getStartDateIso8601())
+            .isEqualTo("2025-07-04T00:00+08:00");
         assertThat(bedAvailableList.get(1).getEndDateIso8601()).isEqualTo("2025-07-10T00:00+08:00");
         assertThat(bedAvailableList.get(1).getBedDays()).isEqualTo(180);
 
@@ -154,7 +174,8 @@ public class BedUtilizationCalcTests extends TestsBase {
         );
         assertThat(bedAvailableList).isNotNull();
         assertThat(bedAvailableList.size()).isEqualTo(1);
-        assertThat(bedAvailableList.get(0).getStartDateIso8601()).isEqualTo("2025-02-10T00:00+08:00");
+        assertThat(bedAvailableList.get(0).getStartDateIso8601())
+            .isEqualTo("2025-02-10T00:00+08:00");
         assertThat(bedAvailableList.get(0).getEndDateIso8601()).isEqualTo("2025-03-01T00:00+08:00");
         assertThat(bedAvailableList.get(0).getBedDays()).isEqualTo(190);
     }
@@ -263,31 +284,36 @@ public class BedUtilizationCalcTests extends TestsBase {
         assertThat(usageList.size()).isEqualTo(5);
         assertThat(usageList.get(0).getDisplayBedNumber()).isEqualTo("dispBedNumber1901");
         assertThat(usageList.get(0).getPatientIcuName()).isEqualTo("icuName1901");
-        assertThat(usageList.get(0).getStartDateIso8601()).isEqualTo("2025-02-10T08:00+08:00");
+        assertThat(usageList.get(0).getStartDateIso8601())
+            .isEqualTo("2025-02-10T08:00+08:00");
         assertThat(usageList.get(0).getEndDateIso8601()).isEqualTo("2025-03-01T00:00+08:00");
         assertThat(usageList.get(0).getBedDays()).isEqualTo(19);
 
         assertThat(usageList.get(1).getDisplayBedNumber()).isEqualTo("dispBedNumber1902");
         assertThat(usageList.get(1).getPatientIcuName()).isEqualTo("icuName1902");
-        assertThat(usageList.get(1).getStartDateIso8601()).isEqualTo("2025-02-08T02:00+08:00");
+        assertThat(usageList.get(1).getStartDateIso8601())
+            .isEqualTo("2025-02-08T02:00+08:00");
         assertThat(usageList.get(1).getEndDateIso8601()).isEqualTo("2025-02-12T08:00+08:00");
         assertThat(usageList.get(1).getBedDays()).isEqualTo(4.3333335f);
 
         assertThat(usageList.get(2).getDisplayBedNumber()).isEqualTo("dispBedNumber1902");
         assertThat(usageList.get(2).getPatientIcuName()).isEqualTo("icuName1903");
-        assertThat(usageList.get(2).getStartDateIso8601()).isEqualTo("2025-02-12T10:00+08:00");
+        assertThat(usageList.get(2).getStartDateIso8601())
+            .isEqualTo("2025-02-12T10:00+08:00");
         assertThat(usageList.get(2).getEndDateIso8601()).isEqualTo("2025-02-12T12:00+08:00");
         assertThat(usageList.get(2).getBedDays()).isEqualTo(0.33333334f);
 
         assertThat(usageList.get(3).getDisplayBedNumber()).isEqualTo("dispBedNumber1902");
         assertThat(usageList.get(3).getPatientIcuName()).isEqualTo("icuName1904");
-        assertThat(usageList.get(3).getStartDateIso8601()).isEqualTo("2025-02-12T14:00+08:00");
+        assertThat(usageList.get(3).getStartDateIso8601())
+            .isEqualTo("2025-02-12T14:00+08:00");
         assertThat(usageList.get(3).getEndDateIso8601()).isEqualTo("2025-02-15T16:00+08:00");
         assertThat(usageList.get(3).getBedDays()).isEqualTo(3.3333333f);
 
         assertThat(usageList.get(4).getDisplayBedNumber()).isEqualTo("dispBedNumber1903");
         assertThat(usageList.get(4).getPatientIcuName()).isEqualTo("icuName1904");
-        assertThat(usageList.get(4).getStartDateIso8601()).isEqualTo("2025-02-15T16:00+08:00");
+        assertThat(usageList.get(4).getStartDateIso8601())
+            .isEqualTo("2025-02-15T16:00+08:00");
         assertThat(usageList.get(4).getEndDateIso8601()).isEqualTo("2025-03-01T00:00+08:00");
         assertThat(usageList.get(4).getBedDays()).isEqualTo(14.0f);
 
@@ -299,13 +325,15 @@ public class BedUtilizationCalcTests extends TestsBase {
         assertThat(usageList.size()).isEqualTo(2);
         assertThat(usageList.get(0).getDisplayBedNumber()).isEqualTo("dispBedNumber1901");
         assertThat(usageList.get(0).getPatientIcuName()).isEqualTo("icuName1901");
-        assertThat(usageList.get(0).getStartDateIso8601()).isEqualTo("2025-03-01T00:00+08:00");
+        assertThat(usageList.get(0).getStartDateIso8601())
+            .isEqualTo("2025-03-01T00:00+08:00");
         assertThat(usageList.get(0).getEndDateIso8601()).isEqualTo("2025-04-01T00:00+08:00");
         assertThat(usageList.get(0).getBedDays()).isEqualTo(31.0f);
 
         assertThat(usageList.get(1).getDisplayBedNumber()).isEqualTo("dispBedNumber1903");
         assertThat(usageList.get(1).getPatientIcuName()).isEqualTo("icuName1904");
-        assertThat(usageList.get(1).getStartDateIso8601()).isEqualTo("2025-03-01T00:00+08:00");
+        assertThat(usageList.get(1).getStartDateIso8601())
+            .isEqualTo("2025-03-01T00:00+08:00");
         assertThat(usageList.get(1).getEndDateIso8601()).isEqualTo("2025-04-01T00:00+08:00");
         assertThat(usageList.get(1).getBedDays()).isEqualTo(31.0f);
 
@@ -317,17 +345,136 @@ public class BedUtilizationCalcTests extends TestsBase {
         assertThat(usageList.size()).isEqualTo(2);
         assertThat(usageList.get(0).getDisplayBedNumber()).isEqualTo("dispBedNumber1901");
         assertThat(usageList.get(0).getPatientIcuName()).isEqualTo("icuName1901");
-        assertThat(usageList.get(0).getStartDateIso8601()).isEqualTo("2025-04-01T00:00+08:00");
+        assertThat(usageList.get(0).getStartDateIso8601())
+            .isEqualTo("2025-04-01T00:00+08:00");
         assertThat(usageList.get(0).getEndDateIso8601()).isEqualTo("2025-04-06T02:00+08:00");
         assertThat(usageList.get(0).getBedDays()).isEqualTo(6.0f);
 
         assertThat(usageList.get(1).getDisplayBedNumber()).isEqualTo("dispBedNumber1903");
         assertThat(usageList.get(1).getPatientIcuName()).isEqualTo("icuName1904");
-        assertThat(usageList.get(1).getStartDateIso8601()).isEqualTo("2025-04-01T00:00+08:00");
+        assertThat(usageList.get(1).getStartDateIso8601())
+            .isEqualTo("2025-04-01T00:00+08:00");
         assertThat(usageList.get(1).getEndDateIso8601()).isEqualTo("2025-05-01T00:00+08:00");
         assertThat(usageList.get(1).getBedDays()).isEqualTo(30.0f);
     }
 
+    @Test
+    @Transactional
+    void allocatesEachDateIndependentlyAndQueriesOncePerSourceAcrossMonths() {
+        LocalDateTime start = LocalDateTime.of(2025, 3, 1, 0, 0);
+        createBed(start);
+        List<PatientRecord> stays = List.of(
+            stay(start.plusDays(5), start.plusDays(5).plusHours(10)),
+            stay(start.plusHours(9), start.plusHours(10)),
+            stay(start.plusDays(2).plusHours(23), start.plusDays(3).plusNanos(1000)),
+            stay(start.plusDays(3).plusHours(7), start.plusDays(4).plusHours(9)),
+            stay(start.plusDays(4).plusHours(10), start.plusDays(5)),
+            stay(start.plusMonths(1).minusHours(1), start.plusMonths(1).plusHours(1))
+        );
+        em.flush();
+        em.clear();
+
+        Statistics sql = em.getEntityManagerFactory().unwrap(SessionFactory.class).getStatistics();
+        boolean enabled = sql.isStatisticsEnabled();
+        sql.setStatisticsEnabled(true);
+        try {
+            long before = sql.getPrepareStatementCount();
+            List<QcICUBedUtilizationRatioPB> months = bedUtilizationCalc.calcRates(
+                TEST_DEPT, stays, start, start.plusMonths(2), "UTC");
+            // 开放床位数、床号映射、患者换床记录各读一次。
+            assertThat(sql.getPrepareStatementCount() - before).isEqualTo(3);
+            assertThat(months).extracting(QcICUBedUtilizationRatioPB::getMonthIso8601)
+                .containsExactly("2025-03-01T00:00Z", "2025-04-01T00:00Z");
+            assertThat(months).extracting(QcICUBedUtilizationRatioPB::getTotalBedDays)
+                .containsExactly(31f, 30f);
+            assertThat(months).extracting(QcICUBedUtilizationRatioPB::getUsedBedDays)
+                .containsExactly(6f, 1f);
+            assertThat(months.getFirst().getUsageList()).extracting(QcICUBedUsagePB::getBedDays)
+                .containsExactly(1f, 1.5f, 1f, 0.5f, 1f, 1f);
+
+            List<QcICUBedUtilizationRatioPB> summary = bedUtilizationCalc.calcRates(
+                TEST_DEPT, stays, start, start.plusMonths(2), "UTC",
+                IcuQcBedSharedDayModePB.ICU_QC_BED_SHARED_DAY_MODE_FRACTION, false);
+            assertThat(sql.getPrepareStatementCount() - before).isEqualTo(6);
+            assertThat(summary).isEqualTo(months.stream().map(month ->
+                month.toBuilder().clearAvailable().clearUsage().build()).toList());
+
+            List<QcICUBedUtilizationRatioPB> full = bedUtilizationCalc.calcRates(
+                TEST_DEPT, stays, start, start.plusMonths(1), "UTC",
+                IcuQcBedSharedDayModePB.ICU_QC_BED_SHARED_DAY_MODE_FULL);
+            assertThat(sql.getPrepareStatementCount() - before).isEqualTo(9);
+            assertThat(full.getFirst().getUsageList()).extracting(QcICUBedUsagePB::getBedDays)
+                .containsExactly(1f, 2f, 2f, 1f, 1f, 1f);
+            List<QcICUBedUtilizationRatioPB> fullSummary = bedUtilizationCalc.calcRates(
+                TEST_DEPT, stays, start, start.plusMonths(1), "UTC",
+                IcuQcBedSharedDayModePB.ICU_QC_BED_SHARED_DAY_MODE_FULL, false);
+            assertThat(fullSummary.getFirst()).isEqualTo(
+                full.getFirst().toBuilder().clearAvailable().clearUsage().build());
+        } finally {
+            sql.setStatisticsEnabled(enabled);
+        }
+    }
+
+    @Test
+    @Transactional
+    void chargesReturningPatientOnlyOncePerBedAndDate() {
+        LocalDateTime start = LocalDateTime.of(2025, 3, 1, 0, 0);
+        createBed(start);
+        PatientRecord first = stay(start, start.plusDays(1));
+        PatientRecord second = stay(start.plusHours(8), start.plusHours(12));
+        patientBedHistoryRepo.save(PatientBedHistory.builder().patientId(first.getId())
+            .displayBedNumber("01").switchType(PatientEnums.SWITCH_TYPE_READMISSION_DISCHARGE)
+            .switchTime(start.plusHours(8)).build());
+        patientBedHistoryRepo.save(PatientBedHistory.builder().patientId(first.getId())
+            .switchType(PatientEnums.SWITCH_TYPE_READMISSION_ADMIT)
+            .switchTime(start.plusHours(12)).build());
+
+        List<QcICUBedUsagePB> rows = bedUtilizationCalc.calcBedUsage(
+            TEST_DEPT, List.of(first, second), start, start.plusDays(1), "UTC").get(start);
+        assertThat(rows).extracting(QcICUBedUsagePB::getPatientId)
+            .containsExactly(first.getId(), second.getId(), first.getId());
+        assertThat(rows).extracting(QcICUBedUsagePB::getBedDays).containsExactly(0.5f, 0.5f, 0f);
+        assertThat(rows).extracting(QcICUBedUsagePB::getException).containsOnly("");
+    }
+
+    @Test
+    @Transactional
+    void usesLocalDatesForShortDayAndFlagsRealOverlap() {
+        String zone = "America/New_York";
+        LocalDateTime start = TimeUtils.fromIso8601String("2025-03-09T00:00-05:00", "UTC");
+        LocalDateTime end = TimeUtils.fromIso8601String("2025-03-10T00:00-04:00", "UTC");
+        createBed(start);
+        List<PatientRecord> patients = List.of(
+            stay(start, end), stay(start.plusHours(1), start.plusHours(2)));
+        QcICUBedUtilizationRatioPB month = bedUtilizationCalc.calcRates(
+            TEST_DEPT, patients, start, end, zone).getFirst();
+        assertThat(month.getUsedBedDays()).isEqualTo(1f);
+        assertThat(month.getTotalBedDays()).isEqualTo(1f);
+        assertThat(month.getUsage(0).getEndDateIso8601()).isEqualTo("2025-03-10T00:00-04:00");
+        assertThat(month.getUsage(1).getException()).isEqualTo("和前面时间有重叠");
+    }
+
+    private void createBed(LocalDateTime start) {
+        bedConfigRepo.save(BedConfig.builder().departmentId(TEST_DEPT)
+            .hisBedNumber("H01").deviceBedNumber("D01").displayBedNumber("01")
+            .bedType(PatientEnums.BED_TYPE_FIXED).isDeleted(false).build());
+        bedCountRepo.save(BedCount.builder().deptId(TEST_DEPT).bedCount(1)
+            .effectiveTime(start).isDeleted(false).build());
+    }
+
+    private PatientRecord stay(LocalDateTime start, LocalDateTime end) {
+        PatientRecord patient = new PatientRecord();
+        patient.setDeptId(TEST_DEPT);
+        patient.setHisMrn("test-" + start);
+        patient.setHisBedNumber("H01");
+        patient.setAdmissionTime(start);
+        patient.setDischargeTime(end);
+        patient.setAdmissionStatus(PatientEnums.ADMISSION_STATUS_DISCHARGED);
+        return patientRecordRepo.save(patient);
+    }
+
+    private static final String TEST_DEPT = "qc-bed-days";
+    @Autowired private EntityManager em;
     private final String deptId;
 
     private final BedUtilizationCalc bedUtilizationCalc;
