@@ -376,6 +376,32 @@ class MenuServiceTests {
         verify(store, never()).saveMenuConfigPB(anyString(), any(), anyString());
     }
 
+    @Test
+    void fillsMissingQualitySettingsAfterMenuSettingsAndKeepsExplicitUnassignment() {
+        MenuItem menu = MenuItem.newBuilder().setFunctionId(46)
+            .setName("菜单配置").setGroupId(16).build();
+        MenuItem quality = MenuItem.newBuilder().setFunctionId(55)
+            .setName("质控配置").setGroupId(16).build();
+        Config defaults = protoConfig.getConfig();
+        MenuGroup settings = MenuGroup.newBuilder().setGroupId(16).setIsLeafGroup(true)
+            .addItems(menu).addItems(quality).build();
+        when(protoConfig.getConfig()).thenReturn(defaults.toBuilder()
+            .setUser(defaults.getUser().toBuilder()
+                .setMenu(Menu.newBuilder().addGroup(settings))).build());
+        MenuMeta configured = new MenuMeta(protoConfig);
+        MenuService service = new MenuService(
+            protoConfig, configured, store, reader, userQuery, lockExecutor);
+        MenuConfigPB initial = configured.getConfig().toBuilder().setDeptId(DEPT).build();
+        when(store.getMenuConfigPB(DEPT)).thenReturn(
+            initial.toBuilder().removeMenuItem(1).build(),
+            initial.toBuilder().setMenuItem(1, quality.toBuilder().setGroupId(-1)).build());
+
+        assertThat(service.getMenuGroups(DEPT).get(0).getItemsList())
+            .containsExactly(menu, quality);
+        assertThat(service.getMenuGroups(DEPT).get(0).getItemsList()).containsExactly(menu);
+        assertThat(savedConfig()).isEqualTo(initial);
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {-1, 0})
     void unassignedBuiltinItemsCannotBeRenamed(int groupId) {

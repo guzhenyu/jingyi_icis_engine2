@@ -25,6 +25,8 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationO
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.MedicalOrderTypeNamePB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOrderConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisPatient.PatientEnumsPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.IcuQcConfigPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.QcItemPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisText.Text;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisUser.MenuItem;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisUser.MenuPermissionPB;
@@ -266,6 +268,26 @@ class ConfigPbtxtTests {
     }
 
     @Test
+    void qualityControlDefaultsHaveUniqueCodesAndDescribeLocalTrials() throws Exception {
+        IcuQcConfigPB.Builder config = IcuQcConfigPB.newBuilder();
+        Resource file = new ClassPathResource("config/pbtxt/icis_qc_config.pb.txt");
+        try (InputStream input = file.getInputStream()) {
+            TextFormat.getParser().merge(new InputStreamReader(input, StandardCharsets.UTF_8),
+                config);
+        }
+        assertThat(config.getItemList()).hasSize(19)
+            .extracting(QcItemPB::getCode).doesNotHaveDuplicates();
+        assertThat(config.getItemList()).allSatisfy(item -> {
+            assertThat(item.getName()).isNotBlank();
+            assertThat(item.getCalcFormula()).isNotBlank();
+        });
+        assertThat(config.getItem(12).getCalcFormula()).contains("计划拔管");
+        assertThat(config.getItem(15).getCalcFormula()).contains("首次确诊候选");
+        assertThat(config.getItem(16).getCalcFormula()).contains("首次确诊候选");
+        assertThat(config.getItem(18).getCalcFormula()).contains("开嘱率", "启动率");
+    }
+
+    @Test
     void shouldParseExtractedUserConfigs() throws Exception {
         for (String path : new String[] {
             "config/pbtxt/common_user.pb.txt",
@@ -283,9 +305,11 @@ class ConfigPbtxtTests {
                 .filter(group -> group.getGroupId() == 16).findFirst().orElseThrow()
                 .getItemsList();
             assertThat(settings).as(path).extracting(MenuItem::getFunctionId)
-                .startsWith(29, 53, 52, 54, 30).doesNotContain(45).doesNotHaveDuplicates();
+                .startsWith(29, 53, 52, 54, 30).endsWith(46, 55)
+                .doesNotContain(45).doesNotHaveDuplicates();
             assertThat(settings).as(path).extracting(MenuItem::getName)
-                .startsWith("基础功能配置", "观察记录配置", "医嘱配置", "检验与血气配置", "字典配置");
+                .startsWith("基础功能配置", "观察记录配置", "医嘱配置", "检验与血气配置", "字典配置")
+                .endsWith("菜单配置", "质控配置");
             assertThat(builder.getMenuPermissionList()).as(path)
                 .filteredOn(permission -> permission.getMenuGroupId() == 16)
                 .extracting(MenuPermissionPB::getPermissionId).containsExactly(6);

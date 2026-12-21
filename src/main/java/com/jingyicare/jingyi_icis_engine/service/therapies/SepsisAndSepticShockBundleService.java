@@ -37,7 +37,7 @@ import com.jingyicare.jingyi_icis_engine.service.lis.LisMapper;
 import com.jingyicare.jingyi_icis_engine.service.lis.LisMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.lis.PatientLisReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
-import com.jingyicare.jingyi_icis_engine.service.settings.IcuQcConfigService;
+import com.jingyicare.jingyi_icis_engine.service.settings.qcs.IcuQcConfigReader;
 import com.jingyicare.jingyi_icis_engine.service.users.UserQuery;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
@@ -56,7 +56,7 @@ public class SepsisAndSepticShockBundleService {
 
     public SepsisAndSepticShockBundleService(
         ConfigProtoService protoService,
-        IcuQcConfigService icuQcConfigService,
+        IcuQcConfigReader icuQcConfigReader,
         UserQuery userQuery,
         PatientReader patientReader,
         PatientRecordRepository patientRecordRepo,
@@ -69,7 +69,7 @@ public class SepsisAndSepticShockBundleService {
         SepsisAndSepticShockBundleRepository bundleRepo
     ) {
         this.protoService = protoService;
-        this.icuQcConfigService = icuQcConfigService;
+        this.icuQcConfigReader = icuQcConfigReader;
         this.userQuery = userQuery;
         this.patientReader = patientReader;
         this.patientRecordRepo = patientRecordRepo;
@@ -417,7 +417,7 @@ public class SepsisAndSepticShockBundleService {
     private SepsisSepticShockDiagnosisConfigPB getDiagnosisConfig() {
         if (diagnosisConfigOverrideForTest != null) return diagnosisConfigOverrideForTest;
 
-        IcuQcConfigPB config = icuQcConfigService.getIcuQcConfigPb();
+        IcuQcConfigPB config = icuQcConfigReader.getIcuQcConfigPb();
         if (config != null && config.hasSepsisSepticShockDiagnosis()) {
             return config.getSepsisSepticShockDiagnosis();
         }
@@ -1181,7 +1181,7 @@ public class SepsisAndSepticShockBundleService {
     private record ParsedLactate(boolean parsed, double value) {}
 
     private final ConfigProtoService protoService;
-    private final IcuQcConfigService icuQcConfigService;
+    private final IcuQcConfigReader icuQcConfigReader;
     private final UserQuery userQuery;
     private final PatientReader patientReader;
     private final PatientRecordRepository patientRecordRepo;

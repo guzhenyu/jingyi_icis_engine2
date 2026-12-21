@@ -27,6 +27,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingOrder.NursingOr
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingRecord.NursingRecordSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingScore.ScoreSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisPatient.DisplayFieldSettingsPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.IcuQcConfigPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSettings.AppGeneralSettingsPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSettings.DeptArchiveSettings;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSettings.DeptDiseaseRegistrySettingsPB;
@@ -75,6 +76,7 @@ public class SettingsStore {
     public static final int GET_NURSING_ORDER_SETTINGS =
         SystemSettingFunctionId.GET_NURSING_ORDER_SETTINGS_VALUE;
     public static final int GET_BGA_SYNC_SOURCE = SystemSettingFunctionId.GET_BGA_SYNC_SOURCE_VALUE;
+    public static final int GET_IQC_CONFIG = SystemSettingFunctionId.GET_IQC_CONFIG_VALUE;
     public static final int GET_LIS_VOIDED_STATUS =
         SystemSettingFunctionId.GET_LIS_VOIDED_STATUS_VALUE;
     public static final int GET_DEPT_DISEASE_REGISTRY_SETTINGS =
@@ -352,6 +354,20 @@ public class SettingsStore {
         }
         saveSystemSettings(SystemSettingFunctionId.GET_LIS_VOIDED_STATUS,
             ProtoUtils.encodeLisVoidedStatus(settings), modifiedBy);
+    }
+
+    /** 空串可解码为零长度消息，调用方按用途区分空消息和缺少配置行。 */
+    public IcuQcConfigPB getIcuQcConfigPB() {
+        SystemSettings row = systemSettingsRepo.findById(GET_IQC_CONFIG).orElse(null);
+        if (row == null) return null;
+        IcuQcConfigPB value = ProtoUtils.decodeIcuQcConfig(row.getSettingsPb());
+        if (value == null) throw new DecodeException(null, GET_IQC_CONFIG);
+        return value;
+    }
+
+    public void saveIcuQcConfigPB(IcuQcConfigPB settings, String modifiedBy) {
+        saveSystemSettings(SystemSettingFunctionId.GET_IQC_CONFIG,
+            ProtoUtils.encodeIcuQcConfig(settings), modifiedBy);
     }
 
     public String getLogoB64() {

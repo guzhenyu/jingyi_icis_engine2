@@ -231,6 +231,14 @@
                 function_id: 43
                 name: "床位配置"
             }
+            items {
+                function_id: 46
+                name: "菜单配置"
+            }
+            items {
+                function_id: 55
+                name: "质控配置"
+            }
         }
     }
     permission {
