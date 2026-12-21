@@ -171,7 +171,7 @@ public class IcuQcReportService {
                 return error(errors.values().iterator().next());
             }
             if (scores) {
-                calculateDoctorScores(records, facts, config, /* OUT */ results);
+                calculateDoctorScores(facts, config, /* OUT */ results);
             }
             List<PatientRecord> patients = records.stream()
                 .filter(p -> !PatientEnums.ADMISSION_STATUS_DISCHARGED.equals(
@@ -200,7 +200,7 @@ public class IcuQcReportService {
                 }
             }
             if (results.get(PAIN) != null || results.get(SEDATION) != null) {
-                calculateNursing(patients, facts, config, /* OUT */ results);
+                calculateNursing(facts, config, /* OUT */ results);
             }
             CohortCalc.calculate(facts, config, results);
             ExtubationCalc.calculate(facts, config, now, results);
@@ -231,7 +231,7 @@ public class IcuQcReportService {
         }
     }
 
-    private void calculateDoctorScores(List<PatientRecord> patients, List<QcPatientFacts> facts,
+    private void calculateDoctorScores(List<QcPatientFacts> facts,
         IcuQcConfigPB config, /* OUT */ Map<QcMetric, QcSeries> results) {
         Map<Long, List<ApacheScore>> apache = new HashMap<>();
         Map<Long, List<VteExecution>> vte = new HashMap<>();
@@ -240,22 +240,22 @@ public class IcuQcReportService {
             vte.put(patient.patient().getId(), patient.vte());
         }
         if (results.get(APACHE) != null || results.get(SMR) != null) {
-            Map<Long, ApacheScore> first = PatientMetricCalc.firstScores(patients, apache);
+            Map<Long, ApacheScore> first = PatientMetricCalc.firstScores(facts, apache);
             if (results.get(APACHE) != null) {
-                PatientMetricCalc.apache(patients, first,
+                PatientMetricCalc.apache(facts, first,
                     config.getApache2Over15AdmissionRate().getCountByAdmissionTime(),
                     /* OUT */ results.get(APACHE));
             }
             if (results.get(SMR) != null) {
-                PatientMetricCalc.mortality(patients, first, /* OUT */ results.get(SMR));
+                PatientMetricCalc.mortality(facts, first, /* OUT */ results.get(SMR));
             }
         }
         if (results.get(DVT) != null) {
-            PatientMetricCalc.dvt(patients, vte, /* OUT */ results.get(DVT));
+            PatientMetricCalc.dvt(facts, vte, /* OUT */ results.get(DVT));
         }
     }
 
-    private void calculateNursing(List<PatientRecord> patients, List<QcPatientFacts> facts,
+    private void calculateNursing(List<QcPatientFacts> facts,
         IcuQcConfigPB config, /* OUT */ Map<QcMetric, QcSeries> results) {
         Set<String> pain = Set.copyOf(config.getPainScoreGroupCodeList());
         Set<String> sedation = Set.copyOf(config.getSedationScoreGroupCodeList());
@@ -272,10 +272,10 @@ public class IcuQcReportService {
             }
         }
         if (results.get(PAIN) != null) {
-            PatientMetricCalc.nursing(patients, painScores, /* OUT */ results.get(PAIN));
+            PatientMetricCalc.nursing(facts, painScores, /* OUT */ results.get(PAIN));
         }
         if (results.get(SEDATION) != null) {
-            PatientMetricCalc.nursing(patients, sedationScores,
+            PatientMetricCalc.nursing(facts, sedationScores,
                 /* OUT */ results.get(SEDATION));
         }
     }
