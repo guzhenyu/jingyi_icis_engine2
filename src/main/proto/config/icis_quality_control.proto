@@ -2,34 +2,6 @@ syntax = "proto3";
 
 package com.jingyicare.jingyi_icis_engine.proto.config;
 
-message QcHeaderPB {
-    string title = 1;  // 表头标题
-    string key = 2;    // 对应的键值
-}
-
-// 对应于typescript的索引签名
-// export interface QcRowPB {
-//     data: { [key: string]: string }; // 行数据，键值对形式
-// }
-message QcRowPB {
-    map<string, string> data = 1;  // 行数据，键值对形式
-}
-
-message QcTablePB {
-    string title = 1;  // 表格标题
-    repeated QcHeaderPB header = 2;  // 表头
-    repeated QcRowPB row = 3;        // 行数据
-}
-
-message QcMonthDataPB {
-    string month_iso8601 = 1;  // 月份，ISO 8601 格式
-    float numerator = 2;  // 分子
-    float denominator = 3;  // 分母
-    string unit = 4;  // 质控单位
-    QcTablePB numerator_tbl = 5;  // 分子表格
-    QcTablePB denominator_tbl = 6;  // 分母表格
-}
-
 /*****************************************************************************
  * ICU 床位使用率
  **/
@@ -61,66 +33,6 @@ message QcICUBedUtilizationRatioPB {
     repeated QcICUBedUsagePB usage = 4;  // 床位使用情况
     repeated QcICUBedAvailablePB available = 5;  // 床位可用情况
 }
-
-/*****************************************************************************
- * ICU 医生床位比、护士床位比
- **/
-message QcICUAccountPB {
-    int64 employee_id = 1;
-    string account_id = 2;
-    string account_name = 3;
-    string primary_role_name = 4;
-    string start_date_iso8601 = 5;
-    string end_date_iso8601 = 6;
-}
-
-message QcICUAccountBedRatioPB {
-    string month_iso8601 = 1;  // 月份，ISO 8601 格式
-    int32 bed_cnt = 2;
-    int32 acct_cnt = 3;
-    repeated QcICUAccountPB account = 4;
-}
-
-/*****************************************************************************
- * 病人统计
- **/
-message QcPatientInfoPB {
-    // 病人基本信息
-    int64 patient_id = 1;
-    string his_mrn = 2;
-    string patient_name = 3;  // 病人姓名
-    string admission_time_iso8601 = 4;
-    string discharge_time_iso8601 = 5;
-
-    // 统计信息
-
-    // 如果一个月内，同一个病人多次48h内出入科，那么这些出入科记录中:
-    // - 第一次的is_in_numerator为true，其他is_in_numerator为false
-    // - 所有的shown_in_numerator为true
-    bool is_in_numerator = 6;
-    bool shown_in_numerator = 7;  
-
-    string numerator_notes = 8;
-    string numerator_time_iso8601 = 9;
-    float numerator_value = 10;  // 计算标化病死率时，该项为该病人的病死率
-    int32 apache2_score = 11;
-    bool is_dead = 12;  // 是否死亡
-
-    bool is_in_denominator = 13;
-    string denominator_time_iso8601 = 14;
-    float predicted_mortality_rate = 15;
-}
-
-message QcPatientStatsPB {
-    string month_iso8601 = 1;  // 月份，ISO 8601 格式
-    float numerator = 2;
-    float denominator = 3;
-    repeated QcPatientInfoPB info = 4;
-}
-
-/*****************************************************************************
- * 质控项汇总描述
- **/
 
 message QcItemPB {
     string code = 1;  // 质控项代码
@@ -262,6 +174,7 @@ message IcuQcPatientPB {
     string admission_types = 8;
     bool is_dead = 9;
     string death_time_iso8601 = 10;
+    string dept_id = 11;  // 按需明细标识所属 ICU，避免跨科同名床号混淆
 }
 
 message IcuQcPatientMetricDetailPB {
@@ -330,6 +243,7 @@ message IcuQcBedUsagePB {
     string end_time_iso8601 = 5;
     double bed_days = 6;
     string exception = 7;
+    string dept_id = 8;  // 按需明细标识所属 ICU，避免跨科同名床号混淆
 }
 
 message IcuQcBedAvailablePB {
@@ -337,6 +251,7 @@ message IcuQcBedAvailablePB {
     string end_time_iso8601 = 2;
     int32 bed_count = 3;
     double bed_days = 4;
+    string dept_id = 5;  // 按需明细标识所属 ICU，避免跨科同名床号混淆
 }
 
 message IcuQcBedUtilizationItemPB {
@@ -422,4 +337,26 @@ message IcuQcReadmissionWithin48hRatePB {
     IcuQcIdPB id = 1;
     repeated IcuQcPatientMetricItemPB month_item = 2;
     IcuQcPatientMetricItemPB total_item = 3;
+}
+
+// 统计能力与数值分离。院内观察值未经医院核验，不能直接作为国家报送值。
+enum IcuQcStatusPB {
+    ICU_QC_UNSPECIFIED = 0;
+    ICU_QC_LOCAL = 1;
+    ICU_QC_UNAVAILABLE = 2;
+    ICU_QC_MISSING_CONFIG = 3;
+    ICU_QC_INVALID_DATA = 4;
+}
+
+message IcuQcMetricSummaryPB {
+    string code = 1;
+    string standard_code = 2;
+    string name = 3;
+    string description = 4;
+    string calc_formula = 5;
+    IcuQcValueKindPB value_kind = 6;
+    IcuQcStatusPB status = 7;
+    string note = 8;  // 口径限制、缺失证据或错误原因
+    repeated IcuQcMetricItemPB month = 9;
+    IcuQcMetricItemPB total = 10;  // 独立计算，不累加各月
 }

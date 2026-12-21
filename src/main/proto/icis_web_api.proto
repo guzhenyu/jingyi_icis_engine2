@@ -5375,6 +5375,26 @@ message GetGenericIcuQcResp {
     config.IcuQcGenericPB enteral_nutrition_within_48h_rate = 20;
 }
 
+// POST /api/nhcqc/geticuqcsummary，入参 GetGenericIcuQcReq。
+// 支持医院时区 YYYY-MM 月初或带时区的 ISO 时间，结束时间不含。
+message GetIcuQcSummaryResp {
+    shared.ReturnCode rt = 1;
+    repeated config.IcuQcMetricSummaryPB metric = 2;
+}
+
+// POST /api/nhcqc/geticuqcdetail，入参 GetGenericIcuQcReq。
+// 必填单个 item_code，原样传入总览中选定的统计起止时刻。
+message GetIcuQcDetailResp {
+    shared.ReturnCode rt = 1;
+    string code = 2;
+    config.IcuQcMetricItemPB value = 3;
+    repeated config.IcuQcPatientMetricDetailPB patient = 4;
+    repeated config.IcuQcSepticShockBundleCompletionRateDetailPB bundle = 5;
+    repeated config.IcuQcBedUsagePB usage = 6;
+    repeated config.IcuQcBedAvailablePB available = 7;
+    repeated config.IcuQcStaffRoleItemPB staff = 8;
+}
+
 /******************************************************************************
  * /api/therapy/
  **/

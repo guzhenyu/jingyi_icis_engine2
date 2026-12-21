@@ -1,1116 +1,398 @@
 package com.jingyicare.jingyi_icis_engine.service.qcs;
 
+import static com.jingyicare.jingyi_icis_engine.service.qcs.QcMetric.*;
+
+import java.time.DateTimeException;
 import java.time.LocalDateTime;
-import java.util.*;
+import java.time.YearMonth;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
-import com.jingyicare.jingyi_icis_engine.entity.patients.*;
-import com.jingyicare.jingyi_icis_engine.entity.scores.*;
-import com.jingyicare.jingyi_icis_engine.entity.users.*;
+import com.jingyicare.jingyi_icis_engine.entity.patients.BedConfig;
+import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
+import com.jingyicare.jingyi_icis_engine.entity.scores.PatientScore;
+import com.jingyicare.jingyi_icis_engine.entity.users.Department;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSepticShock.*;
-import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.*;
-import com.jingyicare.jingyi_icis_engine.repository.patients.*;
-import com.jingyicare.jingyi_icis_engine.repository.scores.*;
-import com.jingyicare.jingyi_icis_engine.repository.users.*;
+import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
+import com.jingyicare.jingyi_icis_engine.repository.scores.PatientScoreRepository;
+import com.jingyicare.jingyi_icis_engine.repository.users.DepartmentRepository;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreQcReader;
 import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreQcReader.ApacheScore;
-import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreQcReader.VteExecution;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientService;
-import com.jingyicare.jingyi_icis_engine.service.patients.bed.BedMetaReader;
-import com.jingyicare.jingyi_icis_engine.service.patients.write.PatientRecordMapper;
+import com.jingyicare.jingyi_icis_engine.service.qcs.QcSeries.Mode;
 import com.jingyicare.jingyi_icis_engine.service.settings.IcuQcConfigService;
 import com.jingyicare.jingyi_icis_engine.service.therapies.SepsisAndSepticShockBundleService;
-import com.jingyicare.jingyi_icis_engine.utils.*;
+import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
+import com.jingyicare.jingyi_icis_engine.utils.ReturnCodeUtils;
+import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 @Service
 @Slf4j
+@Transactional(readOnly = true)
 public class GenericIcuQcService {
-    public GenericIcuQcService(
-        @Autowired ConfigProtoService protoService,
-        @Autowired IcuQcConfigService icuQcConfigService,
-        @Autowired PatientService patientService,
-        @Autowired PatientReader patientReader,
-        @Autowired SepsisAndSepticShockBundleService sepsisAndSepticShockBundleService,
-        @Autowired BedUtilizationCalc bedUtilizationCalc,
-        @Autowired DepartmentRepository deptRepo,
-        @Autowired DepartmentAccountRepository deptAcctRepo,
-        @Autowired AccountRepository accountRepo,
-        @Autowired RbacRoleRepository roleRepo,
-        @Autowired BedMetaReader bedMetaReader,
-        @Autowired DoctorScoreQcReader doctorScores,
-        @Autowired PatientScoreRepository patientScoreRepo
-    ) {
-        this.zoneId = protoService.getConfig().getZoneId();
-        this.statusMsgList = protoService.getConfig().getText().getStatusCodeMsgList();
-        this.icuQcConfigService = icuQcConfigService;
-        refreshQcConfig();
+    public GenericIcuQcService(ConfigProtoService proto, IcuQcConfigService settings,
+        PatientService patientService, PatientReader reader,
+        SepsisAndSepticShockBundleService bundles, BedUtilizationCalc beds,
+        DepartmentRepository departments, StaffBedCalc staff, DoctorScoreQcReader doctorScores,
+        PatientScoreRepository nursingScores, ReadmissionCalc readmissions) {
+        this.zone = proto.getConfig().getZoneId();
+        this.messages = proto.getConfig().getText().getStatusCodeMsgList();
+        this.settings = settings;
         this.patientService = patientService;
-        this.patientReader = patientReader;
-        this.sepsisAndSepticShockBundleService = sepsisAndSepticShockBundleService;
-        this.bedUtilizationCalc = bedUtilizationCalc;
-        this.deptRepo = deptRepo;
-        this.deptAcctRepo = deptAcctRepo;
-        this.accountRepo = accountRepo;
-        this.roleRepo = roleRepo;
-        this.bedMetaReader = bedMetaReader;
+        this.reader = reader;
+        this.bundles = bundles;
+        this.beds = beds;
+        this.departments = departments;
+        this.staff = staff;
         this.doctorScores = doctorScores;
-        this.patientScoreRepo = patientScoreRepo;
+        this.nursingScores = nursingScores;
+        this.readmissions = readmissions;
     }
 
-    @Transactional(readOnly = true)
-    public GetGenericIcuQcResp getGenericIcuQc(String reqJson) {
-        refreshQcConfig();
+    public GetGenericIcuQcResp getGenericIcuQc(String json) {
+        Report report = query(json, Mode.LEGACY);
+        return LegacyQcMapper.toLegacyPB(report.rt(), report.config(), report.results());
+    }
 
-        final GetGenericIcuQcReq req;
+    public GetIcuQcSummaryResp getIcuQcSummary(String json) {
+        Report report = query(json, Mode.SUMMARY);
+        GetIcuQcSummaryResp.Builder response = GetIcuQcSummaryResp.newBuilder().setRt(report.rt());
+        Map<String, QcItemPB> items = new HashMap<>();
+        for (QcItemPB item : report.config().getItemList()) items.putIfAbsent(item.getCode(), item);
+        report.results().forEach((metric, series) -> response.addMetric(QcMapper.toSummaryPB(
+            metric, items.getOrDefault(metric.code, QcItemPB.getDefaultInstance()),
+            report.config(), series, report.errors().get(metric))));
+        return response.build();
+    }
+
+    public GetIcuQcDetailResp getIcuQcDetail(String json) {
+        Report report = query(json, Mode.DETAIL);
+        if (report.results().isEmpty()) {
+            return GetIcuQcDetailResp.newBuilder().setRt(report.rt()).build();
+        }
+        Map.Entry<QcMetric, QcSeries> entry = report.results().entrySet().iterator().next();
+        return QcMapper.toDetailPB(report.rt(), entry.getKey(), entry.getValue().total());
+    }
+
+    private Report query(String json, Mode mode) {
+        GetGenericIcuQcReq req;
         try {
-            req = ProtoUtils.parseJsonToProto(reqJson, GetGenericIcuQcReq.newBuilder());
+            req = ProtoUtils.parseJsonToProto(json, GetGenericIcuQcReq.newBuilder());
         } catch (Exception e) {
-            log.error("Failed to parse getGenericIcuQc request json: {}", e.getMessage(), e);
-            return errorResp(StatusCode.PARSE_JSON_FAILED);
+            return error(StatusCode.PARSE_JSON_FAILED);
         }
-
-        LocalDateTime queryStartUtc = TimeUtils.fromIso8601String(req.getQueryStartIso8601(), "UTC");
-        LocalDateTime queryEndUtc = TimeUtils.fromIso8601String(req.getQueryEndIso8601(), "UTC");
-        if (queryStartUtc == null || queryEndUtc == null) {
-            return errorResp(StatusCode.INVALID_TIME_FORMAT);
+        boolean legacy = mode == Mode.LEGACY;
+        LocalDateTime start = parseTime(req.getQueryStartIso8601(), mode);
+        LocalDateTime end = parseTime(req.getQueryEndIso8601(), mode);
+        if (start == null || end == null) return error(StatusCode.INVALID_TIME_FORMAT);
+        LocalDateTime now = TimeUtils.roundToMicros(TimeUtils.getNowUtc());
+        if (end.isAfter(now)) end = now;
+        if (!end.isAfter(start) || start.isBefore(TimeUtils.getMin())) {
+            return error(StatusCode.INVALID_TIME_RANGE);
         }
-        if (!queryEndUtc.isAfter(queryStartUtc)) {
-            return errorResp(StatusCode.INVALID_TIME_RANGE);
+        if (mode == Mode.DETAIL && req.getItemCodeCount() != 1) {
+            return error(StatusCode.INVALID_QC_ITEM_CODE);
         }
-        LocalDateTime nowUtc = TimeUtils.getNowUtc();
-        if (queryEndUtc.isAfter(nowUtc)) queryEndUtc = nowUtc;
-        if (!queryEndUtc.isAfter(queryStartUtc)) {
-            return errorResp(StatusCode.INVALID_TIME_RANGE);
+        Set<String> codes = new HashSet<>(req.getItemCodeList());
+        if (legacy) codes.removeIf(String::isBlank);
+        boolean all = codes.isEmpty();
+
+        IcuQcConfigPB config = legacy ? settings.getIcuQcConfigPb()
+            : settings.getReportConfig().orElse(null);
+        if (config == null) return error("质控配置损坏，请先核对系统设置");
+        List<String> depts = departments(req.getDeptId(), config);
+        if (depts.isEmpty()) return error(StatusCode.DEPARTMENT_NOT_FOUND);
+
+        // 局部快照贯穿一次查询。未接入项仅有目录，不读取任何患者数据。
+        Map<QcMetric, QcSeries> results = new LinkedHashMap<>();
+        for (QcMetric metric : QcMetric.values()) {
+            if (!all && !codes.remove(metric.code)) continue;
+            boolean ready = legacy ? metric.implemented
+                : metric.status(config) == IcuQcStatusPB.ICU_QC_LOCAL;
+            if (!ready && mode == Mode.DETAIL) return error(StatusCode.INVALID_QC_ITEM_CODE);
+            results.put(metric, ready
+                ? new QcSeries(start, end, zone, mode)
+                : null);
         }
-
-        DeptScope deptScope = resolveDeptScope(req.getDeptId());
-        if (deptScope.errorStatus != null) return errorResp(deptScope.errorStatus);
-
-        Set<String> requestedCodes = req.getItemCodeList().stream()
-            .filter(code -> !StrUtils.isBlank(code))
-            .collect(Collectors.toSet());
-        List<PeriodSegment> monthSegments = splitByLocalMonth(queryStartUtc, queryEndUtc);
-        boolean needsApache = shouldCalculate(requestedCodes,
-            Consts.ICU_4_APACHE2_OVER15_ADMISSION_RATE) || shouldCalculate(requestedCodes,
-            Consts.ICU_11_STANDARDIZED_MORTALITY_RATIO);
-        boolean needsVte = shouldCalculate(requestedCodes, Consts.ICU_7_DVT_PREVENTION_RATE);
-
-        // 患者查询使用出科时间 > 起点。医生评分包含出科时刻，预取时按数据库精度多取一微秒。
-        LocalDateTime lookupStart = needsApache || needsVte
-            ? queryStartUtc.minusNanos(1_000) : queryStartUtc;
-        Map<String, List<PatientRecord>> patientsByDept = loadPatientsByDept(
-            deptScope.deptIds, lookupStart, queryEndUtc);
-        List<PatientRecord> scorePatients = patientsByDept.values().stream()
-            .flatMap(Collection::stream)
-            .sorted(Comparator.comparing(PatientRecord::getAdmissionTime,
-                Comparator.nullsLast(Comparator.naturalOrder())))
-            .toList();
-        // 其余质控指标继续使用原有的患者范围，避免组合查询时改变分母。
-        List<PatientRecord> allPatients = scorePatients;
-        if (needsApache || needsVte) {
-            patientsByDept.values().forEach(rows -> rows.removeIf(
-                patient -> dischargedBy(patient, queryStartUtc)));
-            allPatients = scorePatients.stream()
-                .filter(patient -> !dischargedBy(patient, queryStartUtc)).toList();
+        if (!legacy && !codes.isEmpty()) return error(StatusCode.INVALID_QC_ITEM_CODE);
+        Map<QcMetric, String> errors = new EnumMap<>(QcMetric.class);
+        if (results.get(DOCTOR) != null) {
+            staff.calculate(depts, config.getDoctorRoleIdList(), /* OUT */ results.get(DOCTOR));
         }
+        if (results.get(NURSE) != null) {
+            staff.calculate(depts, config.getNurseRoleIdList(), /* OUT */ results.get(NURSE));
+        }
+        boolean needsPatients = results.entrySet().stream().anyMatch(e ->
+            e.getValue() != null && e.getKey() != DOCTOR && e.getKey() != NURSE);
+        if (needsPatients) {
+            List<PatientRecord> records;
+            boolean scores = results.containsKey(APACHE) || results.containsKey(SMR)
+                || results.containsKey(DVT);
+            if (legacy) {
+                // 原患者接口为严格大于起点。医生评分包含出科时刻。
+                LocalDateTime from = scores ? start.minusNanos(1_000) : start;
+                records = new ArrayList<>();
+                for (String dept : depts) {
+                    records.addAll(patientService.getPatientRecords(dept, from, end));
+                }
+                records.sort(Comparator.comparing(PatientRecord::getAdmissionTime,
+                    Comparator.nullsLast(Comparator.naturalOrder())));
+            } else {
+                LocalDateTime until = results.containsKey(RETURN) ? end.plusHours(48) : end;
+                if (until.isAfter(now)) until = now;
+                records = reader.findQcPatients(depts, start, until);
+                if (results.containsKey(RETURN)) {
+                    readmissions.calculate(records, /* OUT */ results.get(RETURN));
+                }
+                // 观察期内新入科者只能作为重返证据，不得进入其他指标的队列。
+                LocalDateTime cutoff = end;
+                records = records.stream()
+                    .filter(p -> p.getAdmissionTime().isBefore(cutoff)).toList();
+            }
+            if (scores) {
+                calculateDoctorScores(records, config, /* OUT */ results, errors);
+                if (!errors.isEmpty() && mode != Mode.SUMMARY) {
+                    return error(errors.values().iterator().next());
+                }
+            }
+            List<PatientRecord> patients = records.stream()
+                .filter(p -> !PatientEnums.ADMISSION_STATUS_DISCHARGED.equals(
+                    p.getAdmissionStatus()) || p.getDischargeTime() == null
+                    || p.getDischargeTime().isAfter(start))
+                .toList();
+            if (results.get(BED) != null) {
+                try {
+                    calculateBeds(depts, patients, config, /* OUT */ results.get(BED));
+                } catch (BedUtilizationCalc.InvalidBedMapping e) {
+                    if (mode != Mode.SUMMARY) return error(e.getMessage());
+                    errors.put(BED, e.getMessage());
+                }
+            }
+            if (results.get(BUNDLE) != null) {
+                calculateBundle(patients, config.getSepsisSepticShockDiagnosis(), legacy,
+                    /* OUT */ results.get(BUNDLE));
+            }
+            if (results.get(PAIN) != null || results.get(SEDATION) != null) {
+                calculateNursing(patients, config, legacy, /* OUT */ results);
+            }
+            if (results.get(UNPLANNED) != null && !PatientMetricCalc.unplanned(
+                patients, legacy, /* OUT */ results.get(UNPLANNED))) {
+                String warning = "手术患者缺少计划转入标记，无法区分未知和非计划。";
+                if (mode == Mode.DETAIL) return error(warning);
+                errors.put(UNPLANNED, warning);
+            }
+            if (legacy && results.get(RETURN) != null) {
+                readmissions.calculateLegacy(patients, /* OUT */ results.get(RETURN));
+            }
+        }
+        ReturnCode ok = ReturnCodeUtils.getReturnCode(messages, StatusCode.OK);
+        return new Report(ok, config, results, errors);
+    }
 
-        // 月度与汇总共用批量查询，各指标在自己的统计时段中选取证据。
-        Map<Long, List<ApacheScore>> apache;
-        Map<Long, List<VteExecution>> vte;
+    private LocalDateTime parseTime(String text, Mode mode) {
         try {
-            List<Long> ids = needsApache || needsVte ? pids(scorePatients) : List.of();
-            apache = needsApache ? doctorScores.apacheScores(ids) : Map.of();
-            vte = needsVte ? doctorScores.vteExecutions(ids) : Map.of();
-        } catch (DoctorScoreQcReader.InvalidData e) {
-            log.error("读取质控所需的医生评分失败", e);
-            return GetGenericIcuQcResp.newBuilder().setRt(ReturnCodeUtils.getReturnCode(
-                statusMsgList, StatusCode.INTERNAL_EXCEPTION, e.getMessage())).build();
+            if (mode == Mode.SUMMARY && text.matches("[0-9]{4}-[0-9]{2}")) {
+                return TimeUtils.getUtcFromLocalDateTime(
+                    YearMonth.parse(text).atDay(1).atStartOfDay(), zone);
+            }
+            LocalDateTime value = TimeUtils.fromIso8601String(text, "UTC");
+            return mode == Mode.LEGACY ? value : TimeUtils.roundToMicros(value);
+        } catch (DateTimeException e) {
+            return null;
         }
-        GetGenericIcuQcResp.Builder builder = GetGenericIcuQcResp.newBuilder()
-            .setRt(ReturnCodeUtils.getReturnCode(statusMsgList, StatusCode.OK));
-
-        if (shouldCalculate(requestedCodes, Consts.ICU_1_ICU_BED_UTILIZATION_RATE)) {
-            builder.setBedUtilization(calculateBedUtilization(
-                monthSegments, queryStartUtc, queryEndUtc, deptScope.deptIds, patientsByDept));
-        }
-        if (shouldCalculate(requestedCodes, Consts.ICU_2_ICU_DOCTOR_BED_RATIO)) {
-            builder.setDoctorBedRatio(calculateStaffBedRatio(
-                Consts.ICU_2_ICU_DOCTOR_BED_RATIO, monthSegments, queryStartUtc, queryEndUtc, deptScope.deptIds));
-        }
-        if (shouldCalculate(requestedCodes, Consts.ICU_3_ICU_NURSE_BED_RATIO)) {
-            builder.setNurseBedRatio(calculateStaffBedRatio(
-                Consts.ICU_3_ICU_NURSE_BED_RATIO, monthSegments, queryStartUtc, queryEndUtc, deptScope.deptIds));
-        }
-        if (shouldCalculate(requestedCodes, Consts.ICU_4_APACHE2_OVER15_ADMISSION_RATE)) {
-            builder.setApache2Over15AdmissionRate(calculateApache2(
-                monthSegments, queryStartUtc, queryEndUtc, scorePatients, apache));
-        }
-        if (shouldCalculate(requestedCodes, Consts.ICU_5_SEPTIC_SHOCK_BUNDLE_COMPLETION_RATE)) {
-            builder.setSepticShockBundleCompletionRate(calculateSepticShockBundleCompletionRate(
-                monthSegments, queryStartUtc, queryEndUtc, allPatients));
-        }
-        if (shouldCalculate(requestedCodes, Consts.ICU_6_PRE_ANTIBIOTIC_PATHOGEN_TEST_RATE)) {
-            builder.setPreAntibioticPathogenTestRate(slot(Consts.ICU_6_PRE_ANTIBIOTIC_PATHOGEN_TEST_RATE));
-        }
-        if (needsVte) {
-            builder.setDvtPreventionRate(calculateDvt(
-                monthSegments, queryStartUtc, queryEndUtc, scorePatients, vte));
-        }
-        if (shouldCalculate(requestedCodes, Consts.ICU_8_ARDS_PRONE_POSITION_RATE)) {
-            builder.setArdsPronePositionRate(slot(Consts.ICU_8_ARDS_PRONE_POSITION_RATE));
-        }
-        if (shouldCalculate(requestedCodes, Consts.ICU_9_PAIN_ASSESSMENT_RATE)) {
-            builder.setPainAssessmentRate(calculatePainAssessment(
-                qcConfig.getPainScoreGroupCodeList(),
-                monthSegments, queryStartUtc, queryEndUtc, allPatients));
-        }
-        if (shouldCalculate(requestedCodes, Consts.ICU_10_SEDATION_ASSESSMENT_RATE)) {
-            builder.setSedationAssessmentRate(calculateSedationAssessment(
-                qcConfig.getSedationScoreGroupCodeList(),
-                monthSegments, queryStartUtc, queryEndUtc, allPatients));
-        }
-        if (shouldCalculate(requestedCodes, Consts.ICU_11_STANDARDIZED_MORTALITY_RATIO)) {
-            builder.setStandardizedMortalityRatio(calculateStandardizedMortality(
-                monthSegments, queryStartUtc, queryEndUtc, scorePatients, apache));
-        }
-        if (shouldCalculate(requestedCodes, Consts.ICU_12_UNPLANNED_EXTUBATION_RATE)) {
-            builder.setUnplannedExtubationRate(slot(Consts.ICU_12_UNPLANNED_EXTUBATION_RATE));
-        }
-        if (shouldCalculate(requestedCodes, Consts.ICU_13_REINTUBATION_WITHIN_48H_RATE)) {
-            builder.setReintubationWithin48HRate(slot(Consts.ICU_13_REINTUBATION_WITHIN_48H_RATE));
-        }
-        if (shouldCalculate(requestedCodes, Consts.ICU_14_UNPLANNED_ICU_ADMISSION_RATE)) {
-            builder.setUnplannedIcuAdmissionRate(calculateUnplannedIcuAdmission(
-                monthSegments, queryStartUtc, queryEndUtc, allPatients));
-        }
-        if (shouldCalculate(requestedCodes, Consts.ICU_15_ICU_READMISSION_WITHIN_48H_RATE)) {
-            builder.setIcuReadmissionWithin48HRate(calculateReadmissionWithin48h(
-                monthSegments, queryStartUtc, queryEndUtc, allPatients));
-        }
-        if (shouldCalculate(requestedCodes, Consts.ICU_16_VAP_INCIDENCE_RATE)) {
-            builder.setVapIncidenceRate(slot(Consts.ICU_16_VAP_INCIDENCE_RATE));
-        }
-        if (shouldCalculate(requestedCodes, Consts.ICU_17_CRBSI_INCIDENCE_RATE)) {
-            builder.setCrbsiIncidenceRate(slot(Consts.ICU_17_CRBSI_INCIDENCE_RATE));
-        }
-        if (shouldCalculate(requestedCodes, Consts.ICU_18_BRAIN_INJURY_CONSCIOUSNESS_ASSESSMENT_RATE)) {
-            builder.setBrainInjuryConsciousnessAssessmentRate(
-                slot(Consts.ICU_18_BRAIN_INJURY_CONSCIOUSNESS_ASSESSMENT_RATE));
-        }
-        if (shouldCalculate(requestedCodes, Consts.ICU_19_ENTERAL_NUTRITION_WITHIN_48H_RATE)) {
-            builder.setEnteralNutritionWithin48HRate(slot(Consts.ICU_19_ENTERAL_NUTRITION_WITHIN_48H_RATE));
-        }
-
-        return builder.build();
     }
 
-    private void refreshQcConfig() {
-        IcuQcConfigPB currentConfig = icuQcConfigService.getIcuQcConfigPb();
-        this.qcConfig = currentConfig;
-        this.qcItemMap = currentConfig.getItemList().stream()
-            .collect(Collectors.toMap(QcItemPB::getCode, item -> item, (a, b) -> a));
-    }
-
-    private boolean shouldCalculate(Set<String> requestedCodes, String code) {
-        return requestedCodes.isEmpty() || requestedCodes.contains(code);
-    }
-
-    private GetGenericIcuQcResp errorResp(StatusCode statusCode) {
-        return GetGenericIcuQcResp.newBuilder()
-            .setRt(ReturnCodeUtils.getReturnCode(statusMsgList, statusCode))
-            .build();
-    }
-
-    private DeptScope resolveDeptScope(String deptId) {
-        if (StrUtils.isBlank(deptId)) return DeptScope.error(StatusCode.DEPARTMENT_NOT_FOUND);
-
-        Set<String> configuredDeptIds = qcConfig.getStatsDeptIdList().stream()
-            .filter(id -> !StrUtils.isBlank(id))
-            .collect(Collectors.toCollection(LinkedHashSet::new));
-        if ("0".equals(deptId)) {
-            List<String> deptIds = configuredDeptIds.isEmpty()
-                ? deptRepo.findByIsDeletedFalse().stream().map(Department::getDeptId).toList()
-                : new ArrayList<>(configuredDeptIds);
-            return DeptScope.ok(deptIds);
+    private List<String> departments(String dept, IcuQcConfigPB config) {
+        if (dept.isBlank()) return List.of();
+        Set<String> configured = config.getStatsDeptIdList().stream()
+            .filter(id -> !id.isBlank()).collect(Collectors.toCollection(LinkedHashSet::new));
+        if ("0".equals(dept)) {
+            if (!configured.isEmpty()) return List.copyOf(configured);
+            return departments.findByIsDeletedFalse().stream().map(Department::getDeptId).toList();
         }
-
-        Department dept = deptRepo.findByDeptIdAndIsDeletedFalse(deptId).orElse(null);
-        if (dept == null) return DeptScope.error(StatusCode.DEPARTMENT_NOT_FOUND);
-        if (!configuredDeptIds.isEmpty() && !configuredDeptIds.contains(deptId)) {
-            return DeptScope.error(StatusCode.DEPARTMENT_NOT_FOUND);
-        }
-        return DeptScope.ok(List.of(deptId));
+        if (!configured.isEmpty() && !configured.contains(dept)) return List.of();
+        return departments.findByDeptIdAndIsDeletedFalse(dept).isPresent()
+            ? List.of(dept) : List.of();
     }
 
-    private Map<String, List<PatientRecord>> loadPatientsByDept(
-        List<String> deptIds, LocalDateTime queryStartUtc, LocalDateTime queryEndUtc
-    ) {
-        Map<String, List<PatientRecord>> patientsByDept = new LinkedHashMap<>();
-        for (String deptId : deptIds) {
-            List<PatientRecord> patients = new ArrayList<>(
-                patientService.getPatientRecords(deptId, queryStartUtc, queryEndUtc));
-            patients.sort(Comparator.comparing(PatientRecord::getAdmissionTime, Comparator.nullsLast(Comparator.naturalOrder())));
-            patientsByDept.put(deptId, patients);
-        }
-        return patientsByDept;
-    }
-
-    private List<PeriodSegment> splitByLocalMonth(LocalDateTime queryStartUtc, LocalDateTime queryEndUtc) {
-        List<PeriodSegment> segments = new ArrayList<>();
-        LocalDateTime queryStartLocal = TimeUtils.getLocalDateTimeFromUtc(queryStartUtc, zoneId);
-        LocalDateTime queryEndLocal = TimeUtils.getLocalDateTimeFromUtc(queryEndUtc, zoneId);
-        LocalDateTime currentLocal = queryStartLocal;
-        while (currentLocal.isBefore(queryEndLocal)) {
-            LocalDateTime nextMonthLocal = TimeUtils.truncateToMonthStart(currentLocal).plusMonths(1);
-            LocalDateTime segmentEndLocal = nextMonthLocal.isBefore(queryEndLocal) ? nextMonthLocal : queryEndLocal;
-            LocalDateTime segmentStartUtc = TimeUtils.getUtcFromLocalDateTime(currentLocal, zoneId);
-            LocalDateTime segmentEndUtc = TimeUtils.getUtcFromLocalDateTime(segmentEndLocal, zoneId);
-            segments.add(new PeriodSegment(segmentStartUtc, segmentEndUtc));
-            currentLocal = segmentEndLocal;
-        }
-        return segments;
-    }
-
-    private IcuQcIdPB idFor(String code, boolean implemented) {
-        QcItemPB item = qcItemMap.getOrDefault(code, QcItemPB.newBuilder().setCode(code).setName(code).build());
-        int idx = 0;
-        for (int i = 0; i < qcConfig.getItemCount(); i++) {
-            if (Objects.equals(qcConfig.getItem(i).getCode(), code)) {
-                idx = i + 1;
-                break;
+    private void calculateDoctorScores(List<PatientRecord> patients, IcuQcConfigPB config,
+        /* OUT */ Map<QcMetric, QcSeries> results, Map<QcMetric, String> errors) {
+        List<Long> ids = ids(patients);
+        if (results.containsKey(APACHE) || results.containsKey(SMR)) {
+            try {
+                Map<Long, ApacheScore> first = PatientMetricCalc.firstScores(
+                    patients, doctorScores.apacheScores(ids));
+                if (results.containsKey(APACHE)) {
+                    PatientMetricCalc.apache(patients, first,
+                        config.getApache2Over15AdmissionRate().getCountByAdmissionTime(),
+                        /* OUT */ results.get(APACHE));
+                }
+                if (results.containsKey(SMR)) {
+                    PatientMetricCalc.mortality(patients, first, /* OUT */ results.get(SMR));
+                }
+            } catch (DoctorScoreQcReader.InvalidData e) {
+                log.error("读取 APACHE II 评分失败", e);
+                if (results.containsKey(APACHE)) errors.put(APACHE, e.getMessage());
+                if (results.containsKey(SMR)) errors.put(SMR, e.getMessage());
             }
         }
-        return IcuQcIdPB.newBuilder()
-            .setCode(code)
-            .setSeqCode(idx > 0 ? String.format("ICU-QC-%02d", idx) : "")
-            .setName(item.getName())
-            .setDescription(StrUtils.isBlank(item.getDescription()) ? item.getName() : item.getDescription())
-            .setCalcFormula(item.getCalcFormula())
-            .setImplemented(implemented)
-            .setValueKind(valueKindFor(code))
-            .setDisplayUnit(displayUnitFor(code))
-            .build();
-    }
-
-    private IcuQcValueKindPB valueKindFor(String code) {
-        if (Objects.equals(code, Consts.ICU_2_ICU_DOCTOR_BED_RATIO)
-            || Objects.equals(code, Consts.ICU_3_ICU_NURSE_BED_RATIO)) {
-            return IcuQcValueKindPB.ICU_QC_VALUE_KIND_RATIO;
+        if (results.containsKey(DVT)) {
+            try {
+                PatientMetricCalc.dvt(patients, doctorScores.vteExecutions(ids),
+                    /* OUT */ results.get(DVT));
+            } catch (DoctorScoreQcReader.InvalidData e) {
+                log.error("读取 VTE 执行记录失败", e);
+                errors.put(DVT, e.getMessage());
+            }
         }
-        if (Objects.equals(code, Consts.ICU_11_STANDARDIZED_MORTALITY_RATIO)) {
-            return IcuQcValueKindPB.ICU_QC_VALUE_KIND_INDEX;
+    }
+
+    private void calculateNursing(List<PatientRecord> patients, IcuQcConfigPB config,
+        boolean legacy, /* OUT */ Map<QcMetric, QcSeries> results) {
+        Set<String> pain = results.get(PAIN) == null ? Set.of()
+            : new LinkedHashSet<>(config.getPainScoreGroupCodeList());
+        Set<String> sedation = results.get(SEDATION) == null ? Set.of()
+            : new LinkedHashSet<>(config.getSedationScoreGroupCodeList());
+        Set<String> groups = new LinkedHashSet<>(pain);
+        groups.addAll(sedation);
+        Map<Long, List<PatientScore>> painScores = new HashMap<>();
+        Map<Long, List<PatientScore>> sedationScores = new HashMap<>();
+        List<Long> ids = ids(patients);
+        if (!groups.isEmpty() && !ids.isEmpty()) {
+            QcSeries range = results.get(PAIN) == null ? results.get(SEDATION) : results.get(PAIN);
+            List<PatientScore> rows = legacy
+                ? nursingScores.findByPidInAndScoreGroupCodeInAndIsDeletedFalse(
+                    ids, List.copyOf(groups))
+                : nursingScores.findQcAssessments(ids, List.copyOf(groups),
+                    range.start(), range.end());
+            for (PatientScore row : rows) {
+                if (pain.contains(row.getScoreGroupCode())) {
+                    painScores.computeIfAbsent(row.getPid(), key -> new ArrayList<>()).add(row);
+                }
+                if (sedation.contains(row.getScoreGroupCode())) {
+                    sedationScores.computeIfAbsent(row.getPid(), key -> new ArrayList<>()).add(row);
+                }
+            }
         }
-        if (Objects.equals(code, Consts.ICU_16_VAP_INCIDENCE_RATE)
-            || Objects.equals(code, Consts.ICU_17_CRBSI_INCIDENCE_RATE)) {
-            return IcuQcValueKindPB.ICU_QC_VALUE_KIND_PER_MILLE;
+        if (results.get(PAIN) != null) {
+            PatientMetricCalc.nursing(patients, painScores, legacy, /* OUT */ results.get(PAIN));
         }
-        return IcuQcValueKindPB.ICU_QC_VALUE_KIND_PERCENT;
-    }
-
-    private String displayUnitFor(String code) {
-        return switch (valueKindFor(code)) {
-            case ICU_QC_VALUE_KIND_PERCENT -> "%";
-            case ICU_QC_VALUE_KIND_PER_MILLE -> "‰";
-            default -> "";
-        };
-    }
-
-    private IcuQcGenericPB slot(String code) {
-        return IcuQcGenericPB.newBuilder()
-            .setId(idFor(code, false))
-            .setTotalItem(IcuQcMetricItemPB.newBuilder().build())
-            .setSlotNote("待实现")
-            .build();
-    }
-
-    private IcuQcBedUtilizationPB calculateBedUtilization(
-        List<PeriodSegment> monthSegments,
-        LocalDateTime queryStartUtc,
-        LocalDateTime queryEndUtc,
-        List<String> deptIds,
-        Map<String, List<PatientRecord>> patientsByDept
-    ) {
-        IcuQcBedUtilizationPB.Builder builder = IcuQcBedUtilizationPB.newBuilder()
-            .setId(idFor(Consts.ICU_1_ICU_BED_UTILIZATION_RATE, true));
-        for (PeriodSegment segment : monthSegments) {
-            builder.addMonthItem(calculateBedItem(segment.startUtc, segment.endUtc, deptIds, patientsByDept));
+        if (results.get(SEDATION) != null) {
+            PatientMetricCalc.nursing(patients, sedationScores, legacy,
+                /* OUT */ results.get(SEDATION));
         }
-        builder.setTotalItem(calculateBedItem(queryStartUtc, queryEndUtc, deptIds, patientsByDept));
-        return builder.build();
     }
 
-    private IcuQcBedUtilizationItemPB calculateBedItem(
-        LocalDateTime statsStartUtc,
-        LocalDateTime statsEndUtc,
-        List<String> deptIds,
-        Map<String, List<PatientRecord>> patientsByDept
-    ) {
-        IcuQcBedUtilizationItemPB.Builder builder = IcuQcBedUtilizationItemPB.newBuilder()
-            .setStatsStartIso8601(TimeUtils.toIso8601String(statsStartUtc, zoneId))
-            .setStatsEndIso8601(TimeUtils.toIso8601String(statsEndUtc, zoneId));
-
-        double numerator = 0;
-        double denominator = 0;
-        IcuQcBedSharedDayModePB bedSharedDayMode = qcConfig.getBedUtilization().getSharedDayMode();
-        for (String deptId : deptIds) {
-            List<QcICUBedUtilizationRatioPB> rates = bedUtilizationCalc.calcRates(
-                deptId,
-                patientsByDept.getOrDefault(deptId, Collections.emptyList()),
-                statsStartUtc,
-                statsEndUtc,
-                zoneId,
-                bedSharedDayMode
-            );
+    private void calculateBeds(List<String> depts, List<PatientRecord> patients,
+        IcuQcConfigPB config, /* OUT */ QcSeries series) {
+        Map<String, List<PatientRecord>> byDept = patients.stream()
+            .collect(Collectors.groupingBy(PatientRecord::getDeptId));
+        for (String dept : depts) {
+            List<QcICUBedUtilizationRatioPB> rates = beds.calcRates(dept,
+                byDept.getOrDefault(dept, List.of()), series.start(), series.end(), zone,
+                config.getBedUtilization().getSharedDayMode(), series.mode());
             for (QcICUBedUtilizationRatioPB rate : rates) {
-                numerator += rate.getUsedBedDays();
-                denominator += rate.getTotalBedDays();
-                for (QcICUBedUsagePB usage : rate.getUsageList()) {
-                    builder.addUsage(IcuQcBedUsagePB.newBuilder()
-                        .setDisplayBedNumber(usage.getDisplayBedNumber())
-                        .setPatientId(usage.getPatientId())
-                        .setPatientName(usage.getPatientIcuName())
-                        .setStartTimeIso8601(usage.getStartDateIso8601())
-                        .setEndTimeIso8601(usage.getEndDateIso8601())
-                        .setBedDays(usage.getBedDays())
-                        .setException(usage.getException())
-                        .build());
-                }
-                for (QcICUBedAvailablePB available : rate.getAvailableList()) {
-                    builder.addAvailable(IcuQcBedAvailablePB.newBuilder()
-                        .setStartTimeIso8601(available.getStartDateIso8601())
-                        .setEndTimeIso8601(available.getEndDateIso8601())
-                        .setBedCount(available.getBedCount())
-                        .setBedDays(available.getBedDays())
-                        .build());
-                }
+                QcMapper.addBedRate(dept, rate, series.details(), /* OUT */ series.total());
+                if (series.months().isEmpty()) continue;
+                LocalDateTime at = TimeUtils.fromIso8601String(rate.getMonthIso8601(), "UTC");
+                QcBucket month = series.months().get(series.index(at));
+                QcMapper.addBedRate(dept, rate, series.details(), /* OUT */ month);
             }
         }
-        builder.setNumerator(numerator)
-            .setDenominator(denominator)
-            .setRatio(denominator == 0 ? 0 : numerator / denominator);
-        return builder.build();
     }
 
-    private IcuQcStaffBedRatioPB calculateStaffBedRatio(
-        String code,
-        List<PeriodSegment> monthSegments,
-        LocalDateTime queryStartUtc,
-        LocalDateTime queryEndUtc,
-        List<String> deptIds
-    ) {
-        IcuQcStaffBedRatioPB.Builder builder = IcuQcStaffBedRatioPB.newBuilder()
-            .setId(idFor(code, true));
-        for (PeriodSegment segment : monthSegments) {
-            builder.addMonthItem(calculateStaffBedRatioItem(code, segment.startUtc, segment.endUtc, deptIds));
+    private void calculateBundle(List<PatientRecord> patients,
+        SepsisSepticShockDiagnosisConfigPB config, boolean legacy, /* OUT */ QcSeries series) {
+        List<PatientRecord> admissions = patients.stream()
+            .filter(patient -> series.contains(patient.getAdmissionTime())).toList();
+        List<SepsisAndSepticShockCasePB> cases = legacy
+            ? bundles.buildSepticShockCasesReadOnly(ids(patients))
+            : bundles.buildSepticShockCasesReadOnly(ids(admissions), config);
+        Map<Long, SepsisAndSepticShockBundlePB> byPid = new HashMap<>();
+        for (SepsisAndSepticShockCasePB item : cases) {
+            if (item.hasBundle()) byPid.putIfAbsent(item.getBundle().getPid(), item.getBundle());
         }
-        builder.setTotalItem(calculateStaffBedRatioItem(code, queryStartUtc, queryEndUtc, deptIds));
-        return builder.build();
-    }
-
-    private IcuQcStaffBedRatioItemPB calculateStaffBedRatioItem(
-        String code, LocalDateTime statsStartUtc, LocalDateTime statsEndUtc, List<String> deptIds
-    ) {
-        IcuQcStaffBedRatioItemPB.Builder builder = IcuQcStaffBedRatioItemPB.newBuilder()
-            .setStatsStartIso8601(TimeUtils.toIso8601String(statsStartUtc, zoneId))
-            .setStatsEndIso8601(TimeUtils.toIso8601String(statsEndUtc, zoneId));
-        List<Integer> roleIds = Objects.equals(code, Consts.ICU_2_ICU_DOCTOR_BED_RATIO)
-            ? qcConfig.getDoctorRoleIdList()
-            : qcConfig.getNurseRoleIdList();
-        if (roleIds.isEmpty()) return builder.build();
-
-        Map<Integer, String> roleMap = roleRepo.findAll().stream()
-            .collect(Collectors.toMap(RbacRole::getId, RbacRole::getName, (a, b) -> a));
-        List<DepartmentAccount> activeDeptAccts = new ArrayList<>();
-        int bedCount = 0;
-        for (String deptId : deptIds) {
-            bedCount += bedCountAt(deptId, statsEndUtc);
-            for (DepartmentAccount deptAcct : deptAcctRepo.findByDeptIdAndPrimaryRoleIdIn(deptId, roleIds)) {
-                if (deptAcct.getStartDate() == null) continue;
-                LocalDateTime endDate = deptAcct.getDeletedAt();
-                boolean active = deptAcct.getStartDate().isBefore(statsEndUtc)
-                    && (endDate == null || !endDate.isBefore(statsEndUtc));
-                if (active) activeDeptAccts.add(deptAcct);
-            }
+        Map<String, Map<String, BedConfig>> byDept = new HashMap<>();
+        for (PatientRecord patient : admissions) {
+            SepsisAndSepticShockBundlePB bundle = byPid.get(patient.getId());
+            if (bundle == null || !bundle.getNeedBundle()) continue;
+            boolean done = SepsisAndSepticShockBundleService
+                .isSepticShockBundleCompletedForQc(bundle, config.getAlarmFilter());
+            series.total().add(done ? 1 : 0, 1);
+            QcBucket month = series.month(patient.getAdmissionTime());
+            if (month != null) month.add(done ? 1 : 0, 1);
+            if (!series.details()) continue;
+            Map<String, BedConfig> mapping = byDept.computeIfAbsent(
+                patient.getDeptId(), reader::getBedConfigMap);
+            BedConfig bed = mapping == null ? null : mapping.get(patient.getHisBedNumber());
+            String number = bed == null || bed.getDisplayBedNumber() == null
+                || bed.getDisplayBedNumber().isBlank() ? patient.getHisBedNumber()
+                : bed.getDisplayBedNumber();
+            IcuQcSepticShockBundleCompletionRateDetailPB row =
+                IcuQcSepticShockBundleCompletionRateDetailPB.newBuilder()
+                    .setPatient(QcMapper.toPatientPB(patient, series.total()))
+                    .setDisplayBedNumber(number == null ? "" : number)
+                    .setBundleCompleted(done).setIsInNumerator(done).setIsInDenominator(true)
+                    .setT0Iso8601(bundle.getT0Iso8601())
+                    .setH1Completed(
+                        SepsisAndSepticShockBundleService.isSepticShockH1Completed(bundle))
+                    .setH3Completed(
+                        SepsisAndSepticShockBundleService.isSepticShockH3Completed(bundle))
+                    .setH6Completed(
+                        SepsisAndSepticShockBundleService.isSepticShockH6Completed(bundle))
+                    .build();
+            series.total().bundles().add(row);
+            if (month != null) month.bundles().add(row);
         }
-
-        Map<Long, String> accountNameMap = accountRepo.findByIdIn(activeDeptAccts.stream()
-                .map(DepartmentAccount::getEmployeeId)
-                .filter(Objects::nonNull)
-                .distinct()
-                .toList())
-            .stream()
-            .collect(Collectors.toMap(Account::getId, Account::getName, (a, b) -> a));
-
-        activeDeptAccts.sort(Comparator
-            .comparing(DepartmentAccount::getDeptId, Comparator.nullsLast(Comparator.naturalOrder()))
-            .thenComparing(DepartmentAccount::getAccountId, Comparator.nullsLast(Comparator.naturalOrder())));
-        for (DepartmentAccount deptAcct : activeDeptAccts) {
-            builder.addStaff(IcuQcStaffRoleItemPB.newBuilder()
-                .setEmployeeId(deptAcct.getEmployeeId() == null ? 0 : deptAcct.getEmployeeId())
-                .setAccountId(nullToEmpty(deptAcct.getAccountId()))
-                .setAccountName(accountNameMap.getOrDefault(deptAcct.getEmployeeId(), ""))
-                .setDeptId(nullToEmpty(deptAcct.getDeptId()))
-                .setPrimaryRoleName(roleMap.getOrDefault(deptAcct.getPrimaryRoleId(), ""))
-                .setStartTimeIso8601(TimeUtils.toIso8601String(deptAcct.getStartDate(), zoneId))
-                .setEndTimeIso8601(TimeUtils.toIso8601String(deptAcct.getDeletedAt(), zoneId))
-                .build());
-        }
-
-        double numerator = activeDeptAccts.size();
-        double denominator = bedCount;
-        builder.setBedCount(bedCount)
-            .setNumerator(numerator)
-            .setDenominator(denominator)
-            .setRatio(denominator == 0 ? 0 : numerator / denominator);
-        return builder.build();
     }
 
-    private int bedCountAt(String deptId, LocalDateTime statsEndUtc) {
-        int bedCount = 0;
-        for (BedCount change : bedMetaReader.findBedCountHistory(deptId)) {
-            if (change.getEffectiveTime() != null && change.getEffectiveTime().isBefore(statsEndUtc)) {
-                bedCount = change.getBedCount() == null ? 0 : change.getBedCount();
-            }
-        }
-        return bedCount;
+    private static List<Long> ids(List<PatientRecord> patients) {
+        return patients.stream().map(PatientRecord::getId).distinct().toList();
     }
 
-    private IcuQcApache2Over15AdmissionRatePB calculateApache2(
-        List<PeriodSegment> monthSegments,
-        LocalDateTime queryStartUtc,
-        LocalDateTime queryEndUtc,
-        List<PatientRecord> patients, Map<Long, List<ApacheScore>> apacheMap
-    ) {
-        IcuQcApache2Over15AdmissionRatePB.Builder builder = IcuQcApache2Over15AdmissionRatePB.newBuilder()
-            .setId(idFor(Consts.ICU_4_APACHE2_OVER15_ADMISSION_RATE, true));
-        IcuQcApache2Over15AdmissionRateConfigPB config = qcConfig.getApache2Over15AdmissionRate();
-        for (PeriodSegment segment : monthSegments) {
-            builder.addMonthItem(calculateApache2Item(segment.startUtc, segment.endUtc, patients, apacheMap, config));
-        }
-        builder.setTotalItem(calculateApache2Item(queryStartUtc, queryEndUtc, patients, apacheMap, config));
-        return builder.build();
+    private Report error(StatusCode code) {
+        return new Report(ReturnCodeUtils.getReturnCode(messages, code),
+            IcuQcConfigPB.getDefaultInstance(), Map.of(), Map.of());
     }
 
-    private IcuQcPatientMetricItemPB calculateApache2Item(
-        LocalDateTime statsStartUtc, LocalDateTime statsEndUtc,
-        List<PatientRecord> patients, Map<Long, List<ApacheScore>> apacheMap,
-        IcuQcApache2Over15AdmissionRateConfigPB config
-    ) {
-        if (config.getCountByAdmissionTime()) {
-            return calculateApache2ByAdmissionTimeItem(statsStartUtc, statsEndUtc, patients, apacheMap);
-        }
-        return calculateApache2ByFirstScoreTimeItem(statsStartUtc, statsEndUtc, patients, apacheMap);
+    private Report error(String message) {
+        ReturnCode rt = ReturnCodeUtils.getReturnCode(
+            messages, StatusCode.INTERNAL_EXCEPTION, message);
+        return new Report(rt, IcuQcConfigPB.getDefaultInstance(), Map.of(), Map.of());
     }
 
-    private IcuQcPatientMetricItemPB calculateApache2ByFirstScoreTimeItem(
-        LocalDateTime statsStartUtc, LocalDateTime statsEndUtc,
-        List<PatientRecord> patients, Map<Long, List<ApacheScore>> apacheMap
-    ) {
-        IcuQcPatientMetricItemPB.Builder builder = patientMetricItemBuilder(statsStartUtc, statsEndUtc);
-        double numerator = 0;
-        double denominator = 0;
-        for (PatientRecord patient : patients) {
-            ApacheScore score = firstValidApacheScoreInPeriod(
-                patient, apacheMap.getOrDefault(patient.getId(), List.of()), statsStartUtc, statsEndUtc);
-            if (score == null) continue;
-            int apacheScore = score.totalScore();
-            boolean isInNumerator = apacheScore >= 15;
-            if (isInNumerator) numerator += 1;
-            denominator += 1;
-            builder.addDetail(patientDetailBuilder(patient)
-                .setIsInDenominator(true)
-                .setIsInNumerator(isInNumerator)
-                .setShownInNumerator(isInNumerator)
-                .setEvidenceType("apache2")
-                .setEvidenceValue(apacheScore)
-                .setApache2Score(apacheScore)
-                .setNumeratorTimeIso8601(TimeUtils.toIso8601String(score.scoreTime(), zoneId))
-                .setDenominatorTimeIso8601(TimeUtils.toIso8601String(score.scoreTime(), zoneId))
-                .build());
-        }
-        return builder.setNumerator(numerator)
-            .setDenominator(denominator)
-            .setRatio(denominator == 0 ? 0 : numerator / denominator)
-            .build();
-    }
+    private record Report(ReturnCode rt, IcuQcConfigPB config, Map<QcMetric, QcSeries> results,
+        Map<QcMetric, String> errors) {}
 
-    private IcuQcPatientMetricItemPB calculateApache2ByAdmissionTimeItem(
-        LocalDateTime statsStartUtc, LocalDateTime statsEndUtc,
-        List<PatientRecord> patients, Map<Long, List<ApacheScore>> apacheMap
-    ) {
-        IcuQcPatientMetricItemPB.Builder builder = patientMetricItemBuilder(statsStartUtc, statsEndUtc);
-        double numerator = 0;
-        double denominator = 0;
-        for (PatientRecord patient : patients) {
-            if (!admittedInPeriod(patient, statsStartUtc, statsEndUtc)) continue;
-            ApacheScore score = firstApacheScore(
-                patient, apacheMap.getOrDefault(patient.getId(), List.of()), statsEndUtc);
-            int apacheScore = score == null ? 0 : score.totalScore();
-            boolean isInNumerator = apacheScore >= 15;
-            if (isInNumerator) numerator += 1;
-            denominator += 1;
-            builder.addDetail(patientDetailBuilder(patient)
-                .setIsInDenominator(true)
-                .setIsInNumerator(isInNumerator)
-                .setShownInNumerator(isInNumerator)
-                .setEvidenceType("apache2")
-                .setEvidenceValue(apacheScore)
-                .setApache2Score(apacheScore)
-                .setNumeratorTimeIso8601(TimeUtils.toIso8601String(
-                    score == null ? null : score.scoreTime(), zoneId))
-                .setDenominatorTimeIso8601(TimeUtils.toIso8601String(patient.getAdmissionTime(), zoneId))
-                .build());
-        }
-        return builder.setNumerator(numerator)
-            .setDenominator(denominator)
-            .setRatio(denominator == 0 ? 0 : numerator / denominator)
-            .build();
-    }
-
-    private IcuQcSepticShockBundleCompletionRatePB calculateSepticShockBundleCompletionRate(
-        List<PeriodSegment> monthSegments,
-        LocalDateTime queryStartUtc,
-        LocalDateTime queryEndUtc,
-        List<PatientRecord> patients
-    ) {
-        List<Long> patientIds = pids(patients);
-        Map<Long, SepsisAndSepticShockCasePB> caseByPid = sepsisAndSepticShockBundleService
-            .buildSepticShockCasesReadOnly(patientIds)
-            .stream()
-            .filter(septicShockCase -> septicShockCase.hasBundle())
-            .collect(Collectors.toMap(
-                septicShockCase -> septicShockCase.getBundle().getPid(),
-                septicShockCase -> septicShockCase,
-                (a, b) -> a));
-        SepsisSepticShockAlarmFilterPB alarmFilter = qcConfig
-            .getSepsisSepticShockDiagnosis()
-            .getAlarmFilter();
-        Map<String, Map<String, BedConfig>> bedConfigByDept = loadBedConfigByDept(patients);
-
-        IcuQcSepticShockBundleCompletionRatePB.Builder builder = IcuQcSepticShockBundleCompletionRatePB.newBuilder()
-            .setId(idFor(Consts.ICU_5_SEPTIC_SHOCK_BUNDLE_COMPLETION_RATE, true));
-        for (PeriodSegment segment : monthSegments) {
-            builder.addMonthItem(calculateSepticShockBundleCompletionRateItem(
-                segment.startUtc, segment.endUtc, patients, caseByPid, alarmFilter, bedConfigByDept));
-        }
-        builder.setTotalItem(calculateSepticShockBundleCompletionRateItem(
-            queryStartUtc, queryEndUtc, patients, caseByPid, alarmFilter, bedConfigByDept));
-        return builder.build();
-    }
-
-    private IcuQcSepticShockBundleCompletionRateItemPB calculateSepticShockBundleCompletionRateItem(
-        LocalDateTime statsStartUtc,
-        LocalDateTime statsEndUtc,
-        List<PatientRecord> patients,
-        Map<Long, SepsisAndSepticShockCasePB> caseByPid,
-        SepsisSepticShockAlarmFilterPB alarmFilter,
-        Map<String, Map<String, BedConfig>> bedConfigByDept
-    ) {
-        IcuQcSepticShockBundleCompletionRateItemPB.Builder builder =
-            IcuQcSepticShockBundleCompletionRateItemPB.newBuilder()
-            .setStatsStartIso8601(TimeUtils.toIso8601String(statsStartUtc, zoneId))
-            .setStatsEndIso8601(TimeUtils.toIso8601String(statsEndUtc, zoneId));
-        double numerator = 0;
-        double denominator = 0;
-        for (PatientRecord patient : patients) {
-            if (!admittedInPeriod(patient, statsStartUtc, statsEndUtc)) continue;
-            SepsisAndSepticShockCasePB septicShockCase = caseByPid.get(patient.getId());
-            if (septicShockCase == null || !septicShockCase.hasBundle()) continue;
-            SepsisAndSepticShockBundlePB bundle = septicShockCase.getBundle();
-            if (!bundle.getNeedBundle()) continue;
-            denominator += 1;
-            boolean bundleCompleted = SepsisAndSepticShockBundleService
-                .isSepticShockBundleCompletedForQc(bundle, alarmFilter);
-            if (bundleCompleted) {
-                numerator += 1;
-            }
-            builder.addDetail(IcuQcSepticShockBundleCompletionRateDetailPB.newBuilder()
-                .setPatient(toPatientPb(patient))
-                .setDisplayBedNumber(displayBedNumber(patient, bedConfigByDept))
-                .setBundleCompleted(bundleCompleted)
-                .setIsInNumerator(bundleCompleted)
-                .setIsInDenominator(true)
-                .setT0Iso8601(bundle.getT0Iso8601())
-                .setH1Completed(SepsisAndSepticShockBundleService.isSepticShockH1Completed(bundle))
-                .setH3Completed(SepsisAndSepticShockBundleService.isSepticShockH3Completed(bundle))
-                .setH6Completed(SepsisAndSepticShockBundleService.isSepticShockH6Completed(bundle))
-                .build());
-        }
-        return builder.setNumerator(numerator)
-            .setDenominator(denominator)
-            .setRatio(denominator == 0 ? 0 : numerator / denominator)
-            .build();
-    }
-
-    private Map<String, Map<String, BedConfig>> loadBedConfigByDept(List<PatientRecord> patients) {
-        return patients.stream()
-            .map(PatientRecord::getDeptId)
-            .filter(deptId -> !StrUtils.isBlank(deptId))
-            .distinct()
-            .collect(Collectors.toMap(
-                deptId -> deptId,
-                deptId -> {
-                    Map<String, BedConfig> bedConfigMap = patientReader.getBedConfigMap(deptId);
-                    return bedConfigMap == null ? Map.of() : bedConfigMap;
-                },
-                (a, b) -> a));
-    }
-
-    private String displayBedNumber(PatientRecord patient, Map<String, Map<String, BedConfig>> bedConfigByDept) {
-        String hisBedNumber = patient.getHisBedNumber();
-        BedConfig bedConfig = bedConfigByDept
-            .getOrDefault(patient.getDeptId(), Map.of())
-            .get(hisBedNumber);
-        if (bedConfig == null || StrUtils.isBlank(bedConfig.getDisplayBedNumber())) return nullToEmpty(hisBedNumber);
-        return bedConfig.getDisplayBedNumber();
-    }
-
-    private IcuQcDvtPreventionRatePB calculateDvt(
-        List<PeriodSegment> monthSegments,
-        LocalDateTime queryStartUtc,
-        LocalDateTime queryEndUtc,
-        List<PatientRecord> patients,
-        Map<Long, List<VteExecution>> executions
-    ) {
-        IcuQcDvtPreventionRatePB.Builder builder = IcuQcDvtPreventionRatePB.newBuilder()
-            .setId(idFor(Consts.ICU_7_DVT_PREVENTION_RATE, true));
-        for (PeriodSegment segment : monthSegments) {
-            builder.addMonthItem(calculateDvtItem(
-                segment.startUtc, segment.endUtc, patients, executions));
-        }
-        builder.setTotalItem(calculateDvtItem(queryStartUtc, queryEndUtc, patients, executions));
-        return builder.build();
-    }
-
-    private IcuQcPatientMetricItemPB calculateDvtItem(
-        LocalDateTime statsStartUtc, LocalDateTime statsEndUtc,
-        List<PatientRecord> patients,
-        Map<Long, List<VteExecution>> executions
-    ) {
-        IcuQcPatientMetricItemPB.Builder builder = patientMetricItemBuilder(statsStartUtc, statsEndUtc);
-        double numerator = 0;
-        double denominator = 0;
-        for (PatientRecord patient : patients) {
-            if (!overlapsScorePeriod(patient, statsStartUtc, statsEndUtc)) continue;
-            VteExecution evidence = executions.getOrDefault(patient.getId(), List.of()).stream()
-                .filter(item -> inStay(patient, item.time()))
-                .filter(item -> !item.time().isBefore(statsStartUtc)
-                    && item.time().isBefore(statsEndUtc))
-                .min(Comparator.comparing(VteExecution::time)
-                    .thenComparing(VteExecution::type)).orElse(null);
-            boolean isInNumerator = evidence != null;
-            if (isInNumerator) numerator += 1;
-            denominator += 1;
-            builder.addDetail(patientDetailBuilder(patient)
-                .setIsInDenominator(true)
-                .setIsInNumerator(isInNumerator)
-                .setShownInNumerator(isInNumerator)
-                .setEvidenceType(evidence == null ? "" : evidence.type())
-                .setNumeratorTimeIso8601(TimeUtils.toIso8601String(
-                    evidence == null ? null : evidence.time(), zoneId))
-                .build());
-        }
-        return builder.setNumerator(numerator)
-            .setDenominator(denominator)
-            .setRatio(denominator == 0 ? 0 : numerator / denominator)
-            .build();
-    }
-
-    private IcuQcPainAssessmentRatePB calculatePainAssessment(
-        List<String> scoreGroupCodes,
-        List<PeriodSegment> monthSegments,
-        LocalDateTime queryStartUtc,
-        LocalDateTime queryEndUtc,
-        List<PatientRecord> patients
-    ) {
-        Map<Long, List<PatientScore>> scoreMap = patientScoreMap(patients, scoreGroupCodes);
-        IcuQcPainAssessmentRatePB.Builder builder = IcuQcPainAssessmentRatePB.newBuilder()
-            .setId(idFor(Consts.ICU_9_PAIN_ASSESSMENT_RATE, true));
-        for (PeriodSegment segment : monthSegments) {
-            builder.addMonthItem(calculateScoreAssessmentItem(
-                segment.startUtc, segment.endUtc, patients, scoreMap));
-        }
-        builder.setTotalItem(calculateScoreAssessmentItem(queryStartUtc, queryEndUtc, patients, scoreMap));
-        return builder.build();
-    }
-
-    private IcuQcSedationAssessmentRatePB calculateSedationAssessment(
-        List<String> scoreGroupCodes,
-        List<PeriodSegment> monthSegments,
-        LocalDateTime queryStartUtc,
-        LocalDateTime queryEndUtc,
-        List<PatientRecord> patients
-    ) {
-        Map<Long, List<PatientScore>> scoreMap = patientScoreMap(patients, scoreGroupCodes);
-        IcuQcSedationAssessmentRatePB.Builder builder = IcuQcSedationAssessmentRatePB.newBuilder()
-            .setId(idFor(Consts.ICU_10_SEDATION_ASSESSMENT_RATE, true));
-        for (PeriodSegment segment : monthSegments) {
-            builder.addMonthItem(calculateScoreAssessmentItem(
-                segment.startUtc, segment.endUtc, patients, scoreMap));
-        }
-        builder.setTotalItem(calculateScoreAssessmentItem(queryStartUtc, queryEndUtc, patients, scoreMap));
-        return builder.build();
-    }
-
-    private IcuQcPatientMetricItemPB calculateScoreAssessmentItem(
-        LocalDateTime statsStartUtc, LocalDateTime statsEndUtc,
-        List<PatientRecord> patients, Map<Long, List<PatientScore>> scoreMap
-    ) {
-        IcuQcPatientMetricItemPB.Builder builder = patientMetricItemBuilder(statsStartUtc, statsEndUtc);
-        double numerator = 0;
-        double denominator = 0;
-        for (PatientRecord patient : patients) {
-            if (!overlapsPeriod(patient, statsStartUtc, statsEndUtc)) continue;
-            PatientScore score = firstPatientScore(scoreMap.getOrDefault(patient.getId(), List.of()), statsStartUtc, statsEndUtc);
-            boolean isInNumerator = score != null;
-            if (isInNumerator) numerator += 1;
-            denominator += 1;
-            builder.addDetail(patientDetailBuilder(patient)
-                .setIsInDenominator(true)
-                .setIsInNumerator(isInNumerator)
-                .setShownInNumerator(isInNumerator)
-                .setEvidenceType(score == null ? "" : score.getScoreGroupCode())
-                .setEvidenceText(score == null ? "" : score.getScoreStr())
-                .setNumeratorTimeIso8601(TimeUtils.toIso8601String(score == null ? null : score.getEffectiveTime(), zoneId))
-                .build());
-        }
-        return builder.setNumerator(numerator)
-            .setDenominator(denominator)
-            .setRatio(denominator == 0 ? 0 : numerator / denominator)
-            .build();
-    }
-
-    private IcuQcStandardizedMortalityRatioPB calculateStandardizedMortality(
-        List<PeriodSegment> monthSegments,
-        LocalDateTime queryStartUtc,
-        LocalDateTime queryEndUtc,
-        List<PatientRecord> patients, Map<Long, List<ApacheScore>> apacheMap
-    ) {
-        IcuQcStandardizedMortalityRatioPB.Builder builder = IcuQcStandardizedMortalityRatioPB.newBuilder()
-            .setId(idFor(Consts.ICU_11_STANDARDIZED_MORTALITY_RATIO, true));
-        for (PeriodSegment segment : monthSegments) {
-            builder.addMonthItem(calculateMortalityItem(segment.startUtc, segment.endUtc, patients, apacheMap));
-        }
-        builder.setTotalItem(calculateMortalityItem(queryStartUtc, queryEndUtc, patients, apacheMap));
-        return builder.build();
-    }
-
-    private IcuQcPatientMetricItemPB calculateMortalityItem(
-        LocalDateTime statsStartUtc, LocalDateTime statsEndUtc,
-        List<PatientRecord> patients, Map<Long, List<ApacheScore>> apacheMap
-    ) {
-        IcuQcPatientMetricItemPB.Builder builder = patientMetricItemBuilder(statsStartUtc, statsEndUtc);
-        double denominatorPatientCnt = 0;
-        double deadCnt = 0;
-        double predictedMortalitySum = 0;
-        double predictedCnt = 0;
-        for (PatientRecord patient : patients) {
-            if (!overlapsScorePeriod(patient, statsStartUtc, statsEndUtc)) continue;
-            denominatorPatientCnt += 1;
-            boolean isDead = PatientEnums.DISCHARGE_TYPE_DEAD.equals(patient.getDischargeType());
-            if (isDead) deadCnt += 1;
-            ApacheScore score = firstApacheScore(
-                patient, apacheMap.getOrDefault(patient.getId(), List.of()), statsEndUtc);
-            double predicted = score == null || score.predictedMortalityRate() == null
-                ? 0 : normalizeMortalityRate(score.predictedMortalityRate());
-            if (predicted > 0) {
-                predictedMortalitySum += predicted;
-                predictedCnt += 1;
-            }
-            builder.addDetail(patientDetailBuilder(patient)
-                .setIsInDenominator(predicted > 0)
-                .setIsInNumerator(true)
-                .setShownInNumerator(isDead)
-                .setDenominatorTimeIso8601(TimeUtils.toIso8601String(
-                    score == null ? null : score.scoreTime(), zoneId))
-                .setPredictedMortalityRate(predicted)
-                .setEvidenceType("apache2")
-                .setEvidenceValue(predicted)
-                .build());
-        }
-        double actualMortality = denominatorPatientCnt == 0 ? 0 : deadCnt / denominatorPatientCnt;
-        double predictedMortality = predictedCnt == 0 ? 0 : predictedMortalitySum / predictedCnt;
-        return builder.setNumerator(actualMortality)
-            .setDenominator(predictedMortality)
-            .setRatio(predictedMortality == 0 ? 0 : actualMortality / predictedMortality)
-            .build();
-    }
-
-    private IcuQcUnplannedIcuAdmissionRatePB calculateUnplannedIcuAdmission(
-        List<PeriodSegment> monthSegments,
-        LocalDateTime queryStartUtc,
-        LocalDateTime queryEndUtc,
-        List<PatientRecord> patients
-    ) {
-        IcuQcUnplannedIcuAdmissionRatePB.Builder builder = IcuQcUnplannedIcuAdmissionRatePB.newBuilder()
-            .setId(idFor(Consts.ICU_14_UNPLANNED_ICU_ADMISSION_RATE, true));
-        for (PeriodSegment segment : monthSegments) {
-            builder.addMonthItem(calculateUnplannedIcuAdmissionItem(segment.startUtc, segment.endUtc, patients));
-        }
-        builder.setTotalItem(calculateUnplannedIcuAdmissionItem(queryStartUtc, queryEndUtc, patients));
-        return builder.build();
-    }
-
-    private IcuQcPatientMetricItemPB calculateUnplannedIcuAdmissionItem(
-        LocalDateTime statsStartUtc, LocalDateTime statsEndUtc, List<PatientRecord> patients
-    ) {
-        IcuQcPatientMetricItemPB.Builder builder = patientMetricItemBuilder(statsStartUtc, statsEndUtc);
-        double numerator = 0;
-        double denominator = 0;
-        for (PatientRecord patient : patients) {
-            if (!admittedInPeriod(patient, statsStartUtc, statsEndUtc)) continue;
-            if (!isSurgicalAdmission(patient)) continue;
-            boolean isUnplanned = patient.getIsPlannedAdmission() != null && !patient.getIsPlannedAdmission();
-            if (isUnplanned) numerator += 1;
-            denominator += 1;
-            builder.addDetail(patientDetailBuilder(patient)
-                .setIsInDenominator(true)
-                .setIsInNumerator(isUnplanned)
-                .setShownInNumerator(isUnplanned)
-                .setEvidenceType("surgical_admission")
-                .setEvidenceText(patient.getIsPlannedAdmission() ? "planned" : "unplanned")
-                .build());
-        }
-        return builder.setNumerator(numerator)
-            .setDenominator(denominator)
-            .setRatio(denominator == 0 ? 0 : numerator / denominator)
-            .build();
-    }
-
-    private IcuQcReadmissionWithin48hRatePB calculateReadmissionWithin48h(
-        List<PeriodSegment> monthSegments,
-        LocalDateTime queryStartUtc,
-        LocalDateTime queryEndUtc,
-        List<PatientRecord> patients
-    ) {
-        IcuQcReadmissionWithin48hRatePB.Builder builder = IcuQcReadmissionWithin48hRatePB.newBuilder()
-            .setId(idFor(Consts.ICU_15_ICU_READMISSION_WITHIN_48H_RATE, true));
-        for (PeriodSegment segment : monthSegments) {
-            builder.addMonthItem(calculateReadmissionWithin48hItem(segment.startUtc, segment.endUtc, patients));
-        }
-        builder.setTotalItem(calculateReadmissionWithin48hItem(queryStartUtc, queryEndUtc, patients));
-        return builder.build();
-    }
-
-    private IcuQcPatientMetricItemPB calculateReadmissionWithin48hItem(
-        LocalDateTime statsStartUtc, LocalDateTime statsEndUtc, List<PatientRecord> patients
-    ) {
-        IcuQcPatientMetricItemPB.Builder builder = patientMetricItemBuilder(statsStartUtc, statsEndUtc);
-        Map<String, List<PatientRecord>> recordsByMrn = patients.stream()
-            .filter(patient -> !StrUtils.isBlank(patient.getHisMrn()))
-            .collect(Collectors.groupingBy(PatientRecord::getHisMrn));
-        double numerator = 0;
-        double denominator = 0;
-        for (List<PatientRecord> records : recordsByMrn.values()) {
-            records.sort(Comparator.comparing(PatientRecord::getAdmissionTime, Comparator.nullsLast(Comparator.naturalOrder())));
-            boolean countedDenominator = false;
-            boolean countedNumerator = false;
-            for (int i = 0; i < records.size(); i++) {
-                PatientRecord record = records.get(i);
-                if (!Objects.equals(record.getAdmissionStatus(),
-                    PatientEnums.ADMISSION_STATUS_DISCHARGED)) continue;
-                LocalDateTime dischargeTime = record.getDischargeTime();
-                if (dischargeTime == null || dischargeTime.isBefore(statsStartUtc) || !dischargeTime.isBefore(statsEndUtc)) {
-                    continue;
-                }
-                LocalDateTime readmissionTime = i + 1 < records.size() ? records.get(i + 1).getAdmissionTime() : null;
-                boolean in48h = readmissionTime != null
-                    && !readmissionTime.isBefore(dischargeTime)
-                    && readmissionTime.isBefore(dischargeTime.plusHours(48));
-
-                boolean contributesDenominator = !countedDenominator;
-                boolean contributesNumerator = in48h && !countedNumerator;
-                if (contributesDenominator) {
-                    denominator += 1;
-                    countedDenominator = true;
-                }
-                if (contributesNumerator) {
-                    numerator += 1;
-                    countedNumerator = true;
-                }
-                builder.addDetail(patientDetailBuilder(record)
-                    .setIsInDenominator(contributesDenominator)
-                    .setIsInNumerator(contributesNumerator)
-                    .setShownInNumerator(in48h)
-                    .setReadmissionTimeIso8601(TimeUtils.toIso8601String(readmissionTime, zoneId))
-                    .setNumeratorTimeIso8601(TimeUtils.toIso8601String(readmissionTime, zoneId))
-                    .build());
-            }
-        }
-        return builder.setNumerator(numerator)
-            .setDenominator(denominator)
-            .setRatio(denominator == 0 ? 0 : numerator / denominator)
-            .build();
-    }
-
-    private IcuQcPatientMetricItemPB.Builder patientMetricItemBuilder(
-        LocalDateTime statsStartUtc, LocalDateTime statsEndUtc
-    ) {
-        return IcuQcPatientMetricItemPB.newBuilder()
-            .setStatsStartIso8601(TimeUtils.toIso8601String(statsStartUtc, zoneId))
-            .setStatsEndIso8601(TimeUtils.toIso8601String(statsEndUtc, zoneId));
-    }
-
-    private IcuQcPatientMetricDetailPB.Builder patientDetailBuilder(PatientRecord patient) {
-        return IcuQcPatientMetricDetailPB.newBuilder()
-            .setPatient(toPatientPb(patient));
-    }
-
-    private IcuQcPatientPB toPatientPb(PatientRecord patient) {
-        boolean isDead = PatientEnums.DISCHARGE_TYPE_DEAD.equals(patient.getDischargeType());
-        return IcuQcPatientPB.newBuilder()
-            .setPatientId(patient.getId() == null ? 0 : patient.getId())
-            .setHisMrn(patient.getHisMrn())
-            .setPatientName(patient.getIcuName())
-            .setAdmissionTimeIso8601(TimeUtils.toIso8601String(patient.getAdmissionTime(), zoneId))
-            .setDischargeTimeIso8601(TimeUtils.toIso8601String(patient.getDischargeTime(), zoneId))
-            .setAdmissionStatus(patient.getAdmissionStatus())
-            .setFromDeptName(patient.getFromDeptName())
-            .setAdmissionTypes(patient.getAdmissionTypes())
-            .setIsDead(isDead)
-            .setDeathTimeIso8601(TimeUtils.toIso8601String(patient.getDeathTime(), zoneId))
-            .build();
-    }
-
-    private boolean admittedInPeriod(PatientRecord patient, LocalDateTime startUtc, LocalDateTime endUtc) {
-        LocalDateTime admissionTime = patient.getAdmissionTime();
-        return admissionTime != null && !admissionTime.isBefore(startUtc) && admissionTime.isBefore(endUtc);
-    }
-
-    private boolean overlapsPeriod(PatientRecord patient, LocalDateTime startUtc, LocalDateTime endUtc) {
-        LocalDateTime admissionTime = patient.getAdmissionTime();
-        if (admissionTime == null || !admissionTime.isBefore(endUtc)) return false;
-        LocalDateTime dischargeTime = patient.getDischargeTime();
-        return dischargeTime == null || dischargeTime.isAfter(startUtc);
-    }
-
-    private Map<Long, List<PatientScore>> patientScoreMap(List<PatientRecord> patients, List<String> scoreGroupCodes) {
-        List<Long> pids = pids(patients);
-        if (pids.isEmpty() || scoreGroupCodes.isEmpty()) return Collections.emptyMap();
-        return patientScoreRepo.findByPidInAndScoreGroupCodeInAndIsDeletedFalse(pids, scoreGroupCodes).stream()
-            .collect(Collectors.groupingBy(PatientScore::getPid));
-    }
-
-    private List<Long> pids(List<PatientRecord> patients) {
-        return patients.stream()
-            .map(PatientRecord::getId)
-            .filter(Objects::nonNull)
-            .distinct()
-            .toList();
-    }
-
-    private static boolean dischargedBy(PatientRecord patient, LocalDateTime start) {
-        return PatientEnums.ADMISSION_STATUS_DISCHARGED.equals(patient.getAdmissionStatus())
-            && patient.getDischargeTime() != null && !patient.getDischargeTime().isAfter(start);
-    }
-
-    // 在科区间包含入科和出科两端，报表每段统计区间仍为左闭右开。
-    private static boolean overlapsScorePeriod(PatientRecord patient, LocalDateTime start,
-        LocalDateTime end) {
-        return patient.getAdmissionTime() != null && patient.getAdmissionTime().isBefore(end)
-            && (patient.getDischargeTime() == null || !patient.getDischargeTime().isBefore(start));
-    }
-
-    private static boolean inStay(PatientRecord patient, LocalDateTime time) {
-        return time != null && patient.getAdmissionTime() != null
-            && !time.isBefore(patient.getAdmissionTime())
-            && (patient.getDischargeTime() == null || !time.isAfter(patient.getDischargeTime()));
-    }
-
-    private ApacheScore firstApacheScore(
-        PatientRecord patient, List<ApacheScore> scores, LocalDateTime statsEndUtc
-    ) {
-        return scores.stream()
-            .filter(score -> inStay(patient, score.scoreTime()))
-            .filter(score -> score.scoreTime().isBefore(statsEndUtc))
-            .min(Comparator.comparing(ApacheScore::scoreTime))
-            .orElse(null);
-    }
-
-    private ApacheScore firstValidApacheScoreInPeriod(
-        PatientRecord patient, List<ApacheScore> scores,
-        LocalDateTime statsStartUtc, LocalDateTime statsEndUtc
-    ) {
-        // 先找本次在科期间首份有效评分，再判断是否归本月，不能每月重新找第一份。
-        ApacheScore first = firstApacheScore(patient, scores, statsEndUtc);
-        return first == null || first.scoreTime().isBefore(statsStartUtc) ? null : first;
-    }
-
-    private PatientScore firstPatientScore(
-        List<PatientScore> scores, LocalDateTime statsStartUtc, LocalDateTime statsEndUtc
-    ) {
-        return scores.stream()
-            .filter(score -> score.getEffectiveTime() != null)
-            .filter(score -> !score.getEffectiveTime().isBefore(statsStartUtc))
-            .filter(score -> score.getEffectiveTime().isBefore(statsEndUtc))
-            .min(Comparator.comparing(PatientScore::getEffectiveTime))
-            .orElse(null);
-    }
-
-    private boolean isSurgicalAdmission(PatientRecord patient) {
-        if (PatientRecordMapper.admissionTypeValues(patient)
-                .contains(PatientEnums.ADMISSION_TYPE_SURGERY)) return true;
-        String src = patient.getFromDeptName();
-        return src != null && (
-            src.contains("手术室") || src.contains("复苏室") || src.contains("麻醉恢复室") || src.contains("PACU")
-        );
-    }
-
-    private double normalizeMortalityRate(double rate) {
-        return rate > 1 ? rate / 100.0 : rate;
-    }
-
-    private String nullToEmpty(String value) {
-        return value == null ? "" : value;
-    }
-
-    @AllArgsConstructor
-    private static class DeptScope {
-        static DeptScope error(StatusCode statusCode) {
-            return new DeptScope(statusCode, List.of());
-        }
-
-        static DeptScope ok(List<String> deptIds) {
-            return new DeptScope(null, deptIds);
-        }
-
-        StatusCode errorStatus;
-        List<String> deptIds;
-    }
-
-    @AllArgsConstructor
-    private static class PeriodSegment {
-        LocalDateTime startUtc;
-        LocalDateTime endUtc;
-    }
-
-    private final String zoneId;
-    private final List<String> statusMsgList;
-    private final IcuQcConfigService icuQcConfigService;
-    private volatile IcuQcConfigPB qcConfig;
-    private volatile Map<String, QcItemPB> qcItemMap;
-
+    private final String zone;
+    private final List<String> messages;
+    private final IcuQcConfigService settings;
     private final PatientService patientService;
-    private final PatientReader patientReader;
-    private final SepsisAndSepticShockBundleService sepsisAndSepticShockBundleService;
-    private final BedUtilizationCalc bedUtilizationCalc;
-    private final DepartmentRepository deptRepo;
-    private final DepartmentAccountRepository deptAcctRepo;
-    private final AccountRepository accountRepo;
-    private final RbacRoleRepository roleRepo;
-    private final BedMetaReader bedMetaReader;
+    private final PatientReader reader;
+    private final SepsisAndSepticShockBundleService bundles;
+    private final BedUtilizationCalc beds;
+    private final DepartmentRepository departments;
+    private final StaffBedCalc staff;
     private final DoctorScoreQcReader doctorScores;
-    private final PatientScoreRepository patientScoreRepo;
+    private final PatientScoreRepository nursingScores;
+    private final ReadmissionCalc readmissions;
 }

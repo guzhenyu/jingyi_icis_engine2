@@ -38,7 +38,6 @@ import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreQcRea
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientService;
-import com.jingyicare.jingyi_icis_engine.service.patients.bed.BedMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.settings.IcuQcConfigService;
 import com.jingyicare.jingyi_icis_engine.service.therapies.SepsisAndSepticShockBundleService;
 import com.jingyicare.jingyi_icis_engine.utils.*;
@@ -441,12 +440,9 @@ public class GenericIcuQcServiceTests {
             septicShockBundleService,
             mock(BedUtilizationCalc.class),
             deptRepo,
-            mock(DepartmentAccountRepository.class),
-            mock(AccountRepository.class),
-            mock(RbacRoleRepository.class),
-            mock(BedMetaReader.class),
+            mock(StaffBedCalc.class),
             new DoctorScoreQcReader(scores),
-            mock(PatientScoreRepository.class));
+            mock(PatientScoreRepository.class), new ReadmissionCalc(patientReader));
     }
 
     private Config testConfig() {

@@ -2249,6 +2249,16 @@ public class WebApiService {
         return resp;
     }
 
+    public GetIcuQcSummaryResp getIcuQcSummary(String json) {
+        GetIcuQcSummaryResp resp = genericIcuQcService.getIcuQcSummary(json);
+        return metricService.recordApiMetrics(resp, GetIcuQcSummaryResp::getRt);
+    }
+
+    public GetIcuQcDetailResp getIcuQcDetail(String json) {
+        GetIcuQcDetailResp resp = genericIcuQcService.getIcuQcDetail(json);
+        return metricService.recordApiMetrics(resp, GetIcuQcDetailResp::getRt);
+    }
+
     public GetGenericIcuQcResp getGenericIcuQc(String getGenericIcuQcReqJson) {
         GetGenericIcuQcResp resp = genericIcuQcService.getGenericIcuQc(getGenericIcuQcReqJson);
         resp = metricService.recordApiMetrics(resp, GetGenericIcuQcResp::getRt);
@@ -2358,13 +2368,6 @@ public class WebApiService {
         // String reqJson = "{\"pid\":\"1\",\"dosageGroup\":{\"md\":[{\"code\":\"单药物1-长嘱-一日2次-点滴\",\"name\":\"单药物1-长嘱-一日2次-点滴\",\"spec\":\"100ml/袋\",\"dose\":1000,\"doseUnit\":\"ml\",\"intakeVolMl\":1000},{\"code\":\"med006\",\"name\":\"广谱抗菌药1\",\"spec\":\"2mg/粒\",\"dose\":11,\"doseUnit\":\"mg\",\"nameInitials\":\"gpkjy1\"},{\"code\":\"单药物1-长嘱-一日2次-点滴\",\"name\":\"单药物1-长嘱-一日2次-点滴\",\"spec\":\"100ml/袋\",\"dose\":1000,\"doseUnit\":\"ml\",\"intakeVolMl\":1000,\"nameInitials\":\"dyw1-zz-yr2c-dd\"}],\"displayName\":\"单药物1-长嘱-一日2次-点滴\"}}";
         // System.out.println(ProtoUtils.protoToJson(
         //     medicationRates.getMedicationRateInputs(reqJson)));
-
-        // QcTablePB tbl = QcTablePB.newBuilder()
-        //     .setTitle("test title")
-        //     .addRow(QcRowPB.newBuilder().putData("name", "张三").putData("age", "30").build())
-        //     .addRow(QcRowPB.newBuilder().putData("name", "李四").putData("age", "25").build())
-        //     .build();
-        // System.out.println("\n\n\n\n\n\n\n\n\n\n" + ProtoUtils.protoToJson(tbl) + "\n\n");
 
         return GenericResp.newBuilder().setRt(ReturnCode.newBuilder().setCode(0).build()).build();
     }

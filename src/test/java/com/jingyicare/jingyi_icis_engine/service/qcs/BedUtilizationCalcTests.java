@@ -11,7 +11,6 @@ import jakarta.persistence.EntityManager;
 
 import org.hibernate.SessionFactory;
 import org.hibernate.stat.Statistics;
-
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
@@ -394,7 +393,8 @@ public class BedUtilizationCalcTests extends TestsBase {
 
             List<QcICUBedUtilizationRatioPB> summary = bedUtilizationCalc.calcRates(
                 TEST_DEPT, stays, start, start.plusMonths(2), "UTC",
-                IcuQcBedSharedDayModePB.ICU_QC_BED_SHARED_DAY_MODE_FRACTION, false);
+                IcuQcBedSharedDayModePB.ICU_QC_BED_SHARED_DAY_MODE_FRACTION,
+                QcSeries.Mode.SUMMARY);
             assertThat(sql.getPrepareStatementCount() - before).isEqualTo(6);
             assertThat(summary).isEqualTo(months.stream().map(month ->
                 month.toBuilder().clearAvailable().clearUsage().build()).toList());
@@ -407,7 +407,8 @@ public class BedUtilizationCalcTests extends TestsBase {
                 .containsExactly(1f, 2f, 2f, 1f, 1f, 1f);
             List<QcICUBedUtilizationRatioPB> fullSummary = bedUtilizationCalc.calcRates(
                 TEST_DEPT, stays, start, start.plusMonths(1), "UTC",
-                IcuQcBedSharedDayModePB.ICU_QC_BED_SHARED_DAY_MODE_FULL, false);
+                IcuQcBedSharedDayModePB.ICU_QC_BED_SHARED_DAY_MODE_FULL,
+                QcSeries.Mode.SUMMARY);
             assertThat(fullSummary.getFirst()).isEqualTo(
                 full.getFirst().toBuilder().clearAvailable().clearUsage().build());
         } finally {

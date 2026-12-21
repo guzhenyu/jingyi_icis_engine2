@@ -10,7 +10,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -52,18 +51,20 @@ public class BedUtilizationCalc {
         LocalDateTime startUtc, LocalDateTime endUtc, String zoneId,
         IcuQcBedSharedDayModePB bedSharedDayMode
     ) {
-        return calcRates(deptId, patients, startUtc, endUtc, zoneId, bedSharedDayMode, true);
+        return calcRates(deptId, patients, startUtc, endUtc, zoneId, bedSharedDayMode,
+            QcSeries.Mode.LEGACY);
     }
 
-    public List<QcICUBedUtilizationRatioPB> calcRates(
+    List<QcICUBedUtilizationRatioPB> calcRates(
         String deptId, List<PatientRecord> patients,
         LocalDateTime startUtc, LocalDateTime endUtc, String zoneId,
-        IcuQcBedSharedDayModePB bedSharedDayMode, boolean includeDetails
+        IcuQcBedSharedDayModePB bedSharedDayMode, QcSeries.Mode mode
     ) {
+        boolean includeDetails = mode != QcSeries.Mode.SUMMARY;
         Map<LocalDateTime, QcICUBedUtilizationRatioPB.Builder> months = new HashMap<>();
         collectAvailable(deptId, startUtc, endUtc, zoneId, includeDetails, /* OUT */ months);
         collectUsage(deptId, patients, startUtc, endUtc, zoneId, bedSharedDayMode,
-            includeDetails, /* OUT */ months);
+            mode, /* OUT */ months);
 
         List<QcICUBedUtilizationRatioPB> rates = new ArrayList<>(months.size());
         for (LocalDateTime month : QcUtils.buildMonthsUtc(startUtc, endUtc, zoneId)) {
@@ -151,16 +152,22 @@ public class BedUtilizationCalc {
     ) {
         Map<LocalDateTime, QcICUBedUtilizationRatioPB.Builder> months = new HashMap<>();
         collectUsage(deptId, patients, startUtc, endUtc, zoneId, bedSharedDayMode,
-            true, /* OUT */ months);
+            QcSeries.Mode.LEGACY, /* OUT */ months);
         Map<LocalDateTime, List<QcICUBedUsagePB>> result = new HashMap<>();
         months.forEach((month, rate) -> result.put(month, rate.getUsageList()));
         return result;
     }
 
+    static final class InvalidBedMapping extends IllegalStateException {
+        InvalidBedMapping(String message) {
+            super(message);
+        }
+    }
+
     private void collectUsage(
         String deptId, List<PatientRecord> patients,
         LocalDateTime startUtc, LocalDateTime endUtc, String zoneId,
-        IcuQcBedSharedDayModePB bedSharedDayMode, boolean includeDetails,
+        IcuQcBedSharedDayModePB bedSharedDayMode, QcSeries.Mode mode,
         /* OUT */ Map<LocalDateTime, QcICUBedUtilizationRatioPB.Builder> rates
     ) {
         // 查询边界沿用当地自然日的左闭右开区间，保留换床、入科、出科的实际时刻。
@@ -168,8 +175,12 @@ public class BedUtilizationCalc {
         LocalDateTime end = TimeUtils.getLocalMidnightUtc(endUtc, zoneId);
         if (patients.isEmpty() || !start.isBefore(end)) return;
 
-        Map<String, String> beds = bedMetaReader.findActiveBedsByDepartment(deptId).stream()
-            .collect(Collectors.toMap(BedConfig::getHisBedNumber, BedConfig::getDisplayBedNumber));
+        Map<String, String> beds = new HashMap<>();
+        for (BedConfig config : bedMetaReader.findActiveBedsByDepartment(deptId)) {
+            if (beds.put(config.getHisBedNumber(), config.getDisplayBedNumber()) != null) {
+                throw new InvalidBedMapping("同科室 HIS 床号重复，请核对床位配置。");
+            }
+        }
         Map<Long, List<PatientBedHistory>> changes = patientReader.findBedChanges(
             patients.stream().map(PatientRecord::getId).toList());
         ZoneId zone = ZoneId.of(zoneId);
@@ -178,7 +189,7 @@ public class BedUtilizationCalc {
             Long pid = patient.getId();
             LocalDateTime from = patient.getAdmissionTime();
             String bed = beds.get(patient.getHisBedNumber());
-            if (from == null || bed == null) {
+            if (from == null || (mode == QcSeries.Mode.LEGACY && bed == null)) {
                 log.warn("患者 {} 缺少入科时间或床号映射，跳过占用床日计算", pid);
                 continue;
             }
@@ -199,12 +210,15 @@ public class BedUtilizationCalc {
                 if (!from.isBefore(until)) break;
             }
             if (from.isBefore(until)) {
+                if (bed == null || bed.isBlank()) {
+                    throw new InvalidBedMapping("有占床记录缺少床号映射，请核对历史床位。");
+                }
                 addStay(patient, bed, from, until, zone, /* OUT */ months);
             }
         }
 
         months.forEach((month, stays) -> allocate(stays, zoneId, bedSharedDayMode,
-            includeDetails, /* OUT */ rates.computeIfAbsent(month,
+            mode != QcSeries.Mode.SUMMARY, /* OUT */ rates.computeIfAbsent(month,
                 key -> QcICUBedUtilizationRatioPB.newBuilder())));
     }
 
@@ -212,6 +226,9 @@ public class BedUtilizationCalc {
         PatientRecord patient, String bed, LocalDateTime startUtc, LocalDateTime endUtc,
         ZoneId zone, /* OUT */ Map<LocalDateTime, List<Stay>> months
     ) {
+        if (bed == null || bed.isBlank()) {
+            throw new InvalidBedMapping("换床历史缺少显示床号，请核对历史床位。");
+        }
         LocalDate day = TimeUtils.getLocalDateTimeFromUtc(startUtc, zone.getId()).toLocalDate();
         LocalDate month = day.withDayOfMonth(1);
         while (startUtc.isBefore(endUtc)) {

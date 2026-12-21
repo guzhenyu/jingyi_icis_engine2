@@ -1,13 +1,14 @@
 package com.jingyicare.jingyi_icis_engine.repository.scores;
 
 import java.time.LocalDateTime;
-import java.util.Optional;
 import java.util.List;
+import java.util.Optional;
 
-import com.jingyicare.jingyi_icis_engine.entity.scores.PatientScore;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+
+import com.jingyicare.jingyi_icis_engine.entity.scores.PatientScore;
 
 public interface PatientScoreRepository extends JpaRepository<PatientScore, Long> {
     List<PatientScore> findByPidAndIsDeletedFalse(Long pid);
@@ -17,6 +18,15 @@ public interface PatientScoreRepository extends JpaRepository<PatientScore, Long
     List<PatientScore> findByPidInAndScoreGroupCodeInAndIsDeletedFalse(
         List<Long> pids, List<String> scoreGroupCodes
     );
+    @Query("""
+        SELECT s FROM PatientScore s
+        WHERE s.pid IN :pids AND s.scoreGroupCode IN :groups AND s.isDeleted = false
+          AND s.effectiveTime >= :startUtc AND s.effectiveTime < :endUtc
+        """)
+    List<PatientScore> findQcAssessments(
+        @Param("pids") List<Long> pids, @Param("groups") List<String> groups,
+        @Param("startUtc") LocalDateTime startUtc, @Param("endUtc") LocalDateTime endUtc);
+
     List<PatientScore> findByPidAndEffectiveTimeBetweenAndIsDeletedFalse(
         Long pid, LocalDateTime start, LocalDateTime end
     );

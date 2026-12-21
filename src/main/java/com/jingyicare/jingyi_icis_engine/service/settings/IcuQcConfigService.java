@@ -4,6 +4,7 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.Resource;
@@ -32,19 +33,6 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 @Service
 @Slf4j
 public class IcuQcConfigService {
-    private static final int DEFAULT_SEPSIS_AGE_LOWER_BOUND = 18;
-    private static final int DEFAULT_SEPSIS_GRACE_PERIOD_HOURS = 24;
-    private static final int DEFAULT_SEPSIS_MBP_THRESHOLD = 65;
-    private static final int DEFAULT_SEPSIS_SBP_THRESHOLD = 90;
-    private static final int DEFAULT_SEPSIS_DECREASE_SBP_THRESHOLD = 40;
-    private static final int DEFAULT_SEPSIS_DIAGNOSIS_LOOKBACK_HOURS = 0;
-    private static final List<String> DEFAULT_SEPSIS_DIAGNOSIS_KEYWORDS = List.of("感染性休克");
-    private static final List<String> DEFAULT_SEPSIS_BLOOD_CULTURE_KEYWORDS = List.of("细菌培养");
-    private static final List<String> DEFAULT_SEPSIS_ABX_BOARD_KEYWORDS = List.of("哌拉西林", "他佐巴坦钠");
-    private static final List<String> DEFAULT_SEPSIS_VASOPRESSOR_KEYWORDS = List.of("去甲肾上腺素");
-    private static final List<String> DEFAULT_SEPSIS_FLUID_KEYWORDS = List.of("氯化钠", "格林");
-    private static final List<String> DEFAULT_SEPSIS_LAC_EXTERNAL_PARAM_CODES = List.of();
-
     public IcuQcConfigService(
         @Value("${jingyi.textresources.icis_qc_config}") Resource icuQcConfigResource,
         @Value("${jingyi.textresources.charset}") String charsetName,
@@ -66,7 +54,7 @@ public class IcuQcConfigService {
 
     @Transactional(readOnly = true)
     public IcuQcConfigPB getIcuQcConfigPb() {
-        return loadCurrentIcuQcConfig(defaultIcuQcConfigPb);
+        return loadConfig(false).orElse(defaultIcuQcConfigPb);
     }
 
     @Transactional(readOnly = true)
@@ -170,20 +158,29 @@ public class IcuQcConfigService {
         }
     }
 
-    private IcuQcConfigPB loadCurrentIcuQcConfig(IcuQcConfigPB defaultConfig) {
+    // 存储损坏时，新报表不能悄悄换用默认统计科室及规则。设置与治疗沿用原回退逻辑。
+    @Transactional(readOnly = true)
+    public Optional<IcuQcConfigPB> getReportConfig() {
+        return loadConfig(true);
+    }
+
+    private Optional<IcuQcConfigPB> loadConfig(boolean rejectEmpty) {
         final Integer functionId = SystemSettingFunctionId.GET_IQC_CONFIG.getNumber();
         SystemSettings entity = systemSettingsRepo.findById(functionId).orElse(null);
         if (entity == null) {
-            return defaultConfig;
+            return Optional.of(defaultIcuQcConfigPb);
         }
 
-        IcuQcConfigPB storedConfig = ProtoUtils.decodeIcuQcConfig(entity.getSettingsPb());
+        // 空串是空 PB 的合法编码，旧入口仍按原规则补齐子配置、保留空的角色与量表列表。
+        String raw = entity.getSettingsPb();
+        IcuQcConfigPB storedConfig = raw == null || (rejectEmpty && raw.isBlank())
+            ? null : ProtoUtils.decodeIcuQcConfig(raw);
         if (storedConfig == null) {
-            log.error("Failed to load stored ICU QC config; using default config");
-            return defaultConfig;
+            log.error("无法解析已保存的质控配置");
+            return Optional.empty();
         }
         log.debug("ICU QC config loaded from SystemSettings({})", functionId);
-        return normalizeConfig(storedConfig, defaultConfig);
+        return Optional.of(normalizeConfig(storedConfig, defaultIcuQcConfigPb));
     }
 
     private IcuQcConfigPB normalizeConfig(IcuQcConfigPB config, IcuQcConfigPB fallbackConfig) {
@@ -406,6 +403,19 @@ public class IcuQcConfigService {
                 SepsisSepticShockAlarmFilterPB.SEPSIS_SEPTIC_SHOCK_ALARM_FILTER_UNLIMITED)
             .build();
     }
+
+    private static final int DEFAULT_SEPSIS_AGE_LOWER_BOUND = 18;
+    private static final int DEFAULT_SEPSIS_GRACE_PERIOD_HOURS = 24;
+    private static final int DEFAULT_SEPSIS_MBP_THRESHOLD = 65;
+    private static final int DEFAULT_SEPSIS_SBP_THRESHOLD = 90;
+    private static final int DEFAULT_SEPSIS_DECREASE_SBP_THRESHOLD = 40;
+    private static final int DEFAULT_SEPSIS_DIAGNOSIS_LOOKBACK_HOURS = 0;
+    private static final List<String> DEFAULT_SEPSIS_DIAGNOSIS_KEYWORDS = List.of("感染性休克");
+    private static final List<String> DEFAULT_SEPSIS_BLOOD_CULTURE_KEYWORDS = List.of("细菌培养");
+    private static final List<String> DEFAULT_SEPSIS_ABX_BOARD_KEYWORDS = List.of("哌拉西林", "他佐巴坦钠");
+    private static final List<String> DEFAULT_SEPSIS_VASOPRESSOR_KEYWORDS = List.of("去甲肾上腺素");
+    private static final List<String> DEFAULT_SEPSIS_FLUID_KEYWORDS = List.of("氯化钠", "格林");
+    private static final List<String> DEFAULT_SEPSIS_LAC_EXTERNAL_PARAM_CODES = List.of();
 
     private final List<String> statusCodeMsgList;
     private final SystemSettingsRepository systemSettingsRepo;

@@ -397,6 +397,10 @@ public class PatientRecord {
     @Column(name = "admission_types")
     private String admissionTypes; // 多选入科类型，多个枚举ID使用英文逗号分隔
 
+    public boolean hasAdmissionPlanFlag() {
+        return isPlannedAdmission != null;
+    }
+
     public Boolean getIsPlannedAdmission() {
         return isPlannedAdmission == null ? false : isPlannedAdmission;
     }

@@ -1798,6 +1798,16 @@ public class IcisController {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.composeExtUrl(composeExtUrlReqJson)));
     }
 
+    @PostMapping("/nhcqc/geticuqcsummary")
+    public ResponseEntity<String> getIcuQcSummary(@RequestBody String json) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.getIcuQcSummary(json)));
+    }
+
+    @PostMapping("/nhcqc/geticuqcdetail")
+    public ResponseEntity<String> getIcuQcDetail(@RequestBody String json) {
+        return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.getIcuQcDetail(json)));
+    }
+
     @PostMapping("/nhcqc/getgenericicuqc")
     public ResponseEntity<String> getGenericIcuQc(@RequestBody String getGenericIcuQcReqJson) {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.getGenericIcuQc(getGenericIcuQcReqJson)));
