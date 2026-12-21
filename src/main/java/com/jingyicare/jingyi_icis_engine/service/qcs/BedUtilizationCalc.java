@@ -52,7 +52,7 @@ public class BedUtilizationCalc {
         IcuQcBedSharedDayModePB bedSharedDayMode
     ) {
         return calcRates(deptId, patients, startUtc, endUtc, zoneId, bedSharedDayMode,
-            QcSeries.Mode.LEGACY);
+            QcSeries.Mode.MONTH_DETAILS);
     }
 
     List<QcICUBedUtilizationRatioPB> calcRates(
@@ -152,7 +152,7 @@ public class BedUtilizationCalc {
     ) {
         Map<LocalDateTime, QcICUBedUtilizationRatioPB.Builder> months = new HashMap<>();
         collectUsage(deptId, patients, startUtc, endUtc, zoneId, bedSharedDayMode,
-            QcSeries.Mode.LEGACY, /* OUT */ months);
+            QcSeries.Mode.MONTH_DETAILS, /* OUT */ months);
         Map<LocalDateTime, List<QcICUBedUsagePB>> result = new HashMap<>();
         months.forEach((month, rate) -> result.put(month, rate.getUsageList()));
         return result;
@@ -189,7 +189,7 @@ public class BedUtilizationCalc {
             Long pid = patient.getId();
             LocalDateTime from = patient.getAdmissionTime();
             String bed = beds.get(patient.getHisBedNumber());
-            if (from == null || (mode == QcSeries.Mode.LEGACY && bed == null)) {
+            if (from == null || (mode == QcSeries.Mode.MONTH_DETAILS && bed == null)) {
                 log.warn("患者 {} 缺少入科时间或床号映射，跳过占用床日计算", pid);
                 continue;
             }

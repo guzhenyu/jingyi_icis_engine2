@@ -6,7 +6,6 @@ import java.time.DateTimeException;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -37,9 +36,8 @@ import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreQcRea
 import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreQcReader.ApacheScore;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
-import com.jingyicare.jingyi_icis_engine.service.patients.PatientService;
 import com.jingyicare.jingyi_icis_engine.service.qcs.QcSeries.Mode;
-import com.jingyicare.jingyi_icis_engine.service.settings.IcuQcConfigService;
+import com.jingyicare.jingyi_icis_engine.service.settings.qcs.IcuQcConfigReader;
 import com.jingyicare.jingyi_icis_engine.service.therapies.SepsisAndSepticShockBundleService;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.ReturnCodeUtils;
@@ -48,9 +46,9 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 @Service
 @Slf4j
 @Transactional(readOnly = true)
-public class GenericIcuQcService {
-    public GenericIcuQcService(ConfigProtoService proto, IcuQcConfigService settings,
-        PatientService patientService, PatientReader reader,
+public class IcuQcReportService {
+    public IcuQcReportService(ConfigProtoService proto, IcuQcConfigReader settings,
+        PatientReader reader,
         SepsisAndSepticShockBundleService bundles, BedUtilizationCalc beds,
         DepartmentRepository departments, StaffBedCalc staff, DoctorScoreQcReader doctorScores,
         PatientScoreRepository nursingScores, ReadmissionCalc readmissions,
@@ -58,7 +56,6 @@ public class GenericIcuQcService {
         this.zone = proto.getConfig().getZoneId();
         this.messages = proto.getConfig().getText().getStatusCodeMsgList();
         this.settings = settings;
-        this.patientService = patientService;
         this.reader = reader;
         this.bundles = bundles;
         this.beds = beds;
@@ -70,14 +67,20 @@ public class GenericIcuQcService {
         this.pathogen = pathogen;
     }
 
-    public GetGenericIcuQcResp getGenericIcuQc(String json) {
-        Report report = query(json, Mode.LEGACY);
-        return LegacyQcMapper.toLegacyPB(report.rt(), report.config(), report.results());
+    public static List<IcuQcMetricSummaryPB> catalog(IcuQcConfigPB config) {
+        Map<String, QcItemPB> items = new HashMap<>();
+        for (QcItemPB item : config.getItemList()) items.putIfAbsent(item.getCode(), item);
+        return java.util.Arrays.stream(QcMetric.values()).map(metric -> QcMapper.toSummaryPB(
+            metric, items.getOrDefault(metric.code, QcItemPB.getDefaultInstance()),
+            config, null, null)).toList();
     }
 
     public GetIcuQcSummaryResp getIcuQcSummary(String json) {
         Report report = query(json, Mode.SUMMARY);
         GetIcuQcSummaryResp.Builder response = GetIcuQcSummaryResp.newBuilder().setRt(report.rt());
+        if (report.asOf() != null) {
+            response.setAsOfIso8601(TimeUtils.toIso8601StringWithNanos(report.asOf(), zone));
+        }
         Map<String, QcItemPB> items = new HashMap<>();
         for (QcItemPB item : report.config().getItemList()) items.putIfAbsent(item.getCode(), item);
         report.results().forEach((metric, series) -> response.addMetric(QcMapper.toSummaryPB(
@@ -96,30 +99,38 @@ public class GenericIcuQcService {
     }
 
     private Report query(String json, Mode mode) {
-        GetGenericIcuQcReq req;
+        GetIcuQcSummaryReq req;
+        LocalDateTime now = TimeUtils.roundToMicros(TimeUtils.getNowUtc());
         try {
-            req = ProtoUtils.parseJsonToProto(json, GetGenericIcuQcReq.newBuilder());
+            if (mode == Mode.DETAIL) {
+                GetIcuQcDetailReq detail =
+                    ProtoUtils.parseJsonToProto(json, GetIcuQcDetailReq.newBuilder());
+                if (detail.getCode().isBlank()) return error(StatusCode.INVALID_QC_ITEM_CODE);
+                LocalDateTime asOf = parseTime(detail.getAsOfIso8601(), mode);
+                if (asOf == null || asOf.isAfter(now)) return error(StatusCode.INVALID_TIME_RANGE);
+                now = asOf;
+                req = GetIcuQcSummaryReq.newBuilder().setDeptId(detail.getDeptId())
+                    .setQueryStartIso8601(detail.getStatsStartIso8601())
+                    .setQueryEndIso8601(detail.getStatsEndIso8601())
+                    .addItemCode(detail.getCode()).build();
+            } else {
+                req = ProtoUtils.parseJsonToProto(json, GetIcuQcSummaryReq.newBuilder());
+            }
         } catch (Exception e) {
             return error(StatusCode.PARSE_JSON_FAILED);
         }
-        boolean legacy = mode == Mode.LEGACY;
         LocalDateTime start = parseTime(req.getQueryStartIso8601(), mode);
         LocalDateTime end = parseTime(req.getQueryEndIso8601(), mode);
         if (start == null || end == null) return error(StatusCode.INVALID_TIME_FORMAT);
-        LocalDateTime now = TimeUtils.roundToMicros(TimeUtils.getNowUtc());
+        if (mode == Mode.DETAIL && end.isAfter(now)) return error(StatusCode.INVALID_TIME_RANGE);
         if (end.isAfter(now)) end = now;
         if (!end.isAfter(start) || start.isBefore(TimeUtils.getMin())) {
             return error(StatusCode.INVALID_TIME_RANGE);
         }
-        if (mode == Mode.DETAIL && req.getItemCodeCount() != 1) {
-            return error(StatusCode.INVALID_QC_ITEM_CODE);
-        }
         Set<String> codes = new HashSet<>(req.getItemCodeList());
-        if (legacy) codes.removeIf(String::isBlank);
         boolean all = codes.isEmpty();
 
-        IcuQcConfigPB config = legacy ? settings.getIcuQcConfigPb()
-            : settings.getReportConfig().orElse(null);
+        IcuQcConfigPB config = settings.getReportConfig().orElse(null);
         if (config == null) return error("质控配置损坏，请先核对系统设置");
         List<String> depts = departments(req.getDeptId(), config);
         if (depts.isEmpty()) return error(StatusCode.DEPARTMENT_NOT_FOUND);
@@ -128,14 +139,13 @@ public class GenericIcuQcService {
         Map<QcMetric, QcSeries> results = new LinkedHashMap<>();
         for (QcMetric metric : QcMetric.values()) {
             if (!all && !codes.remove(metric.code)) continue;
-            boolean ready = legacy ? metric.legacyImplemented()
-                : metric.status(config) == IcuQcStatusPB.ICU_QC_LOCAL;
+            boolean ready = metric.status(config) == IcuQcStatusPB.ICU_QC_LOCAL;
             if (!ready && mode == Mode.DETAIL) return error(StatusCode.INVALID_QC_ITEM_CODE);
             results.put(metric, ready
                 ? new QcSeries(start, end, zone, mode)
                 : null);
         }
-        if (!legacy && !codes.isEmpty()) return error(StatusCode.INVALID_QC_ITEM_CODE);
+        if (!codes.isEmpty()) return error(StatusCode.INVALID_QC_ITEM_CODE);
         Map<QcMetric, String> errors = new EnumMap<>(QcMetric.class);
         if (results.get(DOCTOR) != null) {
             staff.calculate(depts, config.getDoctorRoleIdList(), /* OUT */ results.get(DOCTOR));
@@ -149,27 +159,16 @@ public class GenericIcuQcService {
             List<PatientRecord> records;
             boolean scores = results.containsKey(APACHE) || results.containsKey(SMR)
                 || results.containsKey(DVT);
-            if (legacy) {
-                // 原患者接口为严格大于起点。医生评分包含出科时刻。
-                LocalDateTime from = scores ? start.minusNanos(1_000) : start;
-                records = new ArrayList<>();
-                for (String dept : depts) {
-                    records.addAll(patientService.getPatientRecords(dept, from, end));
-                }
-                records.sort(Comparator.comparing(PatientRecord::getAdmissionTime,
-                    Comparator.nullsLast(Comparator.naturalOrder())));
-            } else {
-                LocalDateTime until = results.containsKey(RETURN) ? end.plusHours(48) : end;
-                if (until.isAfter(now)) until = now;
-                records = reader.findQcPatients(depts, start, until);
-                if (results.containsKey(RETURN)) {
-                    readmissions.calculate(records, /* OUT */ results.get(RETURN));
-                }
-                // 观察期内新入科者只能作为重返证据，不得进入其他指标的队列。
-                LocalDateTime cutoff = end;
-                records = records.stream()
-                    .filter(p -> p.getAdmissionTime().isBefore(cutoff)).toList();
+            LocalDateTime until = results.containsKey(RETURN) ? end.plusHours(48) : end;
+            if (until.isAfter(now)) until = now;
+            records = reader.findQcPatients(depts, start, until);
+            if (results.containsKey(RETURN)) {
+                readmissions.calculate(records, /* OUT */ results.get(RETURN));
             }
+            // 观察期内新入科者只能作为重返证据，不得进入其他指标的队列。
+            LocalDateTime cutoff = end;
+            records = records.stream()
+                .filter(p -> p.getAdmissionTime().isBefore(cutoff)).toList();
             if (scores) {
                 calculateDoctorScores(records, config, /* OUT */ results, errors);
                 if (!errors.isEmpty() && mode != Mode.SUMMARY) {
@@ -190,7 +189,7 @@ public class GenericIcuQcService {
                 }
             }
             if (results.get(BUNDLE) != null) {
-                calculateBundle(patients, config.getSepsisSepticShockDiagnosis(), legacy,
+                calculateBundle(patients, config.getSepsisSepticShockDiagnosis(),
                     /* OUT */ results.get(BUNDLE));
             }
             if (results.get(PATHOGEN) != null) {
@@ -203,30 +202,28 @@ public class GenericIcuQcService {
                 }
             }
             if (results.get(PAIN) != null || results.get(SEDATION) != null) {
-                calculateNursing(patients, config, legacy, /* OUT */ results);
+                calculateNursing(patients, config, /* OUT */ results);
             }
             if (results.get(UNPLANNED) != null && !PatientMetricCalc.unplanned(
-                patients, legacy, /* OUT */ results.get(UNPLANNED))) {
+                patients, /* OUT */ results.get(UNPLANNED))) {
                 String warning = "手术患者缺少计划转入标记，无法区分未知和非计划。";
                 if (mode == Mode.DETAIL) return error(warning);
                 errors.put(UNPLANNED, warning);
             }
-            if (legacy && results.get(RETURN) != null) {
-                readmissions.calculateLegacy(patients, /* OUT */ results.get(RETURN));
-            }
         }
         ReturnCode ok = ReturnCodeUtils.getReturnCode(messages, StatusCode.OK);
-        return new Report(ok, config, results, errors);
+        return new Report(ok, config, results, errors, now);
     }
 
     private LocalDateTime parseTime(String text, Mode mode) {
         try {
+            if (text.isBlank()) return null;
             if (mode == Mode.SUMMARY && text.matches("[0-9]{4}-[0-9]{2}")) {
                 return TimeUtils.getUtcFromLocalDateTime(
                     YearMonth.parse(text).atDay(1).atStartOfDay(), zone);
             }
             LocalDateTime value = TimeUtils.fromIso8601String(text, "UTC");
-            return mode == Mode.LEGACY ? value : TimeUtils.roundToMicros(value);
+            return TimeUtils.roundToMicros(value);
         } catch (DateTimeException e) {
             return null;
         }
@@ -278,7 +275,7 @@ public class GenericIcuQcService {
     }
 
     private void calculateNursing(List<PatientRecord> patients, IcuQcConfigPB config,
-        boolean legacy, /* OUT */ Map<QcMetric, QcSeries> results) {
+        /* OUT */ Map<QcMetric, QcSeries> results) {
         Set<String> pain = results.get(PAIN) == null ? Set.of()
             : new LinkedHashSet<>(config.getPainScoreGroupCodeList());
         Set<String> sedation = results.get(SEDATION) == null ? Set.of()
@@ -290,10 +287,7 @@ public class GenericIcuQcService {
         List<Long> ids = ids(patients);
         if (!groups.isEmpty() && !ids.isEmpty()) {
             QcSeries range = results.get(PAIN) == null ? results.get(SEDATION) : results.get(PAIN);
-            List<PatientScore> rows = legacy
-                ? nursingScores.findByPidInAndScoreGroupCodeInAndIsDeletedFalse(
-                    ids, List.copyOf(groups))
-                : nursingScores.findQcAssessments(ids, List.copyOf(groups),
+            List<PatientScore> rows = nursingScores.findQcAssessments(ids, List.copyOf(groups),
                     range.start(), range.end());
             for (PatientScore row : rows) {
                 if (pain.contains(row.getScoreGroupCode())) {
@@ -305,10 +299,10 @@ public class GenericIcuQcService {
             }
         }
         if (results.get(PAIN) != null) {
-            PatientMetricCalc.nursing(patients, painScores, legacy, /* OUT */ results.get(PAIN));
+            PatientMetricCalc.nursing(patients, painScores, /* OUT */ results.get(PAIN));
         }
         if (results.get(SEDATION) != null) {
-            PatientMetricCalc.nursing(patients, sedationScores, legacy,
+            PatientMetricCalc.nursing(patients, sedationScores,
                 /* OUT */ results.get(SEDATION));
         }
     }
@@ -332,12 +326,11 @@ public class GenericIcuQcService {
     }
 
     private void calculateBundle(List<PatientRecord> patients,
-        SepsisSepticShockDiagnosisConfigPB config, boolean legacy, /* OUT */ QcSeries series) {
+        SepsisSepticShockDiagnosisConfigPB config, /* OUT */ QcSeries series) {
         List<PatientRecord> admissions = patients.stream()
             .filter(patient -> series.contains(patient.getAdmissionTime())).toList();
-        List<SepsisAndSepticShockCasePB> cases = legacy
-            ? bundles.buildSepticShockCasesReadOnly(ids(patients))
-            : bundles.buildSepticShockCasesReadOnly(ids(admissions), config);
+        List<SepsisAndSepticShockCasePB> cases =
+            bundles.buildSepticShockCasesReadOnly(ids(admissions), config);
         Map<Long, SepsisAndSepticShockBundlePB> byPid = new HashMap<>();
         for (SepsisAndSepticShockCasePB item : cases) {
             if (item.hasBundle()) byPid.putIfAbsent(item.getBundle().getPid(), item.getBundle());
@@ -382,22 +375,21 @@ public class GenericIcuQcService {
 
     private Report error(StatusCode code) {
         return new Report(ReturnCodeUtils.getReturnCode(messages, code),
-            IcuQcConfigPB.getDefaultInstance(), Map.of(), Map.of());
+            IcuQcConfigPB.getDefaultInstance(), Map.of(), Map.of(), null);
     }
 
     private Report error(String message) {
         ReturnCode rt = ReturnCodeUtils.getReturnCode(
             messages, StatusCode.INTERNAL_EXCEPTION, message);
-        return new Report(rt, IcuQcConfigPB.getDefaultInstance(), Map.of(), Map.of());
+        return new Report(rt, IcuQcConfigPB.getDefaultInstance(), Map.of(), Map.of(), null);
     }
 
     private record Report(ReturnCode rt, IcuQcConfigPB config, Map<QcMetric, QcSeries> results,
-        Map<QcMetric, String> errors) {}
+        Map<QcMetric, String> errors, LocalDateTime asOf) {}
 
     private final String zone;
     private final List<String> messages;
-    private final IcuQcConfigService settings;
-    private final PatientService patientService;
+    private final IcuQcConfigReader settings;
     private final PatientReader reader;
     private final SepsisAndSepticShockBundleService bundles;
     private final BedUtilizationCalc beds;

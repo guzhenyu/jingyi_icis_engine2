@@ -35,7 +35,7 @@ class PatientMetricCalcTests {
             6L, List.of(score(END, "10")));
 
         QcSeries series = checkPeriods(s ->
-            PatientMetricCalc.nursing(patients, scores, false, s));
+            PatientMetricCalc.nursing(patients, scores, s));
 
         assertCounts(series.total(), 2, 4);
         assertCounts(series.month(START), 1, 2);
@@ -56,15 +56,8 @@ class PatientMetricCalcTests {
             1L, List.of(score(FEB, "3")),
             2L, List.of(score(FEB, "4")));
         QcSeries current = checkPeriods(s ->
-            PatientMetricCalc.nursing(patients, scores, false, s));
-        QcSeries legacy = checkPeriods(s ->
-            PatientMetricCalc.nursing(patients, scores, true, s));
-
+            PatientMetricCalc.nursing(patients, scores, s));
         assertCounts(current.total(), 0, 2);
-        assertCounts(legacy.total(), 2, 2);
-        assertCounts(legacy.month(START), 0, 1);
-        assertCounts(legacy.month(FEB), 1, 1);
-        assertCounts(legacy.month(MAR), 0, 0);
     }
 
     @Test
@@ -162,14 +155,12 @@ class PatientMetricCalcTests {
         PatientRecord medical = stay(5, START, null);
 
         QcSeries invalid = new QcSeries(START, END, ZONE, QcSeries.Mode.SUMMARY);
-        assertThat(PatientMetricCalc.unplanned(List.of(unknown), false, invalid)).isFalse();
-        QcSeries legacy = new QcSeries(START, END, ZONE, QcSeries.Mode.LEGACY);
-        assertThat(PatientMetricCalc.unplanned(List.of(unknown), true, legacy)).isTrue();
-        assertCounts(legacy.total(), 1, 1);
+        assertThat(PatientMetricCalc.unplanned(List.of(unknown), invalid)).isFalse();
+
 
         List<PatientRecord> valid = List.of(planned, unplanned, outside, medical);
         QcSeries current = checkPeriods(s ->
-            assertThat(PatientMetricCalc.unplanned(valid, false, s)).isTrue());
+            assertThat(PatientMetricCalc.unplanned(valid, s)).isTrue());
         assertCounts(current.total(), 1, 2);
         assertCounts(current.month(START), 0, 0);
         assertCounts(current.month(FEB), 0, 1);
@@ -178,7 +169,7 @@ class PatientMetricCalcTests {
 
     // 同一批事实分别走兼容报表、无明细总览和单时段下钻，逐桶核对数值及证据。
     private static QcSeries checkPeriods(Consumer<QcSeries> calculate) {
-        QcSeries series = new QcSeries(START, END, ZONE, QcSeries.Mode.LEGACY);
+        QcSeries series = new QcSeries(START, END, ZONE, QcSeries.Mode.MONTH_DETAILS);
         QcSeries summary = new QcSeries(START, END, ZONE, QcSeries.Mode.SUMMARY);
         calculate.accept(series);
         calculate.accept(summary);
@@ -202,7 +193,7 @@ class PatientMetricCalcTests {
     private static void assertCounts(QcBucket bucket, double numerator, double denominator) {
         assertThat(bucket.numerator()).isEqualTo(numerator);
         assertThat(bucket.denominator()).isEqualTo(denominator);
-        assertThat(bucket.value().getRatio()).isEqualTo(
+        assertThat(bucket.value().getSingle().getRatio()).isEqualTo(
             denominator == 0 ? 0 : numerator / denominator);
     }
 

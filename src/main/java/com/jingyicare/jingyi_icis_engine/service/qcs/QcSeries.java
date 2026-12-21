@@ -15,7 +15,7 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 @Getter
 @Accessors(fluent = true)
 final class QcSeries {
-    enum Mode { SUMMARY, DETAIL, LEGACY }
+    enum Mode { SUMMARY, DETAIL, MONTH_DETAILS }
 
     QcSeries(LocalDateTime start, LocalDateTime end, String zoneId, Mode mode) {
         this.start = start;

@@ -66,10 +66,6 @@ enum QcMetric {
         };
     }
 
-    boolean legacyImplemented() {
-        return implemented && this != PATHOGEN;
-    }
-
     IcuQcStatusPB status(IcuQcConfigPB config) {
         if (!implemented) return ICU_QC_UNAVAILABLE;
         boolean missing = switch (this) {

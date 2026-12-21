@@ -1808,11 +1808,6 @@ public class IcisController {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.getIcuQcDetail(json)));
     }
 
-    @PostMapping("/nhcqc/getgenericicuqc")
-    public ResponseEntity<String> getGenericIcuQc(@RequestBody String getGenericIcuQcReqJson) {
-        return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.getGenericIcuQc(getGenericIcuQcReqJson)));
-    }
-
     @PostMapping("/therapy/getsepticshockcase")
     public ResponseEntity<String> getSepticShockCase(@RequestBody String getSepticShockCaseReqJson) {
         return ResponseEntity.ok(ProtoUtils.protoToJson(webApiService.getSepticShockCase(getSepticShockCaseReqJson)));

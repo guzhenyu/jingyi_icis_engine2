@@ -28,7 +28,7 @@ import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSettings.SystemSettingFunctionId;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.*;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
-import com.jingyicare.jingyi_icis_engine.service.settings.IcuQcConfigService;
+import com.jingyicare.jingyi_icis_engine.service.settings.qcs.IcuQcConfigReader;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
@@ -61,9 +61,9 @@ class PathogenCalcTests extends TestsBase {
         sample("B", "lab-A", "血培养", FIRST.minusMinutes(1));
         snapshot(a, collected);
         IcuQcMetricSummaryPB row = summary("2025-03");
-        assertThat(row.getTotal().getRatio()).isEqualTo(0.5);
-        assertThat(row.getTotal().getReviewCount()).isEqualTo(2);
-        assertThat(row.getTotal().getTestReviewCount()).isEqualTo(1);
+        assertThat(row.getTotal().getSingle().getRatio()).isEqualTo(0.5);
+        assertThat(row.getTotal().getSingle().getReviewCount()).isEqualTo(2);
+        assertThat(row.getTotal().getSingle().getTestReviewCount()).isEqualTo(1);
         assertThat(ProtoUtils.protoToJson(row)).contains("reviewCount", "testReviewCount")
             .doesNotContain("synthetic", "青霉素", "lab-A", "reportId");
         GetIcuQcDetailResp response = detail(row.getTotal());
@@ -81,10 +81,7 @@ class PathogenCalcTests extends TestsBase {
             "collectionIso8601", "testOrderIso8601", "purposePending");
         // 外部作废不触发本地快照失效，旧快照不得复活该证据。
         em.find(PatientLisItem.class, collected.getReportId()).setStatus("已作废");
-        assertThat(summary("2025-02").getTotal().getNumerator()).isZero();
-        assertThat(service.getGenericIcuQc(request("2025-01-01T00:00:00+08:00",
-            "2025-02-01T00:00:00+08:00")).getPreAntibioticPathogenTestRate()
-            .getId().getImplemented()).isFalse();
+        assertThat(summary("2025-02").getTotal().getSingle().getNumerator()).isZero();
     }
 
     @Test
@@ -92,11 +89,11 @@ class PathogenCalcTests extends TestsBase {
         MedicationExecutionRecord a = dose("A", FIRST);
         order("A", "lab", true);
         snapshot(a, sample("A", "lab", "血培养", FIRST.minusMinutes(1)));
-        assertThat(summary("2025-02").getTotal().getNumerator()).isOne();
+        assertThat(summary("2025-02").getTotal().getSingle().getNumerator()).isOne();
         em.find(MedicationExecutionRecord.class, a.getId()).setMedicationDosageGroup(
             ProtoUtils.encodeDosageGroup(MedicationDosageGroupPB.newBuilder()
                 .addMd(MedicationDosagePB.newBuilder().setName("其他药品")).build()));
-        assertThat(summary("2025-02").getTotal().getDenominator()).isZero();
+        assertThat(summary("2025-02").getTotal().getSingle().getDenominator()).isZero();
     }
 
     @Test
@@ -106,13 +103,13 @@ class PathogenCalcTests extends TestsBase {
         sample("A", "missing", "血培养", FIRST.minusMinutes(10));
         sample("A", "lab", "痰培养", FIRST.plusMinutes(1));
         IcuQcMetricItemPB pending = summary("2025-02").getTotal();
-        assertThat(pending.getNumerator()).isZero();
-        assertThat(pending.getTestReviewCount()).isOne();
+        assertThat(pending.getSingle().getNumerator()).isZero();
+        assertThat(pending.getSingle().getTestReviewCount()).isOne();
         PatientLisResult valid = sample("A", "lab", "痰培养", FIRST.minusMinutes(3));
         sample("A", "lab", "痰培养", FIRST.minusMinutes(2));
         IcuQcMetricItemPB found = summary("2025-02").getTotal();
-        assertThat(found.getNumerator()).isOne();
-        assertThat(found.getTestReviewCount()).isZero();
+        assertThat(found.getSingle().getNumerator()).isOne();
+        assertThat(found.getSingle().getTestReviewCount()).isZero();
         assertThat(detail(found).getPatient(0).getPathogen().getResultId())
             .isEqualTo(valid.getId());
     }
@@ -125,10 +122,10 @@ class PathogenCalcTests extends TestsBase {
         order("A", "lab-A", true);
         sample("A", "lab-A", "血培养", FIRST.plusDays(2));
         IcuQcMetricSummaryPB row = summary("2025-03");
-        assertThat(row.getTotal().getDenominator()).isOne();
-        assertThat(row.getTotal().getNumerator()).isZero();
-        assertThat(row.getMonth(0).getTestReviewCount()).isOne();
-        assertThat(row.getMonth(1).getTestReviewCount()).isZero();
+        assertThat(row.getTotal().getSingle().getDenominator()).isOne();
+        assertThat(row.getTotal().getSingle().getNumerator()).isZero();
+        assertThat(row.getMonth(0).getSingle().getTestReviewCount()).isOne();
+        assertThat(row.getMonth(1).getSingle().getTestReviewCount()).isZero();
         for (IcuQcMetricItemPB month : row.getMonthList()) {
             assertThat(detail(month).getPatientCount()).isOne();
         }
@@ -157,7 +154,7 @@ class PathogenCalcTests extends TestsBase {
         MedicationExecutionRecord action = dose("actual", null);
         em.persist(MedicationExecutionAction.builder().medicationExecutionRecordId(action.getId())
             .createAccountId("test").createdAt(FIRST).actionType(0).isDeleted(false).build());
-        assertThat(summary("2025-02").getTotal().getDenominator()).isOne();
+        assertThat(summary("2025-02").getTotal().getSingle().getDenominator()).isOne();
     }
 
     @Test
@@ -172,7 +169,7 @@ class PathogenCalcTests extends TestsBase {
         PatientLisResult missing = sample("A", "lab", "血培养", null);
         em.find(PatientLisItem.class, missing.getReportId()).setAuthTime(FIRST.minusMinutes(2));
         IcuQcMetricItemPB value = summary("2025-02").getTotal();
-        assertThat(value.getNumerator()).isZero();
+        assertThat(value.getSingle().getNumerator()).isZero();
         assertThat(detail(value).getPatient(0).getPathogen().getTestFinding()).contains("采样时间");
     }
 
@@ -187,7 +184,7 @@ class PathogenCalcTests extends TestsBase {
         try {
             for (String until : List.of("2025-02", "2026-01")) {
                 long before = sql.getPrepareStatementCount();
-                assertThat(summary(until).getTotal().getDenominator()).isEqualTo(2);
+                assertThat(summary(until).getTotal().getSingle().getDenominator()).isEqualTo(2);
                 // 质控配置、科室、患者、作废状态、医嘱、科室设置、快照、执行、检验。
                 assertThat(sql.getPrepareStatementCount() - before).isEqualTo(9);
             }
@@ -226,14 +223,17 @@ class PathogenCalcTests extends TestsBase {
     }
 
     private GetIcuQcDetailResp detail(IcuQcMetricItemPB value) {
-        GetIcuQcDetailResp response = service.getIcuQcDetail(request(
-            value.getStatsStartIso8601(), value.getStatsEndIso8601()));
+        GetIcuQcDetailResp response = service.getIcuQcDetail(ProtoUtils.protoToJson(
+            GetIcuQcDetailReq.newBuilder().setDeptId(DEPT).setCode(QcMetric.PATHOGEN.code)
+                .setStatsStartIso8601(value.getStatsStartIso8601())
+                .setStatsEndIso8601(value.getStatsEndIso8601())
+                .setAsOfIso8601(value.getStatsEndIso8601()).build()));
         assertThat(response.getValue()).isEqualTo(value);
         return response;
     }
 
     private String request(String start, String end) {
-        return ProtoUtils.protoToJson(GetGenericIcuQcReq.newBuilder().setDeptId(DEPT)
+        return ProtoUtils.protoToJson(GetIcuQcSummaryReq.newBuilder().setDeptId(DEPT)
             .setQueryStartIso8601(start).setQueryEndIso8601(end)
             .addItemCode(QcMetric.PATHOGEN.code).build());
     }
@@ -290,6 +290,6 @@ class PathogenCalcTests extends TestsBase {
     private static final LocalDateTime FIRST = ADMIT.plusHours(1);
     private int seq;
     @Autowired private EntityManager em;
-    @Autowired private GenericIcuQcService service;
-    @Autowired private IcuQcConfigService settings;
+    @Autowired private IcuQcReportService service;
+    @Autowired private IcuQcConfigReader settings;
 }

@@ -47,6 +47,7 @@ import com.jingyicare.jingyi_icis_engine.service.qcs.*;
 import com.jingyicare.jingyi_icis_engine.service.scores.ScoreMetaService;
 import com.jingyicare.jingyi_icis_engine.service.scores.ScoreService;
 import com.jingyicare.jingyi_icis_engine.service.settings.*;
+import com.jingyicare.jingyi_icis_engine.service.settings.qcs.IcuQcConfigService;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayConfigService;
 import com.jingyicare.jingyi_icis_engine.service.skincares.*;
 import com.jingyicare.jingyi_icis_engine.service.therapies.*;
@@ -99,7 +100,7 @@ public class WebApiService {
         @Autowired ChecklistService checklistService,
         @Autowired SkincareService skincareService,
         @Autowired ExtUrlService extUrlService,
-        @Autowired GenericIcuQcService genericIcuQcService,
+        @Autowired IcuQcReportService icuQcReportService,
         @Autowired IcuQcConfigService icuQcConfigService,
         @Autowired SettingService settingService,
         @Autowired SepsisAndSepticShockBundleService sepsisAndSepticShockBundleService,
@@ -152,7 +153,7 @@ public class WebApiService {
         this.checklistService = checklistService;
         this.skincareService = skincareService;
         this.extUrlService = extUrlService;
-        this.genericIcuQcService = genericIcuQcService;
+        this.icuQcReportService = icuQcReportService;
         this.icuQcConfigService = icuQcConfigService;
         this.settingService = settingService;
         this.sepsisAndSepticShockBundleService = sepsisAndSepticShockBundleService;
@@ -2250,19 +2251,13 @@ public class WebApiService {
     }
 
     public GetIcuQcSummaryResp getIcuQcSummary(String json) {
-        GetIcuQcSummaryResp resp = genericIcuQcService.getIcuQcSummary(json);
+        GetIcuQcSummaryResp resp = icuQcReportService.getIcuQcSummary(json);
         return metricService.recordApiMetrics(resp, GetIcuQcSummaryResp::getRt);
     }
 
     public GetIcuQcDetailResp getIcuQcDetail(String json) {
-        GetIcuQcDetailResp resp = genericIcuQcService.getIcuQcDetail(json);
+        GetIcuQcDetailResp resp = icuQcReportService.getIcuQcDetail(json);
         return metricService.recordApiMetrics(resp, GetIcuQcDetailResp::getRt);
-    }
-
-    public GetGenericIcuQcResp getGenericIcuQc(String getGenericIcuQcReqJson) {
-        GetGenericIcuQcResp resp = genericIcuQcService.getGenericIcuQc(getGenericIcuQcReqJson);
-        resp = metricService.recordApiMetrics(resp, GetGenericIcuQcResp::getRt);
-        return resp;
     }
 
     public GetSepticShockCaseResp getSepticShockCase(String getSepticShockCaseReqJson) {
@@ -2301,6 +2296,10 @@ public class WebApiService {
 
     public GetIqcConfigResp getIqcConfig(String getIqcConfigReqJson) {
         GetIqcConfigResp resp = icuQcConfigService.getIqcConfig(getIqcConfigReqJson);
+        if (resp.hasIqcConfig()) {
+            resp = resp.toBuilder()
+                .addAllCatalog(IcuQcReportService.catalog(resp.getIqcConfig())).build();
+        }
         resp = metricService.recordApiMetrics(resp, GetIqcConfigResp::getRt);
         return resp;
     }
@@ -2414,7 +2413,7 @@ public class WebApiService {
     private ChecklistService checklistService;
     private SkincareService skincareService;
     private ExtUrlService extUrlService;
-    private GenericIcuQcService genericIcuQcService;
+    private IcuQcReportService icuQcReportService;
     private IcuQcConfigService icuQcConfigService;
     private SettingService settingService;
     private SepsisAndSepticShockBundleService sepsisAndSepticShockBundleService;

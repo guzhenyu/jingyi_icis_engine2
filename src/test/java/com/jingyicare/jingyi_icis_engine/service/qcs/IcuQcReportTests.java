@@ -27,7 +27,7 @@ import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSettings.SystemSettingFunctionId;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
-import com.jingyicare.jingyi_icis_engine.service.settings.IcuQcConfigService;
+import com.jingyicare.jingyi_icis_engine.service.settings.qcs.IcuQcConfigReader;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 
@@ -90,11 +90,11 @@ class IcuQcReportTests extends TestsBase {
         GetIcuQcDetailResp beds = detail(BED.code, result.getMetric(0).getTotal());
         assertThat(beds.getUsage(0).getDeptId()).isEqualTo(DEPT);
         assertThat(beds.getAvailable(0).getDeptId()).isEqualTo(DEPT);
-        assertThat(beds.getValue().getRatio()).isEqualTo(0.5);
+        assertThat(beds.getValue().getSingle().getRatio()).isEqualTo(0.5);
         IcuQcMetricSummaryPB pain = result.getMetric(8);
-        assertThat(pain.getTotal().getDenominator()).isEqualTo(1);
-        assertThat(pain.getMonth(0).getRatio()).isOne();
-        assertThat(pain.getMonth(1).getRatio()).isZero();
+        assertThat(pain.getTotal().getSingle().getDenominator()).isEqualTo(1);
+        assertThat(pain.getMonth(0).getSingle().getRatio()).isOne();
+        assertThat(pain.getMonth(1).getSingle().getRatio()).isZero();
         GetIcuQcDetailResp jan = detail(PAIN.code, pain.getMonth(0));
         assertThat(jan.getPatient(0).getPatient().getDeptId()).isEqualTo(DEPT);
         assertThat(jan.getPatient(0).getEvidenceText()).isEqualTo("0");
@@ -141,10 +141,10 @@ class IcuQcReportTests extends TestsBase {
 
         GetIcuQcSummaryResp result = service.getIcuQcSummary(
             request("2025-01", "2025-02", APACHE.code, RETURN.code));
-        assertThat(result.getMetric(0).getTotal().getDenominator()).isEqualTo(3);
+        assertThat(result.getMetric(0).getTotal().getSingle().getDenominator()).isEqualTo(3);
         IcuQcMetricSummaryPB returns = result.getMetric(1);
-        assertThat(returns.getTotal().getNumerator()).isEqualTo(2);
-        assertThat(returns.getTotal().getDenominator()).isEqualTo(2);
+        assertThat(returns.getTotal().getSingle().getNumerator()).isEqualTo(2);
+        assertThat(returns.getTotal().getSingle().getDenominator()).isEqualTo(2);
         assertThat(detail(RETURN.code, returns.getTotal()).getPatientCount()).isEqualTo(2);
     }
 
@@ -165,7 +165,7 @@ class IcuQcReportTests extends TestsBase {
                 ICU_QC_INVALID_DATA, ICU_QC_INVALID_DATA);
         assertThat(result.getMetricList()).filteredOn(row -> row.getStatus() == ICU_QC_INVALID_DATA)
             .allSatisfy(row -> assertThat(row.hasTotal()).isFalse());
-        assertThat(service.getIcuQcDetail(request(START, END, UNPLANNED.code))
+        assertThat(service.getIcuQcDetail(detailRequest(START, END, UNPLANNED.code))
             .hasValue()).isFalse();
     }
 
@@ -216,11 +216,12 @@ class IcuQcReportTests extends TestsBase {
             .isEqualTo(StatusCode.INVALID_TIME_RANGE_VALUE);
         assertThat(service.getIcuQcSummary(request(START, END, "unknown")).getRt().getCode())
             .isEqualTo(StatusCode.INVALID_QC_ITEM_CODE_VALUE);
-        for (String json : List.of(request(START, END), request(START, END, VAP.code),
-            request(START, END, PAIN.code, DVT.code), request(START, END, ""))) {
-            assertThat(service.getIcuQcDetail(json).getRt().getCode())
+        for (String code : List.of(VAP.code, "", "unknown")) {
+            assertThat(service.getIcuQcDetail(detailRequest(START, END, code)).getRt().getCode())
                 .isEqualTo(StatusCode.INVALID_QC_ITEM_CODE_VALUE);
         }
+        assertThat(service.getIcuQcDetail(request(START, END, PAIN.code)).getRt().getCode())
+            .isEqualTo(StatusCode.PARSE_JSON_FAILED_VALUE);
         String until = "2025-02-01T00:00:01.123456+08:00";
         IcuQcMetricSummaryPB row = service.getIcuQcSummary(request(START, until, PAIN.code))
             .getMetric(0);
@@ -229,15 +230,21 @@ class IcuQcReportTests extends TestsBase {
     }
 
     private GetIcuQcDetailResp detail(String code, IcuQcMetricItemPB value) {
-        GetIcuQcDetailResp resp = service.getIcuQcDetail(request(
+        GetIcuQcDetailResp resp = service.getIcuQcDetail(detailRequest(
             value.getStatsStartIso8601(), value.getStatsEndIso8601(), code));
         assertThat(resp.getRt().getCode()).as(code).isZero();
         assertThat(resp.getValue()).as(code).isEqualTo(value);
         return resp;
     }
 
+    private String detailRequest(String start, String end, String code) {
+        return ProtoUtils.protoToJson(GetIcuQcDetailReq.newBuilder().setDeptId(DEPT)
+            .setStatsStartIso8601(start).setStatsEndIso8601(end).setCode(code)
+            .setAsOfIso8601("2026-01-01T00:00:00Z").build());
+    }
+
     private String request(String start, String end, String... codes) {
-        return ProtoUtils.protoToJson(GetGenericIcuQcReq.newBuilder()
+        return ProtoUtils.protoToJson(GetIcuQcSummaryReq.newBuilder()
             .setDeptId(DEPT).setQueryStartIso8601(start).setQueryEndIso8601(end)
             .addAllItemCode(List.of(codes)).build());
     }
@@ -263,6 +270,6 @@ class IcuQcReportTests extends TestsBase {
     private static final LocalDateTime FEB = JAN.plusMonths(1);
 
     @Autowired private EntityManager em;
-    @Autowired private GenericIcuQcService service;
-    @Autowired private IcuQcConfigService settings;
+    @Autowired private IcuQcReportService service;
+    @Autowired private IcuQcConfigReader settings;
 }

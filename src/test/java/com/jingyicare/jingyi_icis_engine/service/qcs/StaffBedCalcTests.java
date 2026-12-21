@@ -67,7 +67,7 @@ class StaffBedCalcTests extends TestsBase {
             assertThat(summary.total().staff()).isEmpty();
             assertThat(summary.months()).allSatisfy(bucket -> assertThat(bucket.staff()).isEmpty());
 
-            QcSeries legacy = new QcSeries(start, end, ZONE, QcSeries.Mode.LEGACY);
+            QcSeries legacy = new QcSeries(start, end, ZONE, QcSeries.Mode.MONTH_DETAILS);
             calc.calculate(depts, List.of(ROLE), /* OUT */ legacy);
             assertThat(sql.getPrepareStatementCount() - before).isEqualTo(10);
             for (int i = 0; i < legacy.months().size(); i++) {
@@ -93,7 +93,7 @@ class StaffBedCalcTests extends TestsBase {
             assertThat(details.total().value()).isEqualTo(summary.total().value());
             assertThat(details.total().staff()).isEqualTo(legacy.total().staff());
 
-            QcSeries noRoles = new QcSeries(start, end, ZONE, QcSeries.Mode.LEGACY);
+            QcSeries noRoles = new QcSeries(start, end, ZONE, QcSeries.Mode.MONTH_DETAILS);
             calc.calculate(depts, List.of(), /* OUT */ noRoles);
             assertThat(sql.getPrepareStatementCount() - before).isEqualTo(16);
             assertThat(noRoles.total().denominator()).isZero();

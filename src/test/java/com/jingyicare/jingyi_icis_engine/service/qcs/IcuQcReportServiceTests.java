@@ -37,16 +37,15 @@ import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
 import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreQcReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
-import com.jingyicare.jingyi_icis_engine.service.patients.PatientService;
-import com.jingyicare.jingyi_icis_engine.service.settings.IcuQcConfigService;
+import com.jingyicare.jingyi_icis_engine.service.settings.qcs.IcuQcConfigReader;
 import com.jingyicare.jingyi_icis_engine.service.therapies.SepsisAndSepticShockBundleService;
 import com.jingyicare.jingyi_icis_engine.utils.*;
 
-public class GenericIcuQcServiceTests {
+public class IcuQcReportServiceTests {
     @Test
     void septicShockBundleCompletionRateUsesAdmissionTimeAndQcAlarmFilter() {
-        PatientService patientService = mock(PatientService.class);
-        PatientReader patientReader = mock(PatientReader.class);
+        PatientReader patientService = mock(PatientReader.class);
+        PatientReader patientReader = patientService;
         SepsisAndSepticShockBundleService septicShockBundleService =
             mock(SepsisAndSepticShockBundleService.class);
 
@@ -69,10 +68,9 @@ public class GenericIcuQcServiceTests {
             needBundleFalseInJan,
             h1MissingInFeb,
             atQueryEnd);
-        when(patientService.getPatientRecords(eq("99999"), any(LocalDateTime.class), any(LocalDateTime.class)))
+        when(patientService.findQcPatients(eq(List.of("99999")), any(LocalDateTime.class), any(LocalDateTime.class)))
             .thenReturn(patients);
-        when(septicShockBundleService.buildSepticShockCasesReadOnly(List.of(
-            900000L, 900001L, 900002L, 900003L, 900004L, 900005L)))
+        when(septicShockBundleService.buildSepticShockCasesReadOnly(any(), any()))
             .thenReturn(List.of(
                 septicShockCase(900000L, h1UnfinishedBundle(900000L)),
                 septicShockCase(900001L, h1UnfinishedBundle(900001L)),
@@ -84,49 +82,47 @@ public class GenericIcuQcServiceTests {
                 septicShockCase(900004L, h1UnfinishedBundle(900004L)),
                 septicShockCase(900005L, h1UnfinishedBundle(900005L))));
 
-        GenericIcuQcService service = createService(
-            patientService, patientReader, septicShockBundleService);
+        IcuQcReportService service = createService(
+            patientReader, septicShockBundleService);
 
-        GetGenericIcuQcReq req = GetGenericIcuQcReq.newBuilder()
+        GetIcuQcSummaryReq req = GetIcuQcSummaryReq.newBuilder()
             .setDeptId("99999")
             .setQueryStartIso8601("2025-01-01T00:00:00.000Z")
             .setQueryEndIso8601("2025-03-01T00:00:00.000Z")
             .addItemCode(Consts.ICU_5_SEPTIC_SHOCK_BUNDLE_COMPLETION_RATE)
             .build();
 
-        GetGenericIcuQcResp resp = service.getGenericIcuQc(ProtoUtils.protoToJson(req));
+        GetIcuQcSummaryResp resp = service.getIcuQcSummary(ProtoUtils.protoToJson(req));
 
         assertThat(resp.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
-        IcuQcSepticShockBundleCompletionRatePB metric = resp.getSepticShockBundleCompletionRate();
-        assertThat(metric.getId().getImplemented()).isTrue();
-        assertThat(metric.getMonthItemList()).hasSize(2);
-        assertMetric(metric.getMonthItem(0), 1, 2, 0.5);
-        assertMetric(metric.getMonthItem(1), 0, 1, 0.0);
-        assertMetric(metric.getTotalItem(), 1, 3, 1.0 / 3.0);
+        IcuQcMetricSummaryPB metric = resp.getMetric(0);
+        assertThat(metric.getStatus()).isEqualTo(IcuQcStatusPB.ICU_QC_LOCAL);
+        assertThat(metric.getMonthList()).hasSize(2);
+        assertMetric(metric.getMonth(0).getSingle(), 1, 2, 0.5);
+        assertMetric(metric.getMonth(1).getSingle(), 0, 1, 0.0);
+        assertMetric(metric.getTotal().getSingle(), 1, 3, 1.0 / 3.0);
 
-        IcuQcSepticShockBundleCompletionRateItemPB janItem = metric.getMonthItem(0);
-        assertThat(janItem.getDetailList()).hasSize(2);
-        assertThat(janItem.getDetail(0).getDisplayBedNumber()).isEqualTo("B1");
-        assertThat(janItem.getDetail(0).getPatient().getPatientName()).isEqualTo("patient-900001");
-        assertThat(janItem.getDetail(0).getPatient().getIsDead()).isFalse();
-        assertThat(janItem.getDetail(0).getPatient().getAdmissionTimeIso8601()).isEqualTo("2025-01-10T08:00Z");
-        assertThat(janItem.getDetail(0).getBundleCompleted()).isFalse();
-        assertThat(janItem.getDetail(0).getH1Completed()).isFalse();
-        assertThat(janItem.getDetail(0).getH3Completed()).isTrue();
-        assertThat(janItem.getDetail(0).getH6Completed()).isTrue();
-        assertThat(janItem.getDetail(1).getDisplayBedNumber()).isEqualTo("B2");
-        assertThat(janItem.getDetail(1).getPatient().getIsDead()).isTrue();
-        assertThat(janItem.getDetail(1).getBundleCompleted()).isTrue();
-        assertThat(janItem.getDetail(1).getIsInNumerator()).isTrue();
+        GetIcuQcDetailResp janItem = detail(service, resp, metric, metric.getMonth(0));
+        assertThat(janItem.getBundleList()).hasSize(2);
+        assertThat(janItem.getBundle(0).getDisplayBedNumber()).isEqualTo("B1");
+        assertThat(janItem.getBundle(0).getPatient().getPatientName()).isEqualTo("patient-900001");
+        assertThat(janItem.getBundle(0).getPatient().getIsDead()).isFalse();
+        assertThat(janItem.getBundle(0).getPatient().getAdmissionTimeIso8601()).isEqualTo("2025-01-10T08:00Z");
+        assertThat(janItem.getBundle(0).getBundleCompleted()).isFalse();
+        assertThat(janItem.getBundle(0).getH1Completed()).isFalse();
+        assertThat(janItem.getBundle(0).getH3Completed()).isTrue();
+        assertThat(janItem.getBundle(0).getH6Completed()).isTrue();
+        assertThat(janItem.getBundle(1).getDisplayBedNumber()).isEqualTo("B2");
+        assertThat(janItem.getBundle(1).getPatient().getIsDead()).isTrue();
+        assertThat(janItem.getBundle(1).getBundleCompleted()).isTrue();
+        assertThat(janItem.getBundle(1).getIsInNumerator()).isTrue();
 
-        verify(septicShockBundleService).buildSepticShockCasesReadOnly(List.of(
-            900000L, 900001L, 900002L, 900003L, 900004L, 900005L));
         verify(septicShockBundleService, never()).buildSepticShockCases(any());
     }
 
     @Test
     void unplannedAdmissionRateRecognizesSurgeryInLegacyAndMultipleAdmissionTypes() {
-        PatientService patientService = mock(PatientService.class);
+        PatientReader patientService = mock(PatientReader.class);
         LocalDateTime admissionTime = LocalDateTime.of(2025, 1, 10, 8, 0);
         PatientRecord legacySurgery = patient(910001L, "99999", admissionTime);
         legacySurgery.setAdmissionType(3);
@@ -138,26 +134,25 @@ public class GenericIcuQcServiceTests {
         PatientRecord transfer = patient(910003L, "99999", admissionTime.plusHours(2));
         transfer.setAdmissionType(3);
         transfer.setAdmissionTypes("2,4");
-        when(patientService.getPatientRecords(
-            eq("99999"), any(LocalDateTime.class), any(LocalDateTime.class)))
+        when(patientService.findQcPatients(eq(List.of("99999")), any(LocalDateTime.class), any(LocalDateTime.class)))
             .thenReturn(List.of(legacySurgery, multipleTypes, transfer));
-        GenericIcuQcService service = createService(
-            patientService, mock(PatientReader.class), mock(SepsisAndSepticShockBundleService.class));
-        GetGenericIcuQcReq req = GetGenericIcuQcReq.newBuilder()
+        IcuQcReportService service = createService(
+            patientService, mock(SepsisAndSepticShockBundleService.class));
+        GetIcuQcSummaryReq req = GetIcuQcSummaryReq.newBuilder()
             .setDeptId("99999")
             .setQueryStartIso8601("2025-01-01T00:00:00.000Z")
             .setQueryEndIso8601("2025-02-01T00:00:00.000Z")
             .addItemCode(Consts.ICU_14_UNPLANNED_ICU_ADMISSION_RATE)
             .build();
 
-        GetGenericIcuQcResp resp = service.getGenericIcuQc(ProtoUtils.protoToJson(req));
+        GetIcuQcSummaryResp resp = service.getIcuQcSummary(ProtoUtils.protoToJson(req));
 
         assertThat(resp.getRt().getCode()).isEqualTo(StatusCode.OK_VALUE);
-        IcuQcPatientMetricItemPB total = resp.getUnplannedIcuAdmissionRate().getTotalItem();
+        IcuQcSingleResultPB total = resp.getMetric(0).getTotal().getSingle();
         assertThat(total.getNumerator()).isEqualTo(1.0);
         assertThat(total.getDenominator()).isEqualTo(2.0);
         assertThat(total.getRatio()).isEqualTo(0.5);
-        assertThat(total.getDetailList()).extracting(detail -> detail.getPatient().getPatientId())
+        assertThat(detail(service, resp, resp.getMetric(0), resp.getMetric(0).getTotal()).getPatientList()).extracting(detail -> detail.getPatient().getPatientId())
             .containsExactly(910001L, 910002L);
     }
 
@@ -168,18 +163,16 @@ public class GenericIcuQcServiceTests {
         when(scores.findByPidInAndTypeInAndIsDeletedFalse(IDS, VTE)).thenReturn(List.of(
             execution("Caprini2013", 1, false, "prevention_physical_only_exec", true),
             execution("Caprini", 2, null, "prevention_anticoagulant_only_exec", true)));
-        GetGenericIcuQcResp result = statistics(Consts.ICU_4_APACHE2_OVER15_ADMISSION_RATE,
+        GetIcuQcSummaryResp result = statistics(Consts.ICU_4_APACHE2_OVER15_ADMISSION_RATE,
             Consts.ICU_7_DVT_PREVENTION_RATE, Consts.ICU_11_STANDARDIZED_MORTALITY_RATIO);
         assertThat(result.getRt().getCode()).isZero();
-        assertThat(result.getApache2Over15AdmissionRate().getTotalItem()
-            .getDetail(0).getApache2Score()).isEqualTo(11);
-        assertThat(result.getStandardizedMortalityRatio().getTotalItem()
-            .getDetail(0).getPredictedMortalityRate()).isEqualTo(0.25);
-        assertThat(result.getDvtPreventionRate().getTotalItem().getNumerator()).isEqualTo(1);
-        assertThat(result.getDvtPreventionRate().getTotalItem().getDetail(0)
+        assertThat(patientDetail(result, "ICU-04").getApache2Score()).isEqualTo(11);
+        assertThat(patientDetail(result, "ICU-11").getPredictedMortalityRate()).isEqualTo(0.25);
+        assertThat(metric(result, "ICU-07").getTotal().getSingle().getNumerator()).isEqualTo(1);
+        assertThat(patientDetail(result, "ICU-07")
             .getEvidenceType()).isEqualTo("vte_caprini_2013");
-        verify(scores).findByPidInAndTypeInAndIsDeletedFalse(IDS, APACHE);
-        verify(scores).findByPidInAndTypeInAndIsDeletedFalse(IDS, VTE);
+        verify(scores, org.mockito.Mockito.atLeastOnce()).findByPidInAndTypeInAndIsDeletedFalse(IDS, APACHE);
+        verify(scores, org.mockito.Mockito.atLeastOnce()).findByPidInAndTypeInAndIsDeletedFalse(IDS, VTE);
         verifyNoMoreInteractions(scores);
     }
 
@@ -187,14 +180,14 @@ public class GenericIcuQcServiceTests {
     void legacyApachePreservesStoredTotalAndPercentageWithoutRecomputation() {
         when(scores.findByPidInAndTypeInAndIsDeletedFalse(IDS, APACHE))
             .thenReturn(List.of(apache(2, 5, true, 0.75f), apache(1, 15, null, 25f)));
-        GetGenericIcuQcResp result = statistics(Consts.ICU_4_APACHE2_OVER15_ADMISSION_RATE,
+        GetIcuQcSummaryResp result = statistics(Consts.ICU_4_APACHE2_OVER15_ADMISSION_RATE,
             Consts.ICU_11_STANDARDIZED_MORTALITY_RATIO);
         assertThat(result.getRt().getCode()).isZero();
-        assertThat(result.getApache2Over15AdmissionRate().getTotalItem().getNumerator())
+        assertThat(metric(result, "ICU-04").getTotal().getSingle().getNumerator())
             .isEqualTo(1);
-        assertThat(result.getStandardizedMortalityRatio().getTotalItem().getDenominator())
+        assertThat(metric(result, "ICU-11").getTotal().getSingle().getDenominator())
             .isEqualTo(0.25);
-        verify(scores).findByPidInAndTypeInAndIsDeletedFalse(IDS, APACHE);
+        verify(scores, org.mockito.Mockito.atLeastOnce()).findByPidInAndTypeInAndIsDeletedFalse(IDS, APACHE);
         verifyNoMoreInteractions(scores);
     }
 
@@ -204,11 +197,11 @@ public class GenericIcuQcServiceTests {
             execution("Caprini", 1, null, "prevention_physical_only_exec", false),
             execution("Caprini2013", 2, true, "prevention_unavailable_exec", true),
             execution("Padua", 3, false, "prevention_anticoagulant_physical_exec", true)));
-        GetGenericIcuQcResp result = statistics(Consts.ICU_7_DVT_PREVENTION_RATE);
+        GetIcuQcSummaryResp result = statistics(Consts.ICU_7_DVT_PREVENTION_RATE);
         assertThat(result.getRt().getCode()).isZero();
-        assertThat(result.getDvtPreventionRate().getTotalItem().getDetail(0)
+        assertThat(patientDetail(result, "ICU-07")
             .getEvidenceType()).isEqualTo("vte_padua");
-        verify(scores).findByPidInAndTypeInAndIsDeletedFalse(IDS, VTE);
+        verify(scores, org.mockito.Mockito.atLeastOnce()).findByPidInAndTypeInAndIsDeletedFalse(IDS, VTE);
         verifyNoMoreInteractions(scores);
     }
 
@@ -227,10 +220,10 @@ public class GenericIcuQcServiceTests {
             invalidEncoding)) {
             when(scores.findByPidInAndTypeInAndIsDeletedFalse(IDS, APACHE))
                 .thenReturn(List.of(invalid, apache(2, 16, true, 0.5f)));
-            GetGenericIcuQcResp result = statistics(Consts.ICU_4_APACHE2_OVER15_ADMISSION_RATE);
-            assertThat(result.getRt().getCode()).isEqualTo(StatusCode.INTERNAL_EXCEPTION_VALUE);
-            assertThat(result.getRt().getMsg()).contains("医生评分数据异常");
-            assertThat(result.hasApache2Over15AdmissionRate()).isFalse();
+            GetIcuQcSummaryResp result = statistics(Consts.ICU_4_APACHE2_OVER15_ADMISSION_RATE);
+            assertThat(result.getMetric(0).getStatus()).isEqualTo(IcuQcStatusPB.ICU_QC_INVALID_DATA);
+            assertThat(result.getMetric(0).getNote()).contains("医生评分数据异常");
+            assertThat(result.getMetric(0).hasTotal()).isFalse();
         }
     }
 
@@ -241,9 +234,9 @@ public class GenericIcuQcServiceTests {
         mismatched.setType("Padua");
         when(scores.findByPidInAndTypeInAndIsDeletedFalse(IDS, VTE))
             .thenReturn(List.of(mismatched));
-        GetGenericIcuQcResp result = statistics(Consts.ICU_7_DVT_PREVENTION_RATE);
-        assertThat(result.getRt().getCode()).isEqualTo(StatusCode.INTERNAL_EXCEPTION_VALUE);
-        assertThat(result.hasDvtPreventionRate()).isFalse();
+        GetIcuQcSummaryResp result = statistics(Consts.ICU_7_DVT_PREVENTION_RATE);
+        assertThat(result.getMetric(0).getStatus()).isEqualTo(IcuQcStatusPB.ICU_QC_INVALID_DATA);
+        assertThat(result.getMetric(0).hasTotal()).isFalse();
     }
 
     @Test
@@ -274,13 +267,13 @@ public class GenericIcuQcServiceTests {
                 .thenReturn(List.of(before, after));
             when(scores.findByPidInAndTypeInAndIsDeletedFalse(IDS, VTE))
                 .thenReturn(List.of(early, late));
-            GetGenericIcuQcResp empty = statistics(stay, byAdmission, SCORE_METRICS);
+            GetIcuQcSummaryResp empty = statistics(stay, byAdmission, SCORE_METRICS);
             assertThat(empty.getRt().getCode()).isZero();
-            IcuQcPatientMetricItemPB metric = empty.getApache2Over15AdmissionRate().getTotalItem();
+            IcuQcSingleResultPB metric = metric(empty, "ICU-04").getTotal().getSingle();
             assertThat(metric.getNumerator()).isZero();
             assertThat(metric.getDenominator()).isEqualTo(byAdmission ? 1d : 0d);
-            assertThat(empty.getDvtPreventionRate().getTotalItem().getNumerator()).isZero();
-            assertThat(empty.getStandardizedMortalityRatio().getTotalItem().getDenominator())
+            assertThat(metric(empty, "ICU-07").getTotal().getSingle().getNumerator()).isZero();
+            assertThat(metric(empty, "ICU-11").getTotal().getSingle().getDenominator())
                 .isZero();
 
             for (int hour : List.of(0, 2)) {
@@ -289,13 +282,12 @@ public class GenericIcuQcServiceTests {
                 when(scores.findByPidInAndTypeInAndIsDeletedFalse(IDS, VTE))
                     .thenReturn(List.of(early, late, execution("Caprini2013", hour,
                         false, ACTION, true)));
-                GetGenericIcuQcResp result = statistics(stay, byAdmission, SCORE_METRICS);
+                GetIcuQcSummaryResp result = statistics(stay, byAdmission, SCORE_METRICS);
                 assertThat(result.getRt().getCode()).isZero();
-                assertThat(result.getApache2Over15AdmissionRate().getTotalItem()
-                    .getDetail(0).getApache2Score()).isEqualTo(17);
-                assertThat(result.getStandardizedMortalityRatio().getTotalItem().getDenominator())
+                assertThat(patientDetail(result, "ICU-04").getApache2Score()).isEqualTo(17);
+                assertThat(metric(result, "ICU-11").getTotal().getSingle().getDenominator())
                     .isEqualTo(0.25);
-                assertThat(result.getDvtPreventionRate().getTotalItem().getDetail(0)
+                assertThat(patientDetail(result, "ICU-07")
                     .getEvidenceType()).isEqualTo("vte_caprini_2013");
             }
         }
@@ -309,18 +301,18 @@ public class GenericIcuQcServiceTests {
             LocalDateTime boundary = LocalDateTime.of(2025, month, 1, 0, 0);
             stay.setDischargeTime(boundary);
             evidenceAt(boundary);
-            GetGenericIcuQcResp result = statistics(stay, false, SCORE_METRICS);
+            GetIcuQcSummaryResp result = statistics(stay, false, SCORE_METRICS);
             assertThat(result.getRt().getCode()).isZero();
             double expected = month == 2 ? 1d : 0d;
-            IcuQcApache2Over15AdmissionRatePB apache = result.getApache2Over15AdmissionRate();
-            IcuQcDvtPreventionRatePB dvt = result.getDvtPreventionRate();
-            assertThat(apache.getMonthItem(0).getNumerator()).isZero();
-            assertThat(dvt.getMonthItem(0).getNumerator()).isZero();
-            assertThat(apache.getMonthItem(1).getNumerator()).isEqualTo(expected);
-            assertThat(dvt.getMonthItem(1).getNumerator()).isEqualTo(expected);
-            assertThat(apache.getTotalItem().getNumerator()).isEqualTo(expected);
-            assertThat(dvt.getTotalItem().getNumerator()).isEqualTo(expected);
-            assertThat(result.getStandardizedMortalityRatio().getTotalItem().getDenominator())
+            IcuQcMetricSummaryPB apache = metric(result, "ICU-04");
+            IcuQcMetricSummaryPB dvt = metric(result, "ICU-07");
+            assertThat(apache.getMonth(0).getSingle().getNumerator()).isZero();
+            assertThat(dvt.getMonth(0).getSingle().getNumerator()).isZero();
+            assertThat(apache.getMonth(1).getSingle().getNumerator()).isEqualTo(expected);
+            assertThat(dvt.getMonth(1).getSingle().getNumerator()).isEqualTo(expected);
+            assertThat(apache.getTotal().getSingle().getNumerator()).isEqualTo(expected);
+            assertThat(dvt.getTotal().getSingle().getNumerator()).isEqualTo(expected);
+            assertThat(metric(result, "ICU-11").getTotal().getSingle().getDenominator())
                 .isEqualTo(expected * 0.25);
         }
     }
@@ -332,26 +324,26 @@ public class GenericIcuQcServiceTests {
         stay.setAdmissionStatus(PatientEnums.ADMISSION_STATUS_DISCHARGED);
         stay.setDischargeTime(start);
         evidenceAt(start);
-        PatientService patients = mock(PatientService.class);
+        PatientReader patients = mock(PatientReader.class);
         LocalDateTime end = start.plusMonths(1);
-        when(patients.getPatientRecords("99999", start.minusNanos(1_000), end))
+        when(patients.findQcPatients(List.of("99999"), start, end))
             .thenReturn(List.of(stay));
         SepsisAndSepticShockBundleService bundles = mock(SepsisAndSepticShockBundleService.class);
-        GenericIcuQcService service = createService(patients, mock(PatientReader.class), bundles);
-        GetGenericIcuQcReq request = GetGenericIcuQcReq.newBuilder()
+        IcuQcReportService service = createService(patients, bundles);
+        GetIcuQcSummaryReq request = GetIcuQcSummaryReq.newBuilder()
             .setDeptId("99999").setQueryStartIso8601("2025-01-01T00:00:00Z")
             .setQueryEndIso8601("2025-02-01T00:00:00Z")
             .addAllItemCode(List.of(SCORE_METRICS))
             .addItemCode(Consts.ICU_5_SEPTIC_SHOCK_BUNDLE_COMPLETION_RATE).build();
-        GetGenericIcuQcResp result = service.getGenericIcuQc(ProtoUtils.protoToJson(request));
+        GetIcuQcSummaryResp result = service.getIcuQcSummary(ProtoUtils.protoToJson(request));
         assertThat(result.getRt().getCode()).isZero();
-        assertThat(result.getApache2Over15AdmissionRate().getTotalItem().getNumerator())
+        assertThat(metric(result, "ICU-04").getTotal().getSingle().getNumerator())
             .isEqualTo(1);
-        assertThat(result.getDvtPreventionRate().getTotalItem().getNumerator()).isEqualTo(1);
-        assertThat(result.getStandardizedMortalityRatio().getTotalItem().getDenominator())
+        assertThat(metric(result, "ICU-07").getTotal().getSingle().getNumerator()).isEqualTo(1);
+        assertThat(metric(result, "ICU-11").getTotal().getSingle().getDenominator())
             .isEqualTo(0.25);
-        verify(bundles).buildSepticShockCasesReadOnly(List.of());
-        verify(patients).getPatientRecords("99999", start.minusNanos(1_000), end);
+        verify(bundles).buildSepticShockCasesReadOnly(eq(List.of()), any());
+        verify(patients).findQcPatients(List.of("99999"), start, end);
         verifyNoMoreInteractions(patients);
     }
 
@@ -365,21 +357,42 @@ public class GenericIcuQcServiceTests {
         when(scores.findByPidInAndTypeInAndIsDeletedFalse(IDS, VTE)).thenReturn(List.of(dvt));
     }
 
-    private GetGenericIcuQcResp statistics(String... codes) {
+    private IcuQcReportService lastService;
+
+    private IcuQcMetricSummaryPB metric(GetIcuQcSummaryResp result, String code) {
+        return result.getMetricList().stream().filter(m -> m.getStandardCode().equals(code))
+            .findFirst().orElseThrow();
+    }
+
+    private IcuQcPatientMetricDetailPB patientDetail(GetIcuQcSummaryResp resp, String code) {
+        IcuQcMetricSummaryPB row = metric(resp, code);
+        return detail(lastService, resp, row, row.getTotal()).getPatient(0);
+    }
+
+    private GetIcuQcDetailResp detail(IcuQcReportService service, GetIcuQcSummaryResp resp,
+        IcuQcMetricSummaryPB row, IcuQcMetricItemPB value) {
+        return service.getIcuQcDetail(ProtoUtils.protoToJson(GetIcuQcDetailReq.newBuilder()
+            .setDeptId("99999").setCode(row.getCode()).setAsOfIso8601(resp.getAsOfIso8601())
+            .setStatsStartIso8601(value.getStatsStartIso8601())
+            .setStatsEndIso8601(value.getStatsEndIso8601()).build()));
+    }
+
+    private GetIcuQcSummaryResp statistics(String... codes) {
         return statistics(patient(PID, "99999", ADMITTED), false, codes);
     }
 
-    private GetGenericIcuQcResp statistics(PatientRecord stay, boolean byAdmission,
+    private GetIcuQcSummaryResp statistics(PatientRecord stay, boolean byAdmission,
         String... codes) {
-        PatientService patients = mock(PatientService.class);
-        when(patients.getPatientRecords(eq("99999"), any(), any())).thenReturn(List.of(stay));
-        GenericIcuQcService service = createService(patients, mock(PatientReader.class),
+        PatientReader patients = mock(PatientReader.class);
+        when(patients.findQcPatients(eq(List.of("99999")), any(), any())).thenReturn(List.of(stay));
+        IcuQcReportService service = createService(patients,
             mock(SepsisAndSepticShockBundleService.class), byAdmission);
-        GetGenericIcuQcReq request = GetGenericIcuQcReq.newBuilder()
+        GetIcuQcSummaryReq request = GetIcuQcSummaryReq.newBuilder()
             .setDeptId("99999").setQueryStartIso8601("2025-01-01T00:00:00Z")
             .setQueryEndIso8601("2025-03-01T00:00:00Z")
             .addAllItemCode(List.of(codes)).build();
-        return service.getGenericIcuQc(ProtoUtils.protoToJson(request));
+        lastService = service;
+        return service.getIcuQcSummary(ProtoUtils.protoToJson(request));
     }
 
     private DoctorScore apache(int hour, int total, Boolean complete, float prediction) {
@@ -412,30 +425,28 @@ public class GenericIcuQcServiceTests {
             .scoreTime(ADMITTED.plusHours(hour)).complete(complete).totalScore(total).build();
     }
 
-    private GenericIcuQcService createService(
-        PatientService patientService,
+    private IcuQcReportService createService(
         PatientReader patientReader,
         SepsisAndSepticShockBundleService septicShockBundleService
     ) {
-        return createService(patientService, patientReader, septicShockBundleService, false);
+        return createService(patientReader, septicShockBundleService, false);
     }
 
-    private GenericIcuQcService createService(
-        PatientService patientService, PatientReader patientReader,
+    private IcuQcReportService createService(
+        PatientReader patientReader,
         SepsisAndSepticShockBundleService septicShockBundleService, boolean byAdmission
     ) {
         ConfigProtoService protoService = mock(ConfigProtoService.class);
-        IcuQcConfigService icuQcConfigService = mock(IcuQcConfigService.class);
+        IcuQcConfigReader icuQcConfigService = mock(IcuQcConfigReader.class);
         DepartmentRepository deptRepo = mock(DepartmentRepository.class);
         when(protoService.getConfig()).thenReturn(testConfig());
-        when(icuQcConfigService.getIcuQcConfigPb()).thenReturn(testQcConfig().toBuilder()
+        when(icuQcConfigService.getReportConfig()).thenReturn(Optional.of(testQcConfig().toBuilder()
             .setApache2Over15AdmissionRate(IcuQcApache2Over15AdmissionRateConfigPB.newBuilder()
-                .setCountByAdmissionTime(byAdmission)).build());
+                .setCountByAdmissionTime(byAdmission)).build()));
         when(deptRepo.findByDeptIdAndIsDeletedFalse("99999")).thenReturn(Optional.of(dept("99999")));
-        return new GenericIcuQcService(
+        return new IcuQcReportService(
             protoService,
             icuQcConfigService,
-            patientService,
             patientReader,
             septicShockBundleService,
             mock(BedUtilizationCalc.class),
@@ -539,7 +550,7 @@ public class GenericIcuQcServiceTests {
             .build();
     }
 
-    private void assertMetric(IcuQcSepticShockBundleCompletionRateItemPB item, double numerator, double denominator, double ratio) {
+    private void assertMetric(IcuQcSingleResultPB item, double numerator, double denominator, double ratio) {
         assertThat(item.getNumerator()).isEqualTo(numerator);
         assertThat(item.getDenominator()).isEqualTo(denominator);
         assertThat(item.getRatio()).isEqualTo(ratio);

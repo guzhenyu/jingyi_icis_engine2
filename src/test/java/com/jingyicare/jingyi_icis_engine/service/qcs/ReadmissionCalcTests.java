@@ -26,16 +26,16 @@ class ReadmissionCalcTests {
             history(START, START.plusHours(48)),
             history(FEBRUARY, FEBRUARY.plusHours(2)),
             history(FEBRUARY.plusDays(5), FEBRUARY.plusDays(6)))));
-        QcSeries series = new QcSeries(START, END, "UTC", QcSeries.Mode.LEGACY);
+        QcSeries series = new QcSeries(START, END, "UTC", QcSeries.Mode.MONTH_DETAILS);
 
         calc.calculate(List.of(patient), series);
 
-        assertThat(series.month(START).value().getDenominator()).isEqualTo(1);
-        assertThat(series.month(START).value().getNumerator()).isZero();
-        assertThat(series.month(FEBRUARY).value().getDenominator()).isEqualTo(1);
-        assertThat(series.month(FEBRUARY).value().getNumerator()).isEqualTo(1);
-        assertThat(series.total().value().getNumerator()).isEqualTo(1);
-        assertThat(series.total().value().getDenominator()).isEqualTo(1);
+        assertThat(series.month(START).value().getSingle().getDenominator()).isEqualTo(1);
+        assertThat(series.month(START).value().getSingle().getNumerator()).isZero();
+        assertThat(series.month(FEBRUARY).value().getSingle().getDenominator()).isEqualTo(1);
+        assertThat(series.month(FEBRUARY).value().getSingle().getNumerator()).isEqualTo(1);
+        assertThat(series.total().value().getSingle().getNumerator()).isEqualTo(1);
+        assertThat(series.total().value().getSingle().getDenominator()).isEqualTo(1);
         List<IcuQcPatientMetricDetailPB> details = series.total().patients();
         assertThat(details).hasSize(3);
         assertThat(details.getFirst().getIsInNumerator()).isFalse();
@@ -68,9 +68,9 @@ class ReadmissionCalcTests {
         calc.calculate(patients, series);
 
         verify(reader).findReadmissions(List.of(1L, 2L, 3L));
-        assertThat(series.total().value().getNumerator()).isEqualTo(1);
-        assertThat(series.total().value().getDenominator()).isEqualTo(2);
-        assertThat(series.month(FEBRUARY).value().getRatio()).isEqualTo(0.5);
+        assertThat(series.total().value().getSingle().getNumerator()).isEqualTo(1);
+        assertThat(series.total().value().getSingle().getDenominator()).isEqualTo(2);
+        assertThat(series.month(FEBRUARY).value().getSingle().getRatio()).isEqualTo(0.5);
         assertThat(series.total().patients()).isEmpty();
     }
 
@@ -84,8 +84,8 @@ class ReadmissionCalcTests {
 
         calc.calculate(List.of(patient), series);
 
-        assertThat(series.total().value().getNumerator()).isZero();
-        assertThat(series.total().value().getDenominator()).isEqualTo(1);
+        assertThat(series.total().value().getSingle().getNumerator()).isZero();
+        assertThat(series.total().value().getSingle().getDenominator()).isEqualTo(1);
         assertThat(series.total().patients()).singleElement().satisfies(row -> {
             assertThat(row.getEvidenceType()).isEqualTo("patient_records");
             assertThat(row.getPatient().getAdmissionTimeIso8601())
@@ -94,22 +94,6 @@ class ReadmissionCalcTests {
         });
     }
 
-    @Test
-    void legacyUsesOnlyAdjacentRecordsAndKeepsItsDetailFields() {
-        QcSeries series = new QcSeries(START, END, "UTC", QcSeries.Mode.DETAIL);
-
-        calc.calculateLegacy(List.of(stay(1, "A", START, START.plusDays(1)),
-            stay(2, "A", START.plusDays(2), null)), series);
-
-        verifyNoInteractions(reader);
-        assertThat(series.total().value().getNumerator()).isEqualTo(1);
-        assertThat(series.total().value().getDenominator()).isEqualTo(1);
-        assertThat(series.total().patients()).singleElement().satisfies(row -> {
-            assertThat(row.getEvidenceType()).isEmpty();
-            assertThat(row.getDenominatorTimeIso8601()).isEmpty();
-            assertThat(row.getReadmissionTimeIso8601()).isEqualTo("2025-01-03T00:00Z");
-        });
-    }
 
     private static PatientRecord stay(
         long pid, String mrn, LocalDateTime admission, LocalDateTime discharge

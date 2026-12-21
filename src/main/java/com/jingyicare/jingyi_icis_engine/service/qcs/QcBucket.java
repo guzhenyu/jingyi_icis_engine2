@@ -10,7 +10,7 @@ import lombok.experimental.Accessors;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.*;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
-/** 一个实际统计区间。只有下钻及兼容接口收集明细。 */
+/** 一个实际统计区间。只有下钻收集明细。 */
 @Getter
 @Accessors(fluent = true)
 final class QcBucket {
@@ -37,12 +37,14 @@ final class QcBucket {
     }
 
     IcuQcMetricItemPB value() {
+        IcuQcSingleResultPB.Builder result = IcuQcSingleResultPB.newBuilder()
+            .setNumerator(numerator).setDenominator(denominator)
+            .setReviewCount(reviewCount).setTestReviewCount(testReviewCount);
+        if (denominator != 0) result.setRatio(numerator / denominator);
         return IcuQcMetricItemPB.newBuilder()
             .setStatsStartIso8601(TimeUtils.toIso8601StringWithNanos(start, zoneId))
             .setStatsEndIso8601(TimeUtils.toIso8601StringWithNanos(end, zoneId))
-            .setNumerator(numerator).setDenominator(denominator)
-            .setReviewCount(reviewCount).setTestReviewCount(testReviewCount)
-            .setRatio(denominator == 0 ? 0 : numerator / denominator).build();
+            .setSingle(result).build();
     }
 
     private final LocalDateTime start;

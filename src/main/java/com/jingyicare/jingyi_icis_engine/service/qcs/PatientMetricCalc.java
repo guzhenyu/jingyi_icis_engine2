@@ -59,18 +59,18 @@ final class PatientMetricCalc {
 
     static void dvt(List<PatientRecord> patients, Map<Long, List<VteExecution>> actions,
         /* OUT */ QcSeries series) {
-        assessment(patients, actions, true, true,
+        assessment(patients, actions, true,
             item -> new Evidence(item.time(), item.type(), ""), series);
     }
 
     static void nursing(List<PatientRecord> patients, Map<Long, List<PatientScore>> scores,
-        boolean legacy, /* OUT */ QcSeries series) {
-        assessment(patients, scores, false, !legacy, item -> new Evidence(
+        /* OUT */ QcSeries series) {
+        assessment(patients, scores, false, item -> new Evidence(
             item.getEffectiveTime(), item.getScoreGroupCode(), item.getScoreStr()), series);
     }
 
     private static <T> void assessment(List<PatientRecord> patients, Map<Long, List<T>> records,
-        boolean includeDischarge, boolean checkStay, Function<T, Evidence> convert,
+        boolean includeDischarge, Function<T, Evidence> convert,
         /* OUT */ QcSeries series) {
         int[] population = new int[series.months().size() + 1];
         for (PatientRecord patient : patients) {
@@ -83,8 +83,8 @@ final class PatientMetricCalc {
             for (T row : records.getOrDefault(patient.getId(), List.of())) {
                 Evidence event = convert.apply(row);
                 if (!series.contains(event.time())) continue;
-                if (checkStay && !inStay(patient, event.time())) continue;
-                if (checkStay && !includeDischarge
+                if (!inStay(patient, event.time())) continue;
+                if (!includeDischarge
                     && event.time().equals(patient.getDischargeTime())) continue;
                 if (first == null || event.before(first, includeDischarge)) first = event;
                 int index = series.index(event.time());
@@ -208,7 +208,7 @@ final class PatientMetricCalc {
         private double predicted;
     }
 
-    static boolean unplanned(List<PatientRecord> patients, boolean legacy,
+    static boolean unplanned(List<PatientRecord> patients,
         /* OUT */ QcSeries series) {
         for (PatientRecord patient : patients) {
             if (!series.contains(patient.getAdmissionTime())) continue;
@@ -217,7 +217,7 @@ final class PatientMetricCalc {
                 .contains(PatientEnums.ADMISSION_TYPE_SURGERY)
                 && !source.contains("手术室") && !source.contains("复苏室")
                 && !source.contains("麻醉恢复室") && !source.contains("PACU")) continue;
-            if (!legacy && !patient.hasAdmissionPlanFlag()) return false;
+            if (!patient.hasAdmissionPlanFlag()) return false;
             boolean hit = !patient.getIsPlannedAdmission();
             QcBucket month = series.month(patient.getAdmissionTime());
             series.total().add(hit ? 1 : 0, 1);
