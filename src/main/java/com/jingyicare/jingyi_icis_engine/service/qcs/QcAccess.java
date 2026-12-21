@@ -23,7 +23,9 @@ class QcAccess {
         configured.removeIf(String::isBlank);
         if (!"0".equals(dept)) {
             if (!configured.isEmpty() && !configured.contains(dept)) return List.of();
-            return permissions.canQueryQualityControl(dept) ? List.of(dept) : List.of();
+            return permissions.canQueryQualityControl(dept)
+                && departments.findByDeptIdAndIsDeletedFalse(dept).isPresent()
+                ? List.of(dept) : List.of();
         }
         return departments.findByIsDeletedFalse().stream().map(Department::getDeptId)
             .filter(id -> configured.isEmpty() || configured.contains(id))

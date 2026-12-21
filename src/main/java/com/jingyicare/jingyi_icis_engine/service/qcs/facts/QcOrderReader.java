@@ -26,7 +26,7 @@ public class QcOrderReader {
         for (HisOrder order : repository.orders(List.copyOf(facts.keySet()), until)) {
             QcPatientFacts patient = facts.get(order.getPid());
             if (order.getOrderId() == null || order.getOrderId().isBlank()) continue;
-            if (patient.stays().stream().noneMatch(stay -> stay.contains(order.getOrderTime()))) {
+            if (patient.stayAt(order.getOrderTime()) == null) {
                 continue;
             }
             String cancel = canceled.computeIfAbsent(patient.patient().getDeptId(),

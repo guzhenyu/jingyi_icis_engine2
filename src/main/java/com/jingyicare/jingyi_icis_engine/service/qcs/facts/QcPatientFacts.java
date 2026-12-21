@@ -37,6 +37,18 @@ public final class QcPatientFacts {
         this.stays = stays;
     }
 
+    public Stay stayAt(LocalDateTime time) {
+        if (time == null) return null;
+        int lo = 0;
+        int hi = stays.size();
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (stays.get(mid).start().isAfter(time)) hi = mid;
+            else lo = mid + 1;
+        }
+        return lo > 0 && stays.get(lo - 1).contains(time) ? stays.get(lo - 1) : null;
+    }
+
     public void setTubeIncomplete(boolean value) {
         tubeIncomplete = value;
     }
@@ -97,13 +109,14 @@ public final class QcPatientFacts {
         Map<Long, ScoreGroupPB> byId = new HashMap<>();
         for (ScoreGroupPB group : day.getScoreGroupsList()) byId.put(group.getId(), group);
         for (ScoreRecordFactPB fact : day.getScoreRecordFactsList()) {
-            if (!groups.contains(fact.getCode()) || !firstOccurrence("score", fact.getId())) continue;
+            if (!groups.contains(fact.getCode())) continue;
             ScoreGroupPB group = byId.get(fact.getId());
             if (group == null || !group.getCode().equals(fact.getCode())) {
                 throw new QcSnapshotReader.ReadFailure("护理评分与快照来源不符");
             }
+            if (!firstOccurrence("score", fact.getId())) continue;
             LocalDateTime at = time(fact.getEffectiveTimeUtcIso8601());
-            if (stays.stream().noneMatch(stay -> stay.contains(at))) continue;
+            if (stayAt(at) == null) continue;
             scores.add(PatientScore.builder().id(fact.getId()).pid(patient.getId())
                 .scoreGroupCode(fact.getCode()).effectiveTime(at)
                 .score(ProtoUtils.encodeScoreGroupPB(group))

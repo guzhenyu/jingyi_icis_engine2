@@ -1,6 +1,8 @@
 package com.jingyicare.jingyi_icis_engine.service.qcs;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -13,11 +15,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.boot.test.mock.mockito.MockBean;
+import com.jingyicare.jingyi_icis_engine.service.diseaseregistry.RegistryAccess;
+import com.jingyicare.jingyi_icis_engine.service.qcs.facts.QcSnapshotReader;
 
 import com.jingyicare.jingyi_icis_engine.entity.lis.PatientLisItem;
 import com.jingyicare.jingyi_icis_engine.entity.lis.PatientLisResult;
 import com.jingyicare.jingyi_icis_engine.entity.medications.*;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
+import com.jingyicare.jingyi_icis_engine.entity.patients.ReadmissionHistory;
 import com.jingyicare.jingyi_icis_engine.entity.settings.SystemSettings;
 import com.jingyicare.jingyi_icis_engine.entity.snapshots.PatientSnapshot;
 import com.jingyicare.jingyi_icis_engine.entity.users.Department;
@@ -35,8 +41,12 @@ import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 @Transactional
 class PathogenCalcTests extends TestsBase {
+    @MockBean private RegistryAccess access;
+    @MockBean private QcSnapshotReader snapshots;
+
     @BeforeEach
     void setup() {
+        when(access.canQueryQualityControl(DEPT)).thenReturn(true);
         Department dept = new Department();
         dept.setDeptId(DEPT);
         dept.setName(DEPT);
@@ -174,6 +184,23 @@ class PathogenCalcTests extends TestsBase {
     }
 
     @Test
+    void collectionFromPreviousAdmissionCannotQualifyFirstDoseAfterMergedReadmission() {
+        MedicationExecutionRecord execution = dose("return", FIRST.plusDays(3));
+        order("return", "lab-return", true);
+        sample("return", "lab-return", "血培养", FIRST);
+        em.persist(ReadmissionHistory.builder().patientId(execution.getPatientId())
+            .icuDischargeTime(FIRST.plusHours(1)).icuAdmissionTime(FIRST.plusDays(2)).build());
+        em.flush();
+        em.createQuery("update MedicalOrder m set m.orderTime = :at where m.orderId = :id")
+            .setParameter("at", FIRST.plusDays(2)).setParameter("id", "drug-return")
+            .executeUpdate();
+        IcuQcSingleResultPB result = summary("2025-03").getTotal().getSingle();
+        assertThat(result.getDenominator()).isOne();
+        assertThat(result.getNumerator()).isZero();
+        assertThat(result.getTestReviewCount()).isOne();
+    }
+
+    @Test
     void monthAndYearUseSameBatchQueries() {
         dose("batchA", FIRST);
         dose("batchB", FIRST);
@@ -185,7 +212,7 @@ class PathogenCalcTests extends TestsBase {
             for (String until : List.of("2025-02", "2026-01")) {
                 long before = sql.getPrepareStatementCount();
                 assertThat(summary(until).getTotal().getSingle().getDenominator()).isEqualTo(2);
-                // 质控配置、科室、患者、作废状态、医嘱、科室设置、快照、执行、检验。
+                // 权限与快照在测试中隔离。配置、科室、患者、重返、医嘱、科室设置、执行、作废状态、检验。
                 assertThat(sql.getPrepareStatementCount() - before).isEqualTo(9);
             }
         } finally {
@@ -208,6 +235,10 @@ class PathogenCalcTests extends TestsBase {
                 .setExecutionId(e.getId()).setOrderGroupId(e.getMedicationOrderGroupId())
                 .setStartTimeIso8601(iso).setAdministrationRouteCode("IV")
                 .setAdministrationRouteName("静滴")).build();
+        when(snapshots.read(any(), any())).thenAnswer(call -> {
+            PatientRecord patient = call.getArgument(0);
+            return patient.getId() == pb.getPid() ? List.of(pb) : List.of();
+        });
         em.persist(PatientSnapshot.builder().pid(e.getPatientId()).snapshotAt(FIRST)
             .statisticsDate(FIRST.toLocalDate()).payload(ProtoUtils.encodePatientSnapshot(pb))
             .build());

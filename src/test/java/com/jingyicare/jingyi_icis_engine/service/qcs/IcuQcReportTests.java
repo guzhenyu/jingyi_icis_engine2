@@ -3,6 +3,8 @@ package com.jingyicare.jingyi_icis_engine.service.qcs;
 import static com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.IcuQcStatusPB.*;
 import static com.jingyicare.jingyi_icis_engine.service.qcs.QcMetric.*;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -15,6 +17,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.boot.test.mock.mockito.MockBean;
+import com.jingyicare.jingyi_icis_engine.service.diseaseregistry.RegistryAccess;
+import com.jingyicare.jingyi_icis_engine.service.qcs.facts.QcSnapshotReader;
+import com.jingyicare.jingyi_icis_engine.service.qcs.facts.QcSnapshotPlan.Range;
+import com.jingyicare.jingyi_icis_engine.service.scores.ScoreReader;
+import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreReader;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule.Kind;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingScore.ScoreGroupPB;
 
 import com.jingyicare.jingyi_icis_engine.entity.doctors.DoctorScore;
 import com.jingyicare.jingyi_icis_engine.entity.patients.BedConfig;
@@ -33,8 +44,38 @@ import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
 
 @Transactional
 class IcuQcReportTests extends TestsBase {
+    @Autowired private ScoreReader nursing;
+    @Autowired private DoctorScoreReader doctors;
+    @MockBean private RegistryAccess access;
+    @MockBean private QcSnapshotReader snapshots;
+
     @BeforeEach
     void department() {
+        when(access.canQueryQualityControl(DEPT)).thenReturn(true);
+        // 回滚式数据库用例在当前事务中用真实模块生成事实，独立用例覆盖锁与回写。
+        when(snapshots.read(any(), any())).thenAnswer(call -> {
+            PatientRecord patient = call.getArgument(0);
+            List<Range> ranges = call.getArgument(1);
+            PatientSnapshotPB.Builder day = PatientSnapshotPB.newBuilder();
+            for (Kind kind : List.of(Kind.SCORE_GROUP, Kind.DOCTOR_SCORE)) {
+                Range range = ranges.stream().filter(r -> r.kinds().contains(kind))
+                    .findFirst().orElse(null);
+                if (range == null) continue;
+                if (kind == Kind.SCORE_GROUP) {
+                    ScoreReader.Day data = nursing.readSnapshot(patient.getId(),
+                        range.start(), range.end());
+                    day.addAllScoreGroups(data.groups()).addAllScoreRecordFacts(data.facts());
+                } else {
+                    try {
+                        day.setDoctorScore(doctors.list("ApacheII", patient.getId(),
+                            range.start(), range.end(), 0));
+                    } catch (RuntimeException e) {
+                        throw new QcSnapshotReader.ReadFailure("医生评分数据异常", e);
+                    }
+                }
+            }
+            return List.of(day.build());
+        });
         Department dept = new Department();
         dept.setDeptId(DEPT);
         dept.setName(DEPT);
@@ -54,7 +95,8 @@ class IcuQcReportTests extends TestsBase {
         em.persist(BedCount.builder().deptId(DEPT).bedCount(2).effectiveTime(JAN)
             .isDeleted(false).build());
         em.persist(PatientScore.builder().pid(patient.getId()).scoreGroupCode("cpot")
-            .score("test").scoreStr("0").effectiveTime(JAN.plusHours(1))
+            .score(ProtoUtils.encodeScoreGroupPB(ScoreGroupPB.newBuilder().setCode("cpot")
+                .build())).scoreStr("0").effectiveTime(JAN.plusHours(1))
             .isDeleted(false).modifiedAt(JAN).build());
         em.flush();
         em.clear();
@@ -67,8 +109,8 @@ class IcuQcReportTests extends TestsBase {
             .doesNotContain("patientId", "patientName", "employeeId", "hisMrn",
                 "synthetic-name", "\"detail\"", "\"staff\"", "\"usage\"");
         assertThat(result.getMetricList().stream().filter(row ->
-            row.getStatus() == ICU_QC_UNAVAILABLE).map(IcuQcMetricSummaryPB::getStandardCode))
-            .containsExactly("ICU-08", "ICU-12", "ICU-13", "ICU-16", "ICU-17",
+            row.getStatus() == ICU_QC_MISSING_CONFIG).map(IcuQcMetricSummaryPB::getStandardCode))
+            .containsExactly("ICU-06", "ICU-08", "ICU-12", "ICU-13", "ICU-16", "ICU-17",
                 "ICU-18", "ICU-19");
         for (IcuQcMetricSummaryPB row : result.getMetricList()) {
             if (row.getCode().equals(PATHOGEN.code)) {
@@ -76,7 +118,7 @@ class IcuQcReportTests extends TestsBase {
                 assertThat(row.hasTotal()).isFalse();
                 continue;
             }
-            if (row.getStatus() == ICU_QC_UNAVAILABLE) {
+            if (row.getStatus() == ICU_QC_MISSING_CONFIG) {
                 assertThat(row.hasTotal()).isFalse();
                 assertThat(row.getMonthCount()).isZero();
                 continue;
@@ -115,8 +157,8 @@ class IcuQcReportTests extends TestsBase {
                 GetIcuQcSummaryResp result = service.getIcuQcSummary(
                     request("2025-01", end, PAIN.code, SEDATION.code));
                 assertThat(result.getMetricCount()).isEqualTo(2);
-                // 系统配置、科室、患者、两个评分组的合并读取各一次。
-                assertThat(sql.getPrepareStatementCount() - before).isEqualTo(4);
+                // 系统配置、科室、患者、重返历史、合并评分各一次。
+                assertThat(sql.getPrepareStatementCount() - before).isEqualTo(5);
             }
             em.clear();
             long before = sql.getPrepareStatementCount();

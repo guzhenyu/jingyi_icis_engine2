@@ -10,29 +10,25 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
-import lombok.extern.slf4j.Slf4j;
 
 import com.jingyicare.jingyi_icis_engine.entity.patients.BedConfig;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 import com.jingyicare.jingyi_icis_engine.entity.scores.PatientScore;
-import com.jingyicare.jingyi_icis_engine.entity.users.Department;
+import com.jingyicare.jingyi_icis_engine.entity.patients.ReadmissionHistory;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.*;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSepticShock.*;
 import com.jingyicare.jingyi_icis_engine.proto.shared.Shared.ReturnCode;
-import com.jingyicare.jingyi_icis_engine.repository.scores.PatientScoreRepository;
-import com.jingyicare.jingyi_icis_engine.repository.users.DepartmentRepository;
+import com.jingyicare.jingyi_icis_engine.service.qcs.facts.QcPatientFacts;
 import com.jingyicare.jingyi_icis_engine.service.ConfigProtoService;
-import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreQcReader;
+import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreQcReader.VteExecution;
 import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreQcReader.ApacheScore;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientEnums;
 import com.jingyicare.jingyi_icis_engine.service.patients.PatientReader;
@@ -44,14 +40,11 @@ import com.jingyicare.jingyi_icis_engine.utils.ReturnCodeUtils;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 @Service
-@Slf4j
-@Transactional(readOnly = true)
 public class IcuQcReportService {
     public IcuQcReportService(ConfigProtoService proto, IcuQcConfigReader settings,
         PatientReader reader,
         SepsisAndSepticShockBundleService bundles, BedUtilizationCalc beds,
-        DepartmentRepository departments, StaffBedCalc staff, DoctorScoreQcReader doctorScores,
-        PatientScoreRepository nursingScores, ReadmissionCalc readmissions,
+        QcAccess access, StaffBedCalc staff, QcClinicalReader clinical, ReadmissionCalc readmissions,
         PathogenCalc pathogen) {
         this.zone = proto.getConfig().getZoneId();
         this.messages = proto.getConfig().getText().getStatusCodeMsgList();
@@ -59,10 +52,9 @@ public class IcuQcReportService {
         this.reader = reader;
         this.bundles = bundles;
         this.beds = beds;
-        this.departments = departments;
+        this.access = access;
         this.staff = staff;
-        this.doctorScores = doctorScores;
-        this.nursingScores = nursingScores;
+        this.clinical = clinical;
         this.readmissions = readmissions;
         this.pathogen = pathogen;
     }
@@ -132,7 +124,7 @@ public class IcuQcReportService {
 
         IcuQcConfigPB config = settings.getReportConfig().orElse(null);
         if (config == null) return error("质控配置损坏，请先核对系统设置");
-        List<String> depts = departments(req.getDeptId(), config);
+        List<String> depts = access.departments(req.getDeptId(), config);
         if (depts.isEmpty()) return error(StatusCode.DEPARTMENT_NOT_FOUND);
 
         // 局部快照贯穿一次查询。未接入项仅有目录，不读取任何患者数据。
@@ -162,18 +154,24 @@ public class IcuQcReportService {
             LocalDateTime until = results.containsKey(RETURN) ? end.plusHours(48) : end;
             if (until.isAfter(now)) until = now;
             records = reader.findQcPatients(depts, start, until);
-            if (results.containsKey(RETURN)) {
-                readmissions.calculate(records, /* OUT */ results.get(RETURN));
+            Set<QcMetric> selected = QcClinicalReader.selected(results);
+            Map<Long, List<ReadmissionHistory>> histories =
+                selected.isEmpty() && results.get(RETURN) == null ? Map.of()
+                    : reader.findReadmissions(ids(records));
+            if (results.get(RETURN) != null) {
+                readmissions.accumulate(records, histories, /* OUT */ results.get(RETURN));
             }
             // 观察期内新入科者只能作为重返证据，不得进入其他指标的队列。
             LocalDateTime cutoff = end;
             records = records.stream()
                 .filter(p -> p.getAdmissionTime().isBefore(cutoff)).toList();
+            List<QcPatientFacts> facts = clinical.read(records, histories, selected, config,
+                start, end, now, /* OUT */ errors);
+            if (mode == Mode.DETAIL && !errors.isEmpty()) {
+                return error(errors.values().iterator().next());
+            }
             if (scores) {
-                calculateDoctorScores(records, config, /* OUT */ results, errors);
-                if (!errors.isEmpty() && mode != Mode.SUMMARY) {
-                    return error(errors.values().iterator().next());
-                }
+                calculateDoctorScores(records, facts, config, /* OUT */ results);
             }
             List<PatientRecord> patients = records.stream()
                 .filter(p -> !PatientEnums.ADMISSION_STATUS_DISCHARGED.equals(
@@ -194,7 +192,7 @@ public class IcuQcReportService {
             }
             if (results.get(PATHOGEN) != null) {
                 try {
-                    pathogen.calculate(patients, config.getPreAntibioticPathogenTestRate(),
+                    pathogen.calculate(facts, config.getPreAntibioticPathogenTestRate(),
                         /* OUT */ results.get(PATHOGEN));
                 } catch (PathogenCalc.InvalidData e) {
                     if (mode == Mode.DETAIL) return error(e.getMessage());
@@ -202,8 +200,12 @@ public class IcuQcReportService {
                 }
             }
             if (results.get(PAIN) != null || results.get(SEDATION) != null) {
-                calculateNursing(patients, config, /* OUT */ results);
+                calculateNursing(patients, facts, config, /* OUT */ results);
             }
+            CohortCalc.calculate(facts, config, results);
+            ExtubationCalc.calculate(facts, config, now, results);
+            InfectionTrialCalc.calculate(facts, config, results);
+            NutritionTrialCalc.calculate(facts, config, now, results);
             if (results.get(UNPLANNED) != null && !PatientMetricCalc.unplanned(
                 patients, /* OUT */ results.get(UNPLANNED))) {
                 String warning = "手术患者缺少计划转入标记，无法区分未知和非计划。";
@@ -229,67 +231,38 @@ public class IcuQcReportService {
         }
     }
 
-    private List<String> departments(String dept, IcuQcConfigPB config) {
-        if (dept.isBlank()) return List.of();
-        Set<String> configured = config.getStatsDeptIdList().stream()
-            .filter(id -> !id.isBlank()).collect(Collectors.toCollection(LinkedHashSet::new));
-        if ("0".equals(dept)) {
-            if (!configured.isEmpty()) return List.copyOf(configured);
-            return departments.findByIsDeletedFalse().stream().map(Department::getDeptId).toList();
+    private void calculateDoctorScores(List<PatientRecord> patients, List<QcPatientFacts> facts,
+        IcuQcConfigPB config, /* OUT */ Map<QcMetric, QcSeries> results) {
+        Map<Long, List<ApacheScore>> apache = new HashMap<>();
+        Map<Long, List<VteExecution>> vte = new HashMap<>();
+        for (QcPatientFacts patient : facts) {
+            apache.put(patient.patient().getId(), patient.apache());
+            vte.put(patient.patient().getId(), patient.vte());
         }
-        if (!configured.isEmpty() && !configured.contains(dept)) return List.of();
-        return departments.findByDeptIdAndIsDeletedFalse(dept).isPresent()
-            ? List.of(dept) : List.of();
-    }
-
-    private void calculateDoctorScores(List<PatientRecord> patients, IcuQcConfigPB config,
-        /* OUT */ Map<QcMetric, QcSeries> results, Map<QcMetric, String> errors) {
-        List<Long> ids = ids(patients);
-        if (results.containsKey(APACHE) || results.containsKey(SMR)) {
-            try {
-                Map<Long, ApacheScore> first = PatientMetricCalc.firstScores(
-                    patients, doctorScores.apacheScores(ids));
-                if (results.containsKey(APACHE)) {
-                    PatientMetricCalc.apache(patients, first,
-                        config.getApache2Over15AdmissionRate().getCountByAdmissionTime(),
-                        /* OUT */ results.get(APACHE));
-                }
-                if (results.containsKey(SMR)) {
-                    PatientMetricCalc.mortality(patients, first, /* OUT */ results.get(SMR));
-                }
-            } catch (DoctorScoreQcReader.InvalidData e) {
-                log.error("读取 APACHE II 评分失败", e);
-                if (results.containsKey(APACHE)) errors.put(APACHE, e.getMessage());
-                if (results.containsKey(SMR)) errors.put(SMR, e.getMessage());
+        if (results.get(APACHE) != null || results.get(SMR) != null) {
+            Map<Long, ApacheScore> first = PatientMetricCalc.firstScores(patients, apache);
+            if (results.get(APACHE) != null) {
+                PatientMetricCalc.apache(patients, first,
+                    config.getApache2Over15AdmissionRate().getCountByAdmissionTime(),
+                    /* OUT */ results.get(APACHE));
+            }
+            if (results.get(SMR) != null) {
+                PatientMetricCalc.mortality(patients, first, /* OUT */ results.get(SMR));
             }
         }
-        if (results.containsKey(DVT)) {
-            try {
-                PatientMetricCalc.dvt(patients, doctorScores.vteExecutions(ids),
-                    /* OUT */ results.get(DVT));
-            } catch (DoctorScoreQcReader.InvalidData e) {
-                log.error("读取 VTE 执行记录失败", e);
-                errors.put(DVT, e.getMessage());
-            }
+        if (results.get(DVT) != null) {
+            PatientMetricCalc.dvt(patients, vte, /* OUT */ results.get(DVT));
         }
     }
 
-    private void calculateNursing(List<PatientRecord> patients, IcuQcConfigPB config,
-        /* OUT */ Map<QcMetric, QcSeries> results) {
-        Set<String> pain = results.get(PAIN) == null ? Set.of()
-            : new LinkedHashSet<>(config.getPainScoreGroupCodeList());
-        Set<String> sedation = results.get(SEDATION) == null ? Set.of()
-            : new LinkedHashSet<>(config.getSedationScoreGroupCodeList());
-        Set<String> groups = new LinkedHashSet<>(pain);
-        groups.addAll(sedation);
+    private void calculateNursing(List<PatientRecord> patients, List<QcPatientFacts> facts,
+        IcuQcConfigPB config, /* OUT */ Map<QcMetric, QcSeries> results) {
+        Set<String> pain = Set.copyOf(config.getPainScoreGroupCodeList());
+        Set<String> sedation = Set.copyOf(config.getSedationScoreGroupCodeList());
         Map<Long, List<PatientScore>> painScores = new HashMap<>();
         Map<Long, List<PatientScore>> sedationScores = new HashMap<>();
-        List<Long> ids = ids(patients);
-        if (!groups.isEmpty() && !ids.isEmpty()) {
-            QcSeries range = results.get(PAIN) == null ? results.get(SEDATION) : results.get(PAIN);
-            List<PatientScore> rows = nursingScores.findQcAssessments(ids, List.copyOf(groups),
-                    range.start(), range.end());
-            for (PatientScore row : rows) {
+        for (QcPatientFacts patient : facts) {
+            for (PatientScore row : patient.scores()) {
                 if (pain.contains(row.getScoreGroupCode())) {
                     painScores.computeIfAbsent(row.getPid(), key -> new ArrayList<>()).add(row);
                 }
@@ -393,10 +366,9 @@ public class IcuQcReportService {
     private final PatientReader reader;
     private final SepsisAndSepticShockBundleService bundles;
     private final BedUtilizationCalc beds;
-    private final DepartmentRepository departments;
+    private final QcAccess access;
     private final StaffBedCalc staff;
-    private final DoctorScoreQcReader doctorScores;
-    private final PatientScoreRepository nursingScores;
+    private final QcClinicalReader clinical;
     private final ReadmissionCalc readmissions;
     private final PathogenCalc pathogen;
 }

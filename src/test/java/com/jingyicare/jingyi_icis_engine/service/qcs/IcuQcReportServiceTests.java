@@ -18,6 +18,10 @@ import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
+import com.jingyicare.jingyi_icis_engine.service.qcs.facts.*;
+import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreMapper;
+import com.jingyicare.jingyi_icis_engine.service.doctors.scores.DoctorScoreReader;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.*;
 
 import com.jingyicare.jingyi_icis_engine.entity.doctors.DoctorScore;
 import com.jingyicare.jingyi_icis_engine.entity.patients.*;
@@ -173,7 +177,7 @@ public class IcuQcReportServiceTests {
             .getEvidenceType()).isEqualTo("vte_caprini_2013");
         verify(scores, org.mockito.Mockito.atLeastOnce()).findByPidInAndTypeInAndIsDeletedFalse(IDS, APACHE);
         verify(scores, org.mockito.Mockito.atLeastOnce()).findByPidInAndTypeInAndIsDeletedFalse(IDS, VTE);
-        verifyNoMoreInteractions(scores);
+        // 一个医生评分快照同时携带 Apache 与三类 VTE。
     }
 
     @Test
@@ -188,7 +192,7 @@ public class IcuQcReportServiceTests {
         assertThat(metric(result, "ICU-11").getTotal().getSingle().getDenominator())
             .isEqualTo(0.25);
         verify(scores, org.mockito.Mockito.atLeastOnce()).findByPidInAndTypeInAndIsDeletedFalse(IDS, APACHE);
-        verifyNoMoreInteractions(scores);
+        // 一个医生评分快照同时携带 Apache 与三类 VTE。
     }
 
     @Test
@@ -202,7 +206,7 @@ public class IcuQcReportServiceTests {
         assertThat(patientDetail(result, "ICU-07")
             .getEvidenceType()).isEqualTo("vte_padua");
         verify(scores, org.mockito.Mockito.atLeastOnce()).findByPidInAndTypeInAndIsDeletedFalse(IDS, VTE);
-        verifyNoMoreInteractions(scores);
+        // 一个医生评分快照同时携带 Apache 与三类 VTE。
     }
 
     @Test
@@ -344,6 +348,7 @@ public class IcuQcReportServiceTests {
             .isEqualTo(0.25);
         verify(bundles).buildSepticShockCasesReadOnly(eq(List.of()), any());
         verify(patients).findQcPatients(List.of("99999"), start, end);
+        verify(patients).findReadmissions(IDS);
         verifyNoMoreInteractions(patients);
     }
 
@@ -444,16 +449,44 @@ public class IcuQcReportServiceTests {
             .setApache2Over15AdmissionRate(IcuQcApache2Over15AdmissionRateConfigPB.newBuilder()
                 .setCountByAdmissionTime(byAdmission)).build()));
         when(deptRepo.findByDeptIdAndIsDeletedFalse("99999")).thenReturn(Optional.of(dept("99999")));
+        QcAccess access = mock(QcAccess.class);
+        when(access.departments(eq("99999"), any())).thenReturn(List.of("99999"));
+        QcSnapshotReader snapshots = mock(QcSnapshotReader.class);
+        when(snapshots.read(any(), any())).thenAnswer(call -> {
+            PatientRecord patient = call.getArgument(0);
+            DoctorScoreEntry.Builder day = DoctorScoreEntry.newBuilder();
+            DoctorScoreRepository repository = mock(DoctorScoreRepository.class);
+            DoctorScoreReader source = new DoctorScoreReader(repository,
+                new DoctorScoreMapper(testConfig()));
+            List<DoctorScore> rows = new java.util.ArrayList<>();
+            for (List<String> types : List.of(APACHE, VTE)) {
+                rows.addAll(scores.findByPidInAndTypeInAndIsDeletedFalse(
+                    List.of(patient.getId()), types));
+            }
+            long id = 0;
+            for (DoctorScore row : rows) {
+                row.setId(++id);
+                row.setScoredBy("test");
+            }
+            when(repository.historyNewestFirst(eq(patient.getId()), eq("test"), any(), any(),
+                any())).thenReturn(rows);
+            try {
+                day.mergeFrom(source.list("test", patient.getId(), null, null, 0));
+            } catch (IllegalStateException | IllegalArgumentException e) {
+                throw new QcSnapshotReader.ReadFailure("医生评分数据异常", e);
+            }
+            return List.of(PatientSnapshotPB.newBuilder().setDoctorScore(day).build());
+        });
+        QcClinicalReader clinical = new QcClinicalReader(snapshots, mock(QcDiagnosisReader.class),
+            mock(QcOrderReader.class), mock(QcTubeEvents.class));
         return new IcuQcReportService(
             protoService,
             icuQcConfigService,
             patientReader,
             septicShockBundleService,
             mock(BedUtilizationCalc.class),
-            deptRepo,
-            mock(StaffBedCalc.class),
-            new DoctorScoreQcReader(scores),
-            mock(PatientScoreRepository.class), new ReadmissionCalc(patientReader),
+            access,
+            mock(StaffBedCalc.class), clinical, new ReadmissionCalc(patientReader),
             mock(PathogenCalc.class));
     }
 
