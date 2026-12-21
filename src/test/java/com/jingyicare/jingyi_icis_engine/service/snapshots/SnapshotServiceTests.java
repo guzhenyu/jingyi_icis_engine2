@@ -14,6 +14,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -23,6 +24,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import jakarta.persistence.EntityManagerFactory;
+
+import org.hibernate.SessionFactory;
+import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -172,6 +177,33 @@ class SnapshotServiceTests extends TestsBase {
         assertThat(updated.getNursingRecordSaIso8601()).isEqualTo(iso(NOW.plusSeconds(2)));
         assertThat(ProtoUtils.decodePatientSnapshot(stored(DAY).getPayload())).isEqualTo(updated);
         assertThat(rowVersion(DAY.plusDays(1))).isEqualTo(nextVersion);
+    }
+
+    @Test
+    void contiguousDaysReadEachRequestedSourceOnceAndSkipHotCache() {
+        Map<StatsDayWindow, Set<Kind>> plan = new LinkedHashMap<>();
+        Set<Kind> kinds = Set.of(Kind.OBSERVATION, Kind.SCORE_GROUP, Kind.NURSING_RECORD);
+        for (int i = 0; i < 7; i++) plan.put(window(DAY.plusDays(i)), kinds);
+        Statistics sql = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
+        boolean enabled = sql.isStatisticsEnabled();
+        sql.setStatisticsEnabled(true);
+        try {
+            long before = monitoringSourceQueries(sql);
+            List<PatientSnapshotPB> cold = getAt(NOW, plan);
+            assertThat(cold).hasSize(7);
+            assertThat(monitoringSourceQueries(sql) - before).isEqualTo(3);
+            assertThat(getAt(NOW.plusMinutes(1), plan)).isEqualTo(cold);
+            assertThat(monitoringSourceQueries(sql) - before).isEqualTo(3);
+        } finally {
+            sql.setStatisticsEnabled(enabled);
+        }
+    }
+
+    private long monitoringSourceQueries(Statistics sql) {
+        return Arrays.stream(sql.getQueries())
+            .filter(query -> query.contains("PatientScore") || query.contains("NursingRecord")
+                || query.contains("PatientMonitoringRecord"))
+            .mapToLong(query -> sql.getQueryStatistics(query).getExecutionCount()).sum();
     }
 
     @Test
@@ -1392,6 +1424,7 @@ class SnapshotServiceTests extends TestsBase {
     private static final LocalDate DAY = LocalDate.of(2026, 11, 3);
     private static final LocalDateTime NOW = LocalDateTime.parse("2026-11-04T12:01:02.123456");
 
+    @Autowired private EntityManagerFactory entityManagerFactory;
     @Autowired private SnapshotService service;
     @Autowired private PatientSnapshotRepository snapshots;
     @Autowired private NursingRecordRepository records;

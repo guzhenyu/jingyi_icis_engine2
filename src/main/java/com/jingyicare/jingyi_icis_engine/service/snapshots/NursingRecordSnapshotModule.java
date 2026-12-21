@@ -1,13 +1,17 @@
 package com.jingyicare.jingyi_icis_engine.service.snapshots;
 
+import java.time.LocalDateTime;
+import java.util.List;
+
 import org.springframework.stereotype.Component;
 
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisNursingRecord.NursingRecordPB;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.PatientSnapshotPB;
 import com.jingyicare.jingyi_icis_engine.service.nursingrecords.NursingRecordReader;
 import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 @Component
-public class NursingRecordSnapshotModule implements SnapshotModule {
+public class NursingRecordSnapshotModule extends TimedMonitoringModule<List<NursingRecordPB>> {
     public NursingRecordSnapshotModule(NursingRecordReader reader) {
         this.reader = reader;
     }
@@ -41,12 +45,17 @@ public class NursingRecordSnapshotModule implements SnapshotModule {
     }
 
     @Override
-    public void refresh(Context context, PatientSnapshotPB.Builder snapshot) {
-        snapshot.clearNursingRecords().addAllNursingRecords(reader.getSnapshotRecords(
-            context.pid(), context.window().monitoringStartUtc(),
-            context.window().monitoringEndUtc()));
-        snapshot.setNursingRecordSaIso8601(
-            TimeUtils.toIso8601StringWithSeconds(context.snapshotAt(), "UTC"));
+    Rows<List<NursingRecordPB>> load(long pid, LocalDateTime start, LocalDateTime end) {
+        List<NursingRecordPB> records = reader.getSnapshotRecords(pid, start, end);
+        return new Rows<>(records.size(),
+            i -> TimeUtils.fromIso8601String(records.get(i).getEffectiveTimeIso8601(), "UTC"),
+            records::subList);
+    }
+
+    @Override
+    void replace(PatientSnapshotPB.Builder snapshot, List<NursingRecordPB> rows, String timestamp) {
+        snapshot.clearNursingRecords().addAllNursingRecords(rows)
+            .setNursingRecordSaIso8601(timestamp);
     }
 
     private final NursingRecordReader reader;

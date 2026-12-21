@@ -1,5 +1,8 @@
 package com.jingyicare.jingyi_icis_engine.service.snapshots;
 
+import java.time.LocalDateTime;
+import java.util.List;
+
 import org.springframework.stereotype.Component;
 
 import lombok.RequiredArgsConstructor;
@@ -10,11 +13,10 @@ import com.jingyicare.jingyi_icis_engine.service.monitorings.MonMapper;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.MonitoringRecordFact;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.ObservationRecordReader;
 import com.jingyicare.jingyi_icis_engine.service.monitorings.records.query.RecordTimeRange;
-import com.jingyicare.jingyi_icis_engine.utils.TimeUtils;
 
 @Component
 @RequiredArgsConstructor
-public class ObservationSnapshotModule implements SnapshotModule {
+public class ObservationSnapshotModule extends TimedMonitoringModule<List<MonitoringRecordFact>> {
     @Override
     public Kind kind() {
         return Kind.OBSERVATION;
@@ -44,15 +46,20 @@ public class ObservationSnapshotModule implements SnapshotModule {
     }
 
     @Override
-    public void refresh(Context context, /* OUT */ PatientSnapshotPB.Builder snapshot) {
-        RecordTimeRange range = new RecordTimeRange(
-            context.window().monitoringStartUtc(), context.window().monitoringEndUtc());
+    Rows<List<MonitoringRecordFact>> load(long pid, LocalDateTime start, LocalDateTime end) {
+        List<MonitoringRecordFact> facts = reader.readSourceFacts(pid,
+            new RecordTimeRange(start, end));
+        return new Rows<>(facts.size(), i -> facts.get(i).effectiveTime(), facts::subList);
+    }
+
+    @Override
+    void replace(PatientSnapshotPB.Builder snapshot, List<MonitoringRecordFact> facts,
+        String timestamp) {
         ObservationDaySnapshotPB.Builder day = ObservationDaySnapshotPB.newBuilder();
-        for (MonitoringRecordFact fact : reader.readSourceFacts(context.pid(), range)) {
+        for (MonitoringRecordFact fact : facts) {
             day.addRecord(MonMapper.toMonitoringRecordFactPB(fact));
         }
-        snapshot.setObservation(day).setObservationSaIso8601(
-            TimeUtils.toIso8601StringWithSeconds(context.snapshotAt(), "UTC"));
+        snapshot.setObservation(day).setObservationSaIso8601(timestamp);
     }
 
     private final ObservationRecordReader reader;

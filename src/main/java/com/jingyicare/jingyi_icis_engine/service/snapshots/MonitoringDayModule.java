@@ -20,9 +20,10 @@ abstract class MonitoringDayModule<T> implements SnapshotModule {
     public SnapshotModule forBatch(List<Day> days) {
         long pid = days.getFirst().context().pid();
         List<StatsDayWindow> stale = days.stream()
-            .filter(day -> day.refreshAll() || needsRefresh(day.context(), day.saved()))
+            .filter(day -> day.refreshAll() || needsUpgrade(day.saved())
+                || needsRefresh(day.context(), day.saved()))
             .map(Day::window).toList();
-        if (stale.isEmpty()) return this;
+        if (stale.isEmpty()) return new Batch<>(this, pid, Map.of());
         List<T> result = read(pid, windows(stale));
         if (result.size() != stale.size()) throw new IllegalStateException("监测日批量结果不完整");
         Map<StatsDayWindow, T> values = new HashMap<>();
