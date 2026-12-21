@@ -86,14 +86,15 @@ class PathogenCalc {
                 caches.put(p.getId(), cache);
                 for (Execution row : facts.executions()) {
                     if (row.getRouteCode() == null || !routes.contains(row.getRouteCode())) continue;
+                    // 有过程记录时仅开始动作证明首剂，不能用暂停或完成时间反推。
                     LocalDateTime at = row.getFirstAction() == null
-                        ? row.getStartTime() : row.getFirstAction();
+                        ? row.getStartTime() : row.getFirstStart();
                     if (at == null || !at.isBefore(series.end())) continue;
                     Stay stay = periods.get(facts.stayAt(at));
                     if (stay == null) continue;
                     List<HisOrder> members = stay.members(row);
                     if (members.isEmpty()) continue;
-                    MedicationExecutionDayEntryPB entry = cache.dose(row);
+                    MedicationExecutionDayEntryPB entry = cache.dose(row, at);
                     if (entry != null) stay.addDose(members, entry, at, series);
                 }
             }

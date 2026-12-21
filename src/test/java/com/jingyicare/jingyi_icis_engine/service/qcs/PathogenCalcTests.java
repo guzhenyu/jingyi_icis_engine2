@@ -161,6 +161,10 @@ class PathogenCalcTests extends TestsBase {
         dose("override", FIRST).setMedicationDosageGroup(ProtoUtils.encodeDosageGroup(
             MedicationDosageGroupPB.newBuilder().addMd(MedicationDosagePB.newBuilder()
                 .setName("其他药品")).build()));
+        MedicationExecutionRecord complete = dose("complete-only", FIRST);
+        em.persist(MedicationExecutionAction.builder()
+            .medicationExecutionRecordId(complete.getId()).createAccountId("test")
+            .createdAt(FIRST.plusMinutes(1)).actionType(5).isDeleted(false).build());
         MedicationExecutionRecord action = dose("actual", null);
         em.persist(MedicationExecutionAction.builder().medicationExecutionRecordId(action.getId())
             .createAccountId("test").createdAt(FIRST).actionType(0).isDeleted(false).build());

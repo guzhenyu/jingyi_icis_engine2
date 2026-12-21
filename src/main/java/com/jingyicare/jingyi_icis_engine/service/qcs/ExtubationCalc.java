@@ -64,7 +64,8 @@ final class ExtubationCalc {
                     event.hit = event.included && Boolean.TRUE.equals(tube.unplanned());
                     event.record(extubation);
                 }
-                if (reintubation != null && reintubation.contains(time)
+                if (reintubation != null && !time.isBefore(reintubation.start().minusHours(48))
+                    && time.isBefore(reintubation.end().plusHours(48))
                     && !Boolean.TRUE.equals(tube.unplanned()) && matches(tube.name(), nextNames)) {
                     Case event = new Case(patient, tube, stay);
                     if (tube.unplanned() == null) event.included = false;
@@ -133,7 +134,9 @@ final class ExtubationCalc {
                 event.hit = true;
             }
         }
-        for (Case event : planned) event.record(series);
+        for (Case event : planned) {
+            if (series.contains(event.tube.removed())) event.record(series);
+        }
     }
 
     private static final class Case {

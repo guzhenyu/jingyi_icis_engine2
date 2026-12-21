@@ -49,10 +49,7 @@ class PathogenQcReader {
             return Objects.toString(row.getName(), "");
         }
 
-        MedicationExecutionDayEntryPB dose(Execution row) {
-            LocalDateTime start = row.getFirstAction() == null
-                ? row.getStartTime() : row.getFirstAction();
-            if (start == null) return null;
+        MedicationExecutionDayEntryPB dose(Execution row, LocalDateTime start) {
             MedicationExecutionDayEntryPB cached = doses.get(row.getExecutionId());
             if (cached != null && cached.getOrderGroupId() == row.getGroupId()
                 && start.equals(LisMapper.time(cached.getStartTimeIso8601()))

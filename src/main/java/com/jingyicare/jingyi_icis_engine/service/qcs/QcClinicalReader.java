@@ -167,7 +167,11 @@ class QcClinicalReader {
             }
             case EXTUBATION, REINTUBATION -> {
                 kinds.add(TUBE_RECORD);
-                if (metric == REINTUBATION) to = earlier(end.plusHours(48), asOf).plusNanos(1000);
+                if (metric == REINTUBATION) {
+                    // 跨月的两个拔管事件可能指向同一次新置管。两端同时取证，按拔管归期。
+                    from = start.minusHours(48);
+                    to = earlier(end.plusHours(48), asOf).plusNanos(1000);
+                }
             }
             case PATHOGEN -> {
                 if (facts.orders().isEmpty()) return;

@@ -57,6 +57,22 @@ class ExtubationCalcTests extends TestsBase {
     }
 
     @Test
+    void sharedNextTubeAcrossMonthsIsPendingInBothIndependentDetails() {
+        QcPatientFacts one = patient(1, tube(1, ORAL, START, FEB.minusHours(1), false),
+            tube(2, ORAL, START.plusDays(1), FEB.plusHours(1), false),
+            tube(3, ORAL, FEB.plusHours(2), null, null));
+        QcSeries summary = series(QcSeries.Mode.SUMMARY);
+        ExtubationCalc.calculate(List.of(one), config(), CUTOFF, Map.of(REINTUBATION, summary));
+        counts(summary.total(), 0, 2, 2);
+        for (QcBucket month : summary.months()) {
+            QcSeries detail = new QcSeries(month.start(), month.end(), "UTC", QcSeries.Mode.DETAIL);
+            ExtubationCalc.calculate(List.of(one), config(), CUTOFF, Map.of(REINTUBATION, detail));
+            assertThat(detail.total().value()).isEqualTo(month.value());
+            counts(detail.total(), 0, 1, 1);
+        }
+    }
+
+    @Test
     void exchangeIsNotRemovalAndAnUnknownPlanStaysUnknown() {
         LocalDateTime time = START.plusDays(2);
         PatientTubeDayEntryPB old = tube(1, ORAL, START, time, false);

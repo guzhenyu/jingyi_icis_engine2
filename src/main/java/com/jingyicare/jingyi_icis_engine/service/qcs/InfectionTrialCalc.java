@@ -61,6 +61,11 @@ final class InfectionTrialCalc {
                 stays.values().forEach(e -> e.clue(keyword, "DIAGNOSIS_TIME_UNVERIFIED", null));
                 continue;
             }
+            if (row.at().isBefore(facts.patient().getAdmissionTime())) {
+                Episode admission = stays.get(facts.patient().getAdmissionTime());
+                if (admission != null) admission.presentAtAdmission = true;
+                continue;
+            }
             Episode episode = find(stays, row.at());
             if (episode == null) continue;
             if (episode.first == null || row.at().isBefore(episode.first.at())
@@ -303,7 +308,8 @@ final class InfectionTrialCalc {
                 }
             }
             boolean current = first != null && series.contains(first.at());
-            boolean linked = current && linkedFrom != null && !first.at().equals(stay.start());
+            boolean existing = current && (presentAtAdmission || first.at().equals(stay.start()));
+            boolean linked = current && linkedFrom != null && !existing;
             if (current) {
                 for (QcBucket bucket : series.at(first.at())) {
                     if (linked) counts.get(bucket).linked++;
@@ -312,7 +318,8 @@ final class InfectionTrialCalc {
                 }
                 reasons.add("HAI_ONSET_UNVERIFIED");
                 if (!rules.vap) reasons.add("CRBSI_SOURCE_UNVERIFIED");
-                if (!linked) reasons.add("EXPOSURE_UNVERIFIED");
+                if (existing) reasons.add("PRESENT_ON_ADMISSION");
+                else if (!linked) reasons.add("EXPOSURE_UNVERIFIED");
                 if (linkedUntil != null && first.at().equals(linkedUntil.plusHours(48))) {
                     reasons.add("BOUNDARY_48H");
                 }
@@ -352,7 +359,9 @@ final class InfectionTrialCalc {
                     }
                 }
             }
-            if (current || !reasons.isEmpty()) item.setMatchedKeyword(keyword);
+            if (current || reasons.contains(clue) || reasons.contains(undatedClue)) {
+                item.setMatchedKeyword(keyword);
+            }
             series.total().infectionStays().add(item.build());
         }
 
@@ -374,5 +383,6 @@ final class InfectionTrialCalc {
         private LocalDateTime linkedFrom;
         private LocalDateTime linkedUntil;
         private boolean unknownDevice;
+        private boolean presentAtAdmission;
     }
 }

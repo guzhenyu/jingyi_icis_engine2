@@ -56,6 +56,20 @@ class InfectionTrialCalcTests {
     }
 
     @Test
+    void repeatedConfirmationOfAPreExistingDiagnosisIsOnlyAClue() {
+        QcPatientFacts a = patient(1);
+        point(a, 1, "mode", "PCV", JAN.plusHours(1));
+        a.diagnoses().add(new Diagnosis(1, "V", "VAP", JAN.minusHours(4)));
+        a.diagnoses().add(new Diagnosis(2, "V", "VAP", JAN.plusHours(2)));
+        QcSeries detail = new QcSeries(JAN, FEB, ZONE, QcSeries.Mode.DETAIL);
+        InfectionTrialCalc.calculate(List.of(a), config(), Map.of(VAP, detail));
+        assertThat(detail.total().infection().getFirstConfirmation().getNumerator()).isZero();
+        assertThat(detail.total().infection().getUnlinkedStayCount()).isOne();
+        assertThat(detail.total().infectionStays().getFirst().getReviewReasonList())
+            .contains("PRESENT_ON_ADMISSION");
+    }
+
+    @Test
     void missingRuleAndUnknownModeNeverBecomeZeroPercent() {
         QcPatientFacts a = patient(1);
         point(a, 1, "mode", "未知", FEB);
