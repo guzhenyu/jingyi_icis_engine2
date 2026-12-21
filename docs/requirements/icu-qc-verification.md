@@ -80,6 +80,91 @@
 
 已核实数据源。运行 `mvn -Dtest=PatientTubeServiceTests,PatientTubeTransactionTests,TubeSkincareSnapshotTests,TubeSkincareProtoCompatibilityTests test`，现有 4 组 30 项通过，覆盖换管交接、标记缺失与显式 false、跨日重复、历史维护和删除失效等。上表是待实现的质控验收标准，尚未以 ICU-12、13 计算器执行。
 
+## ICU-16 至 ICU-19 院内试算决策
+
+**已核对取数路径，四项均待实现。** 先用医院配置找到候选，再判断能证明什么。界面和导出分开标明试算口径、待核验原因及覆盖缺口。未接入、缺配置、证据不足、分母为零均不能展示为真实的零发生率。
+
+|指标|院内先能提供|核定国家指标还需要|
+|---|---|---|
+|ICU-16 VAP|有创通气患者日、VAP 诊断候选和关联证据|新发院感事件、发病时刻和有创通气起止|
+|ICU-17 CRBSI|血管导管患者日、CRBSI 诊断候选和关联证据|新发院感事件、原发血流感染及其他感染来源排除依据|
+|ICU-18 意识评估|诊断命中患者中有有效 GCS 或 FOUR 的比例|另核对仅颅脑影像报告异常者的入组覆盖率|
+|ICU-19 肠内营养|48 h 内 EN 开嘱率，单列首次实际执行证据及待核验人数|实际启动时刻、肠内途径、禁忌证核查及转入时已启动的处理|
+
+### 配置与诊断关联
+
+保留 [IcuQcConfigPB 的第 26 至 29 号字段](../../src/main/proto/config/icis_quality_control.proto#L145)，在现有空子消息中追加下列字段。表中编号均为子消息内部编号，类型均为 `repeated string`。下列为拟议协议，本轮没有修改 Proto、数据库或线上配置。
+
+|父字段|子消息|拟追加字段|
+|---|---|---|
+|26|`IcuQcVapIncidenceRateConfigPB`|`diagnosis_keyword = 1`、`disease_name_keyword = 2`、`monitoring_param_code = 3`、`invasive_mode_value = 4`（模式值可选）|
+|27|`IcuQcCrbsiIncidenceRateConfigPB`|`diagnosis_keyword = 1`、`disease_name_keyword = 2`、`tube_name_keyword = 3`|
+|28|`IcuQcBrainInjuryConsciousnessAssessmentRateConfigPB`|`diagnosis_keyword = 1`、`disease_name_keyword = 2`、`score_group_code = 3`、`monitoring_param_code = 4`|
+|29|`IcuQcEnteralNutritionWithin48hRateConfigPB`|`enteral_nutrition_order_keyword = 1`|
+
+- ICU-16、17、18 各自独立配置两组诊断关键词。第一组匹配 `patient_records.diagnosis`。第二组按同一 PID、科室关联未删除的 `patient_diagnoses`，以 `disease_code = disease_metas.code` 取得 `disease_metas.name` 再匹配。任一路肯定证据即可筛入候选。参考[专病库现有查询](../../src/main/java/com/jingyicare/jingyi_icis_engine/service/diseaseregistry/RegistryAdmissionReader.java#L50)。记录来源、原始编码、命中词和时间，区分既往史、入科已存在、疑似、否定与撤销。
+- 关键词去空、去重、忽略英文大小写、按字面部分匹配。编码精确匹配。ICU-16、17、18 各至少配一组诊断词和一种相应证据来源，ICU-19 只要求 EN 医嘱关键词。诊断配置不全时仍可核查独立的设备日。未配置的医院编码不作猜测。
+- [默认 VAP](../../src/main/resources/config/pbtxt/icis_config.pb.txt#L11098) 和 [默认 CRBSI](../../src/main/resources/config/pbtxt/icis_config.pb.txt#L11191) 已有结构化病种编码。名称分别含「呼吸机相关性肺炎」「血管内管道相关血流感染」，可用 `VAP`、`CRBSI` 核对字典和命中样本。CRBSI 配置的关键词应描述导管相关血流感染，普通血管疾病、一般感染或单次培养阳性均不能认定。
+
+### ICU-16 与 ICU-17 的新发事件及设备日
+
+按[国家卫健委 2024 年版第十六、十七项](https://www.nhc.gov.cn/cms-search/downFiles/320b6beb9dfe47cbb3668cd92b125840.pdf#page=9)，发病率按同期新发感染例次除以相应设备日，前端换算为每千设备日发生例次（‰）。按[《医院感染监测标准》WS/T 312—2023 表 C.2](https://www.nhc.gov.cn/cms-search/downFiles/5f37d8384be746aeaec21ab14cf0a5ea.pdf#page=15)核对每日使用人数。分母、分子及未决事件分别核算。
+
+1. **分母覆盖所有在科患者。** 按医院当地自然日裁剪在科和使用时段。同一患者同日同一指标最多贡献 1 日，多次记录、多台设备、多种合格血管导管同时留置或换管均不叠加。两项独立累计。跨 PID、跨科合计需核对同次住院的患者标识，证据不足标记待核验。没有诊断的使用者同样进入分母。
+2. **分子按新发事件计。** 用真实发病时刻归期，按院感事件标识去重并处理撤销、订正。即使同一患者也可有多个独立新发事件。同一事件的文本诊断、结构化诊断和重复确认只计一次。按发病时刻回查暴露，覆盖期初之前至少 48 小时及跨期持续使用的记录。上月撤机或拔管、本月发病时，事件归本月，设备日仍按实际使用日归期。48 小时按经过时长判断，恰满 48 小时院内暂按包含并单列核验。
+3. **当前先给候选清单和设备日。** [确诊写入](../../src/main/java/com/jingyicare/jingyi_icis_engine/service/doctors/diagnosis/PatientDiagnosisWriter.java#L60)保存的 `confirmed_at` 是确诊时间，`eval_start_at/end_at` 是评估窗，主档诊断文本没有独立的发病时间。这些字段均无法单独证明新发。候选按同次在科、病种归组，保留所有证据。无可靠事件来源时发病率显示「待核验」，不把诊断条数、人数或缺失的事件当作新发例次。获得院感核定的新发事件及关联依据后再计算发病率。
+
+**ICU-16 有创呼吸机日。** 用 `monitoring_param_code` 匹配 `patient_monitoring_records` 的有效记录，检查实际值与 `effective_time`。本院已确认仅用于有创通气的参数，取得有效使用值后可计当日暴露。通用模式参数需与本院 `invasive_mode_value` 白名单精确匹配，或有同时段明确的有创通气证据。未知、停用和互相冲突的值不能单独计日。默认 [vent_respiratory_mode](../../src/main/resources/config/pbtxt/icis_config.pb.txt#L1629) 是字符串，[vent_IPAP、vent_EPAP](../../src/main/resources/config/pbtxt/icis_config.pb.txt#L1941) 标注为无创支持。单凭 FiO₂、气道留置或设备绑定无法确认有创通气。缺日不自动填充，末次监测不能推作撤机。VAP 关联限于有创通气期间或停机后 48 小时内，只有当日监测点而缺少可判定时序时单列待核验。
+
+**ICU-17 血管导管日。** 用 `tube_name_keyword` 部分匹配 `patient_tube_records.tube_name`，范围限中心静脉导管（CVC）、经外周置入中心静脉导管（PICC）、输液港（PORT）和脐静脉导管。普通外周留置针、动脉管、非血管管道不计。默认 CRBSI 评估中有 PICC 条件，不能将其用作全部管道清单。按置入至拔出区间与在科、统计区间的交集计日，右端不含。未拔的截至出科或观察截止时刻。带管入科和带管出科均可贡献在科暴露日，不能把出科当拔管。只认留置期间或实际拔管后 48 小时内符合原发性且已排除其他感染来源的事件。
+
+### ICU-18 急性脑损伤患者意识评估率
+
+按[国家卫健委 2024 年版第十八项](https://www.nhc.gov.cn/cms-search/downFiles/320b6beb9dfe47cbb3668cd92b125840.pdf#page=10)，入组需要覆盖原发性神经系统疾病、非原发性神经系统疾病和颅脑影像报告异常三类。前两类分别按原文病种维护关键词，例如脑梗塞、脑出血以及复苏后、缺血缺氧性脑病。只配「急性脑损伤」会漏掉具体疾病。当前两路诊断可筛已记录病例，不能保证覆盖仅影像异常者，页面须提示影像来源缺口。
+
+- 院内分母为统计期内在科且有肯定入组证据的患者，分子为其中期内在科完成至少一次有效 GCS 或 FOUR 的患者。试算按 ICU 记录 PID 去重，各月和全期分别计算。结构化确诊不得回填到此前月份。[主档可能随诊断历史更新](../../src/main/java/com/jingyicare/jingyi_icis_engine/service/patients/write/PatientDiagnosisHistoryService.java#L154)。可回查同一在科段的有效 `diagnosis_history.diagnosis_time` 核对文本归期。仅有无时间主档且无法判定归期时列入待核验清单，避免用最新诊断追溯改变往月分母。
+- [默认评分映射](../../src/main/resources/config/pbtxt/icis_config.pb.txt#L4834) 为 `patient_scores.score_group_code` 的 `gcs`、`four` 对应 `patient_monitoring_records.monitoring_param_code` 的 `score_gcs`、`score_four`。按实际生效时间取有效记录。结构化评分按当时量表核对必填项和总分。FOUR 合法的 0 分保留，空值、缺项、无法评估和冲突需核验。一般意识状态、仅有观察编码或评分弹窗不算完成。
+- [评分联写](../../src/main/java/com/jingyicare/jingyi_icis_engine/service/monitorings/records/PatientRecordWriter.java#L391) 的 `source = score:<评分ID>` 必须回到有效原评分。原评分与联写记录只算一次，不能用镜像恢复已删除评分。独立观察项仅在本院已核实该编码及有效值确实表示完整量表结果时计入。
+
+### ICU-19 入 ICU 后 48 小时内肠内营养
+
+按[国家卫健委 2024 年版第十九项](https://www.nhc.gov.cn/cms-search/downFiles/320b6beb9dfe47cbb3668cd92b125840.pdf#page=11)，分母仅纳入实际在 ICU **超过** 48 小时的患者，分子要求在入 ICU 后 48 小时内已启动肠内营养（EN）。启动前的禁忌证核查须有依据，不从诊断缺失推定无禁忌，也不自行扣减国家定义中的分母。
+
+**院内先按下嘱时间计算「48 h 内 EN 开嘱率」。** 分子按患者去重，同一分母下按 `patient_records.his_patient_id` 关联 `medical_orders.his_patient_id`。实际字段为 [order_name 与 order_time](../../src/main/resources/config/db/schema.postgresql.sql#L844)。关键词部分匹配名称，在本次入科后取首条有效 EN 医嘱的下嘱时间。排除取消、作废、单纯护理、冲管和肠外营养。仅有开嘱可命中开嘱率，实际启动标「执行待核验」。既往已开且入科后续用的记录另列，不伪造本次开嘱。
+
+**同一患者另核首次实际执行。** 按快照的 `medication_executions.order_group_id` 回到 `medication_order_groups.id`，再解码 `medical_order_ids` 核对原始医嘱。确认实际执行的成分、肠内途径和开始时间，剔除撤销、换药及仅有计划的记录。可复用 [ICU-06 的关联路径](../../src/main/java/com/jingyicare/jingyi_icis_engine/repository/qcs/PathogenQcRepository.java#L30)。护嘱可经 [nursing_orders.medical_order_id](../../src/main/java/com/jingyicare/jingyi_icis_engine/service/orders/nursing/NursingOrderHisSync.java#L197) 追至原医嘱。仅当本院确认记录直接表示首次喂养启动，才使用相应时刻。普通护嘱完成、置胃管或单独胃肠入量均不足以证明启动。医嘱、执行分别展示时刻和距入科时长，不能将开嘱率填入实际启动率。
+
+**时间边界按院内建议执行。** 以本次入科月份归期，每次在科独立核算，合并重返要核对真实在科分段。恰满 48 小时出科不进分母。在科尚未超过 48 小时的显示「观察中」。跨月继续读取至入科后 48 小时并核实实际在科超过该界点，受当前数据截止时刻限制。暂按 `入科 ≤ 事件时刻 ≤ 入科 + 48h` 判定窗内，恰满 48 小时单列。开嘱及实际启动均按各自的事件时间独立判定。
+
+### 四项共用快照与验收
+
+|指标|优先读取 [PatientSnapshotPB](../../src/main/proto/config/icis_snapshot.proto#L18)|另查与校验|
+|---|---|---|
+|16|`observation.record`，必要时核对 `tube_records`|监测字典、通气起止、诊断与院感事件|
+|17|`tube_records`|按管段 ID 去重，合并换管和重叠留置，核对删除、诊断及院感事件|
+|18|`score_record_facts` 按 ID 关联 `score_groups`，以及 `observation.record`|[原编码及精确时间](../../src/main/java/com/jingyicare/jingyi_icis_engine/service/scores/ScoreReader.java#L37)、量表完整性、诊断和影像覆盖|
+|19|`medication_executions`、`nursing_order_completions`，必要时查 `balance.record`|HIS 医嘱、用药组、护嘱关联及启动事实，按各来源执行 ID 去重|
+
+同次查询按 PID 和覆盖的统计日批读，一份快照解码一次。监测日与出入量日分别取窗，按实际时刻归期。核对患者、日期、窗口和模块有效性。缺日、旧版本、失效、记录冲突或覆盖缺口按批回查源表。有效空日可复用。诊断与 HIS 原始医嘱另行批读。只读查询不回写快照。固定配置下有序事件扫描目标 O(n)，排序和展开患者日另计。避免按患者、月份、指标重复查库。
+
+**总览、明细与导出。** 每月和总计分别返回计数、计量单位、可计算状态及待核验原因。当前 Web 在有分母时把缺省的 `ratio` 当成零，实施时需显式区分「分子来源未接入」和「核查后零例」，不可只省略 `ratio`。按事件、设备日和患者分别下钻，展示原始记录标识、时间与判定依据。待核验数量明确区分人、例次、日。导出沿用字段白名单并同步统计口径，原始流水号和诊断原文仅在获授权的明细中核对。
+
+**实施后的验收样例**
+
+|场景|预期|
+|---|---|
+|16 同日甲有多条有创证据，乙仅无创，丙有创但无感染诊断|有创通气共 2 患者日。仅甲有一条临床确诊时显示候选，不能自动算成新发 1 例|
+|17 同日同一患者同时有 CVC 和 PICC，其中一根换管|只计 1 导管日。若全科累计 200 导管日，同一已核定新发事件被记录两次，分子为 1，显示 5‰|
+|16、17 上月停机或拔管，本月发病|分别测试相隔 47 小时、48 小时及 48 小时加 1 微秒。无再次暴露时前两例在窗内，最后一例在窗外。缺停机时刻需核验|
+|18 甲有完整 GCS 和联写记录，乙只有「嗜睡」，丙有完整 FOUR 且为 0 分，均合格入组|评估率 2/3。删除甲的原评分后，残留联写不能计入。另测仅影像异常的漏入组提示|
+|19 甲在科 72 小时，入科后 12 小时开嘱、50 小时首次执行。乙恰满 48 小时出科|开嘱率 1/1。若执行覆盖完整，实际窗内启动为 0/1。若缺执行来源则显示待核验。乙不进入分母|
+
+**本轮核验范围。** 已运行含 PostgreSQL 17 的现有 14 组 139 项测试，覆盖诊断、快照、护理评分、管道、护嘱、给药执行及现有质控报告。下列命令可在 Engine 根目录复现。上表是拟实现的验收条件，尚未对医院真实病例及四项新计算器做对账。
+
+```bash
+mvn -Dtest=PatientDiagnoseServiceTests,RegistryAdmissionReaderTests,ObservationSnapshotTests,ObservationSnapshotModuleTests,TubeSkincareSnapshotTests,ScoreServiceTests,SnapshotServiceTests,NursingOrderTransactionTests,MedicationExecutionDayMapperTests,MedicationExecutionReaderTests,MedicationExecutionSnapshotModuleTests,BalanceSnapshotTests,PathogenCalcTests,IcuQcReportTests test
+```
+
 ## 19 项核验清单
 
 行号指基线 `service/qcs/GenericIcuQcService.java`，占位见 164–213、330–335。下表用简写描述要核验的证据，正式定义以[国家原文](https://www.nhc.gov.cn/yzygj/c100068/202409/58a544b123a640e995840459fe811f8f/files/1733999818552_85009.pdf)为准。
@@ -238,7 +323,7 @@ mvn -Dtest=BedUtilizationCalcTests,StaffBedCalcTests,ReadmissionCalcTests,Patien
 |先后|需要的来源和规则|进入院内核验的最低证据|
 |---|---|---|
 |12、13|逐科确认管名关键词、同名约束、换管链、计划标记和跨科就诊键，类型 ID 辅助核验|按[两项院内试算决策](#icu-12-与-icu-13-院内试算决策)验证跨月、恰满 48 小时、异名、观察未满和撤销|
-|19|核对 EN 执行项目、停止和重启标记、时间来源|医嘱已开但未执行、住科恰满 48 小时、首次执行在窗内和窗外分别核算|
-|06、08、18|药品目的、途径和采样时间，ARDS 分级和实际通气，脑损伤入组及评估|先独立确认各项分母，再核算事件时序。缺证据须记录原因，避免关键词代替临床裁决|
-|16、17|院感确认的首发、撤销和订正记录，有创通气或导管暴露明细|与院感按月逐例对账，设备日另外核对，验证多管去重和跨期 48 小时关联|
+|19|按[EN 开嘱与执行口径](#icu-19-入-icu-后-48-小时内肠内营养)核对医嘱和实际启动|开嘱未执行、住科恰满 48 小时、首次执行在窗内和窗外分别核算|
+|06、08、18|药品目的、途径和采样时间，ARDS 分级和实际通气，[脑损伤入组及评估](#icu-18-急性脑损伤患者意识评估率)|先独立确认各项分母，再核算事件时序。缺证据须记录原因，避免关键词代替临床裁决|
+|16、17|按[新发事件及设备日](#icu-16-与-icu-17-的新发事件及设备日)核对院感确认、撤销、订正及暴露明细|与院感按月逐例对账，设备日另外核对，验证多管去重和跨期 48 小时关联|
 |全部指标|本院规则版本、范围、授权与脱敏对照清单|经办人与复核人逐条说明差异，确认结算截止点，才能决定是否转入冻结及报送流程|

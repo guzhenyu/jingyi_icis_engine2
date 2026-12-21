@@ -707,6 +707,8 @@ message UpdateIqcConfigReq {
 
 ### ICU-QC-16 ICU 呼吸机相关肺炎（VAP）发病率
 
+> 新版院内试算决策见[新发事件及设备日](icu-qc-verification.md#icu-16-与-icu-17-的新发事件及设备日)。仅有呼吸机记录时还需核实是否有创。
+
 - code：`vap_incidence_rate`
 - 状态：slot，未实现。
 - 展示类型：`PER_MILLE`
@@ -716,6 +718,8 @@ message UpdateIqcConfigReq {
 - 待补数据源：VAP 新发病例、呼吸机使用起止时间、有创/无创区分。
 
 ### ICU-QC-17 ICU 血管导管相关血流感染（CRBSI）发病率
+
+> 新版院内试算决策见[血管导管患者日与院感核验](icu-qc-verification.md#icu-16-与-icu-17-的新发事件及设备日)。同日多管需要去重。
 
 - code：`crbsi_incidence_rate`
 - 状态：slot，未实现。
@@ -727,6 +731,8 @@ message UpdateIqcConfigReq {
 
 ### ICU-QC-18 ICU 急性脑损伤患者意识评估率
 
+> 新版院内试算决策见[入组和评估证据](icu-qc-verification.md#icu-18-急性脑损伤患者意识评估率)。需合并评分及联写观察记录。
+
 - code：`brain_injury_consciousness_assessment_rate`
 - 状态：slot，未实现。
 - 展示类型：`PERCENT`
@@ -736,6 +742,8 @@ message UpdateIqcConfigReq {
 - 待补数据源：急性脑损伤诊断、意识评估评分或结构化记录。
 
 ### ICU-QC-19 48h 内肠内营养（EN）启动率
+
+> 新版院内试算决策见[肠内营养时间口径](icu-qc-verification.md#icu-19-入-icu-后-48-小时内肠内营养)。下嘱与实际执行分开统计。
 
 - code：`enteral_nutrition_within_48h_rate`
 - 状态：slot，未实现。
