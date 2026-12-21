@@ -645,6 +645,8 @@ message UpdateIqcConfigReq {
 
 ### ICU-QC-12 ICU 非计划气管插管拔管率
 
+> 新版拟按有效拔管事件计数，核对换管链和可空的非计划标记。见[ICU-12 与 ICU-13 院内试算决策](icu-qc-verification.md#icu-12-与-icu-13-院内试算决策)。
+
 - code：`unplanned_extubation_rate`
 - 状态：slot，未实现。
 - 展示类型：`PERCENT`
@@ -654,6 +656,8 @@ message UpdateIqcConfigReq {
 - 待补数据源：气管插管/拔管事件、计划/非计划标记。
 
 ### ICU-QC-13 ICU 气管插管拔管后 48h 再插管率
+
+> 下方为旧接口的原始表述。新版试算分母仅含明确计划拔管，按拔管时刻归期。见[同名关联与跨期观察](icu-qc-verification.md#icu-13-同名关联与跨期观察)。
 
 - code：`reintubation_within_48h_rate`
 - 状态：slot，未实现。
