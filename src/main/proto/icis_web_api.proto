@@ -5339,60 +5339,40 @@ message ComposeExtUrlResp {
  * /api/nhcqc/
  ******************************************************************************/
 
-/*
- * /api/nhcqc/getgenericicuqc
- * input: GetGenericIcuQcReq
- * output: GetGenericIcuQcResp
- */
-message GetGenericIcuQcReq {
-    string dept_id = 1; // 科室ID；"0" 表示所有允许统计的 ICU 科室
-    string query_start_iso8601 = 2; // 查询开始时间 (ISO 8601 UTC)
-    string query_end_iso8601 = 3; // 查询结束时间，半开区间右边界 (ISO 8601 UTC)
-    repeated string item_code = 4; // 为空表示返回所有配置项
+// POST /api/nhcqc/geticuqcsummary，返回统计值，患者证据按需查询。
+message GetIcuQcSummaryReq {
+    string dept_id = 1;  // "0" 为账号可见且纳入统计的科室
+    string query_start_iso8601 = 2;  // 医院时区 YYYY-MM 或带时区 ISO 时刻
+    string query_end_iso8601 = 3;  // 结束时刻不含
+    repeated string item_code = 4;  // 空列表表示全部指标
 }
 
-message GetGenericIcuQcResp {
-    shared.ReturnCode rt = 1; // 返回码
-
-    config.IcuQcBedUtilizationPB bed_utilization = 2;
-    config.IcuQcStaffBedRatioPB doctor_bed_ratio = 3;
-    config.IcuQcStaffBedRatioPB nurse_bed_ratio = 4;
-    config.IcuQcApache2Over15AdmissionRatePB apache2_over15_admission_rate = 5;
-    config.IcuQcSepticShockBundleCompletionRatePB septic_shock_bundle_completion_rate = 6;
-    config.IcuQcGenericPB pre_antibiotic_pathogen_test_rate = 7;
-    config.IcuQcDvtPreventionRatePB dvt_prevention_rate = 8;
-    config.IcuQcGenericPB ards_prone_position_rate = 9;
-    config.IcuQcPainAssessmentRatePB pain_assessment_rate = 10;
-    config.IcuQcSedationAssessmentRatePB sedation_assessment_rate = 11;
-    config.IcuQcStandardizedMortalityRatioPB standardized_mortality_ratio = 12;
-    config.IcuQcGenericPB unplanned_extubation_rate = 13;
-    config.IcuQcGenericPB reintubation_within_48h_rate = 14;
-    config.IcuQcUnplannedIcuAdmissionRatePB unplanned_icu_admission_rate = 15;
-    config.IcuQcReadmissionWithin48hRatePB icu_readmission_within_48h_rate = 16;
-    config.IcuQcGenericPB vap_incidence_rate = 17;
-    config.IcuQcGenericPB crbsi_incidence_rate = 18;
-    config.IcuQcGenericPB brain_injury_consciousness_assessment_rate = 19;
-    config.IcuQcGenericPB enteral_nutrition_within_48h_rate = 20;
-}
-
-// POST /api/nhcqc/geticuqcsummary，入参 GetGenericIcuQcReq。
-// 支持医院时区 YYYY-MM 月初或带时区的 ISO 时间，结束时间不含。
 message GetIcuQcSummaryResp {
     shared.ReturnCode rt = 1;
     repeated config.IcuQcMetricSummaryPB metric = 2;
+    string as_of_iso8601 = 3;  // 本次取证截止时刻，允许跨月完成观察
 }
 
-// POST /api/nhcqc/geticuqcdetail，入参 GetGenericIcuQcReq。
-// 必填单个 item_code，原样传入总览中选定的统计起止时刻。
+// POST /api/nhcqc/geticuqcdetail，单指标单时段，沿用总览取证截止时刻。
+message GetIcuQcDetailReq {
+    string dept_id = 1;
+    string code = 2;
+    string stats_start_iso8601 = 3;
+    string stats_end_iso8601 = 4;
+    string as_of_iso8601 = 5;
+}
+
 message GetIcuQcDetailResp {
     shared.ReturnCode rt = 1;
     string code = 2;
-    config.IcuQcMetricItemPB value = 3;
+    config.IcuQcMetricItemPB value = 3;  // 重算后与总览选中值核对
     repeated config.IcuQcPatientMetricDetailPB patient = 4;
     repeated config.IcuQcSepticShockBundleCompletionRateDetailPB bundle = 5;
     repeated config.IcuQcBedUsagePB usage = 6;
     repeated config.IcuQcBedAvailablePB available = 7;
     repeated config.IcuQcStaffRoleItemPB staff = 8;
+    repeated config.IcuQcInfectionStayPB infection_stay = 9;  // ICU-16、17
+    repeated config.IcuQcNutritionStayPB nutrition_stay = 10;  // ICU-19
 }
 
 /******************************************************************************
@@ -5493,6 +5473,9 @@ message GetIqcConfigReq {
 message GetIqcConfigResp {
     shared.ReturnCode rt = 1;  // 返回码
     config.IcuQcConfigPB iqc_config = 2;  // 全局ICU质控配置，存储于 system_settings.settings_pb
+    config.IcuQcConfigPB default_config = 3;
+    string version = 4;
+    repeated config.IcuQcMetricSummaryPB catalog = 5; // 固定目录，不含统计数据
 }
 
 /*
@@ -5523,4 +5506,5 @@ message UpdateLogoReq {
  */
 message UpdateIqcConfigReq {
     config.IcuQcConfigPB iqc_config = 1;  // 全局ICU质控配置，存储于 system_settings.settings_pb
+    string expected_version = 2; // 全院配置保存前核对所见版本
 }

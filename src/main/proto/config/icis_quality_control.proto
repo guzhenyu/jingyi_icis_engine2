@@ -77,18 +77,59 @@ message IcuQcPreAntibioticPathogenTestRateConfigPB {
     repeated string systemic_administration_route_code = 4;  // 本院全身给药途径编码
 }
 message IcuQcDvtPreventionRateConfigPB {}
-message IcuQcArdsPronePositionRateConfigPB {}
+message IcuQcArdsPronePositionRateConfigPB {
+    repeated string monitoring_param_code = 1;
+    repeated string nursing_record_keyword = 2;
+    repeated string diagnosis_keyword = 3;
+    repeated string disease_name_keyword = 4;
+    repeated string monitoring_positive_value = 5;
+}
 message IcuQcPainAssessmentRateConfigPB {}
 message IcuQcSedationAssessmentRateConfigPB {}
 message IcuQcStandardizedMortalityRatioConfigPB {}
-message IcuQcUnplannedExtubationRateConfigPB {}
-message IcuQcReintubationWithin48hRateConfigPB {}
+message IcuQcUnplannedExtubationRateConfigPB {
+    repeated string tube_name_keyword = 1;
+}
+message IcuQcReintubationWithin48hRateConfigPB {
+    repeated string tube_name_keyword = 1;
+}
 message IcuQcUnplannedIcuAdmissionRateConfigPB {}
 message IcuQcReadmissionWithin48hRateConfigPB {}
-message IcuQcVapIncidenceRateConfigPB {}
-message IcuQcCrbsiIncidenceRateConfigPB {}
-message IcuQcBrainInjuryConsciousnessAssessmentRateConfigPB {}
-message IcuQcEnteralNutritionWithin48hRateConfigPB {}
+message IcuQcDiagnosisMatchPB {
+    repeated string diagnosis_keyword = 1;  // 主档文本，仅作线索
+    repeated string disease_name_keyword = 2;  // 结构化病种名称
+    repeated string disease_code = 3;  // 精确匹配。已配编码时以编码为准
+}
+
+message IcuQcInvasiveModeRulePB {
+    string monitoring_param_code = 1;
+    repeated string invasive_mode_value = 2;  // 仅对当前编码生效
+}
+
+message IcuQcVapIncidenceRateConfigPB {
+    IcuQcDiagnosisMatchPB diagnosis = 1;
+    repeated string monitoring_param_code = 2;  // 仅限有创专用编码
+    repeated IcuQcInvasiveModeRulePB invasive_mode_rule = 3;  // 混合模式需核实取值
+}
+
+message IcuQcCrbsiIncidenceRateConfigPB {
+    IcuQcDiagnosisMatchPB diagnosis = 1;
+    repeated string tube_name_keyword = 2;
+    repeated string excluded_tube_name_keyword = 3;  // 排除优先，防止 PICC 命中 PICCO
+}
+
+message IcuQcBrainInjuryConsciousnessAssessmentRateConfigPB {
+    repeated string diagnosis_keyword = 1;
+    repeated string disease_name_keyword = 2;
+    repeated string score_group_code = 3;
+    repeated string monitoring_param_code = 4;
+}
+message IcuQcEnteralNutritionWithin48hRateConfigPB {
+    repeated string enteral_nutrition_order_keyword = 1;  // 医嘱名称包含
+    repeated string excluded_order_keyword = 2;  // 排除优先
+    repeated string enteral_administration_route_code = 3;  // 实际肠内给药途径
+    repeated string nursing_start_order_name = 4;  // 仅限完成时刻代表启动的护嘱全名
+}
 
 message HypotensionCriteriaPB {
     int32 mbp_threshold = 1;  // 单位：mmHg，平均压小于这个值时，患者有低血压风险
@@ -149,25 +190,54 @@ message IcuQcConfigPB {
     SepsisSepticShockDiagnosisConfigPB sepsis_septic_shock_diagnosis = 30;
 }
 
-message IcuQcIdPB {
-    string code = 1;
-    string seq_code = 2;
-    string name = 3;
-    string description = 4;
-    string calc_formula = 5;
-    bool implemented = 6;
-    IcuQcValueKindPB value_kind = 7;
-    string display_unit = 8;
-}
-
 message IcuQcMetricItemPB {
     string stats_start_iso8601 = 1;
-    string stats_end_iso8601 = 2;
-    double numerator = 3;
-    double denominator = 4;
-    double ratio = 5;
-    int32 review_count = 6;  // 需核验的候选人数
-    int32 test_review_count = 7;  // 其中检验证据不完整的人数
+    string stats_end_iso8601 = 2;  // 半开区间右端
+    oneof result {
+        IcuQcSingleResultPB single = 3;
+        IcuQcInfectionTrialPB infection = 4;  // ICU-16、17
+        IcuQcNutritionTrialPB nutrition = 5;  // ICU-19
+    }
+}
+
+message IcuQcSingleResultPB {
+    double numerator = 1;
+    double denominator = 2;
+    optional double ratio = 3;  // 分母为零时不填
+    int32 review_count = 4;  // ICU-06 治疗目的待核验
+    int32 test_review_count = 5;  // ICU-06 检验证据待核验
+}
+
+enum IcuQcTrialRateStatePB {
+    ICU_QC_TRIAL_RATE_UNSPECIFIED = 0;
+    ICU_QC_TRIAL_RATE_AVAILABLE = 1;
+    ICU_QC_TRIAL_RATE_EMPTY = 2;  // 确认分母为零
+    ICU_QC_TRIAL_RATE_UNCONFIGURED = 3;
+    ICU_QC_TRIAL_RATE_INCOMPLETE = 4;  // 来源覆盖或证据不足
+}
+
+// 同一试算中的分母仅在外层保存一次。非可算时仍可返回已核到的例数。
+message IcuQcTrialRatePB {
+    optional int32 numerator = 1;
+    optional double ratio = 2;  // 仅 AVAILABLE 时存在，原始商，真实零显式写入
+    IcuQcTrialRateStatePB state = 3;
+}
+
+message IcuQcInfectionTrialPB {
+    optional int32 device_days = 1;
+    IcuQcTrialRatePB first_confirmation = 2;  // 院内首次确诊候选 / 设备日
+    int32 unlinked_stay_count = 3;  // 有诊断线索但未计入候选分子的在科段
+    int32 uncertain_device_days = 4;  // 未能核实的患者日，未计入 device_days
+    int32 review_stay_count = 5;  // 本期需要核验的在科段去重数
+}
+
+message IcuQcNutritionTrialPB {
+    optional int32 eligible_stay_count = 1;  // 实际在科超过 48 小时
+    IcuQcTrialRatePB ordered = 2;
+    IcuQcTrialRatePB started = 3;
+    int32 pending_start_count = 4;  // 已入组，启动时间或执行覆盖待核验
+    int32 observing_count = 5;  // 未入组，仍在观察
+    int32 review_stay_count = 6;  // 开嘱或启动需核验的已入组在科段去重数
 }
 
 message IcuQcPatientPB {
@@ -184,6 +254,51 @@ message IcuQcPatientPB {
     string dept_id = 11;  // 按需明细标识所属 ICU，避免跨科同名床号混淆
 }
 
+// 同一患者同一指标同一自然日只计一次，每日提供一条可追溯的代表证据。
+message IcuQcDeviceDayPB {
+    string local_date = 1;  // 医院当地自然日，YYYY-MM-DD
+    bool counted = 2;
+    int64 source_id = 3;  // ICU-16 监测记录或 ICU-17 管段
+}
+
+// 一行对应一个在科段。患者信息仅出现在授权明细中。
+message IcuQcInfectionStayPB {
+    IcuQcPatientPB patient = 1;
+    string stay_start_iso8601 = 2;
+    repeated IcuQcDeviceDayPB device_day = 3;  // 仅本期，包含待核验的患者日
+    int64 diagnosis_id = 4;
+    string disease_code = 5;
+    string confirmed_at_iso8601 = 6;  // 临床确诊时间，不能作为院感发病时间
+    bool counted_confirmation = 7;
+    int64 linked_source_id = 8;  // 可来自期初前的关联证据
+    string exposure_start_iso8601 = 9;  // ICU-16 为有创监测点，ICU-17 为置管时间
+    string exposure_end_iso8601 = 10;  // ICU-17 实际拔管时间，可空
+    repeated string review_reason = 11;  // 业务原因编码，不传诊断原文
+    string matched_keyword = 12;  // 院内配置词，不能回传主档诊断原文
+}
+
+enum IcuQcNutritionStartSourcePB {
+    ICU_QC_EN_SOURCE_UNSPECIFIED = 0;
+    ICU_QC_EN_SOURCE_MEDICATION = 1;
+    ICU_QC_EN_SOURCE_NURSING = 2;
+}
+
+message IcuQcNutritionStayPB {
+    IcuQcPatientPB patient = 1;
+    string stay_start_iso8601 = 2;
+    bool eligible = 3;  // false 为观察中，已出科且未达时长的不返回
+    string first_order_id = 4;
+    string first_order_iso8601 = 5;
+    string start_order_id = 6;  // 首次有效执行所关联的医嘱
+    string first_start_iso8601 = 7;
+    IcuQcNutritionStartSourcePB start_source = 8;
+    int64 execution_id = 9;
+    string route_code = 10;
+    optional bool ordered_in_window = 11;
+    optional bool started_in_window = 12;  // 缺省为未知，显式 false 为已核对未达标
+    repeated string review_reason = 13;
+}
+
 message IcuQcPatientMetricDetailPB {
     IcuQcPatientPB patient = 1;
     bool is_in_numerator = 2;
@@ -198,6 +313,20 @@ message IcuQcPatientMetricDetailPB {
     double predicted_mortality_rate = 11;
     string readmission_time_iso8601 = 12;
     IcuQcPathogenEvidencePB pathogen = 13;
+    repeated string review_reason = 14; // 需人工核验的原因
+    int64 source_id = 15;
+    IcuQcTubeEvidencePB tube = 16;
+}
+
+message IcuQcTubeEvidencePB {
+    string tube_name = 1;
+    int64 tube_record_id = 2;
+    string inserted_at_iso8601 = 3;
+    string removed_at_iso8601 = 4;
+    optional bool unplanned = 5;
+    int64 next_tube_record_id = 6;
+    string next_tube_name = 7;
+    string next_inserted_at_iso8601 = 8;
 }
 
 message IcuQcPathogenEvidencePB {
@@ -218,22 +347,6 @@ message IcuQcPathogenEvidencePB {
     int64 result_id = 15;
 }
 
-message IcuQcPatientMetricItemPB {
-    string stats_start_iso8601 = 1;
-    string stats_end_iso8601 = 2;
-    repeated IcuQcPatientMetricDetailPB detail = 3;
-    double numerator = 4;
-    double denominator = 5;
-    double ratio = 6;
-}
-
-message IcuQcGenericPB {
-    IcuQcIdPB id = 1;
-    repeated IcuQcMetricItemPB month_item = 2;
-    IcuQcMetricItemPB total_item = 3;
-    string slot_note = 4;
-}
-
 message IcuQcSepticShockBundleCompletionRateDetailPB {
     IcuQcPatientPB patient = 1;
     string display_bed_number = 2;
@@ -244,21 +357,6 @@ message IcuQcSepticShockBundleCompletionRateDetailPB {
     bool h1_completed = 7;
     bool h3_completed = 8;
     bool h6_completed = 9;
-}
-
-message IcuQcSepticShockBundleCompletionRateItemPB {
-    string stats_start_iso8601 = 1;
-    string stats_end_iso8601 = 2;
-    repeated IcuQcSepticShockBundleCompletionRateDetailPB detail = 3;
-    double numerator = 4;
-    double denominator = 5;
-    double ratio = 6;
-}
-
-message IcuQcSepticShockBundleCompletionRatePB {
-    IcuQcIdPB id = 1;
-    repeated IcuQcSepticShockBundleCompletionRateItemPB month_item = 2;
-    IcuQcSepticShockBundleCompletionRateItemPB total_item = 3;
 }
 
 message IcuQcBedUsagePB {
@@ -280,22 +378,6 @@ message IcuQcBedAvailablePB {
     string dept_id = 5;  // 按需明细标识所属 ICU，避免跨科同名床号混淆
 }
 
-message IcuQcBedUtilizationItemPB {
-    string stats_start_iso8601 = 1;
-    string stats_end_iso8601 = 2;
-    repeated IcuQcBedUsagePB usage = 3;
-    repeated IcuQcBedAvailablePB available = 4;
-    double numerator = 5;
-    double denominator = 6;
-    double ratio = 7;
-}
-
-message IcuQcBedUtilizationPB {
-    IcuQcIdPB id = 1;
-    repeated IcuQcBedUtilizationItemPB month_item = 2;
-    IcuQcBedUtilizationItemPB total_item = 3;
-}
-
 message IcuQcStaffRoleItemPB {
     int64 employee_id = 1;
     string account_id = 2;
@@ -305,64 +387,6 @@ message IcuQcStaffRoleItemPB {
     string start_time_iso8601 = 6;
     string end_time_iso8601 = 7;
     double active_days = 8;
-}
-
-message IcuQcStaffBedRatioItemPB {
-    string stats_start_iso8601 = 1;
-    string stats_end_iso8601 = 2;
-    repeated IcuQcStaffRoleItemPB staff = 3;
-    int32 bed_count = 4;
-    double numerator = 5;
-    double denominator = 6;
-    double ratio = 7;
-}
-
-message IcuQcStaffBedRatioPB {
-    IcuQcIdPB id = 1;
-    repeated IcuQcStaffBedRatioItemPB month_item = 2;
-    IcuQcStaffBedRatioItemPB total_item = 3;
-}
-
-message IcuQcApache2Over15AdmissionRatePB {
-    IcuQcIdPB id = 1;
-    repeated IcuQcPatientMetricItemPB month_item = 2;
-    IcuQcPatientMetricItemPB total_item = 3;
-}
-
-message IcuQcDvtPreventionRatePB {
-    IcuQcIdPB id = 1;
-    repeated IcuQcPatientMetricItemPB month_item = 2;
-    IcuQcPatientMetricItemPB total_item = 3;
-}
-
-message IcuQcPainAssessmentRatePB {
-    IcuQcIdPB id = 1;
-    repeated IcuQcPatientMetricItemPB month_item = 2;
-    IcuQcPatientMetricItemPB total_item = 3;
-}
-
-message IcuQcSedationAssessmentRatePB {
-    IcuQcIdPB id = 1;
-    repeated IcuQcPatientMetricItemPB month_item = 2;
-    IcuQcPatientMetricItemPB total_item = 3;
-}
-
-message IcuQcStandardizedMortalityRatioPB {
-    IcuQcIdPB id = 1;
-    repeated IcuQcPatientMetricItemPB month_item = 2;
-    IcuQcPatientMetricItemPB total_item = 3;
-}
-
-message IcuQcUnplannedIcuAdmissionRatePB {
-    IcuQcIdPB id = 1;
-    repeated IcuQcPatientMetricItemPB month_item = 2;
-    IcuQcPatientMetricItemPB total_item = 3;
-}
-
-message IcuQcReadmissionWithin48hRatePB {
-    IcuQcIdPB id = 1;
-    repeated IcuQcPatientMetricItemPB month_item = 2;
-    IcuQcPatientMetricItemPB total_item = 3;
 }
 
 // 统计能力与数值分离。院内观察值未经医院核验，不能直接作为国家报送值。
