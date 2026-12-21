@@ -6,7 +6,7 @@
 
 - 06、08、12、13、16、17、18、19 共 8 项在基线只有空位。无论医院录入多少数据，旧统计器都不会计算它们。
 - 其余 11 项能读业务记录，但要逐科核查纳入、排除、覆盖率和观察窗。尤其 02/03、05、11、14 的现有值只能用于院内核查。分母为零、缺配置、未接入、数据错误和真实 0 必须分开。
-- 当前接口已经使用有类型的业务明细。`QcTablePB` 等是遗留代码。需要解决的主要问题是每项占一个字段，配置顺序决定编号，查询总览即下发所有月份及总计的患者信息，客户端重复维护目录、以数组下标对月。旧 JSON 默认省略 false，旧页面 `implemented === false` 还会把占位误判为可用。
+- 基线接口已经使用有类型的业务明细。`QcTablePB` 等是遗留代码。主要问题是每项占一个字段，配置顺序决定编号，查询总览即下发所有月份及总计的患者信息，客户端重复维护目录、以数组下标对月。旧 JSON 默认省略 false，旧页面 `implemented === false` 还会把占位误判为可用。
 - 一个例子可验证重构价值。1 月收治、2 月仍在 ICU 的同一患者，可同时进入两个月的 DVT 分母，全期只计一次。点 1 月只应看到 1 月的证据，不能对两个月的比值取平均或把两个月明细拼成总计。
 
 ## 19 项核验清单
@@ -37,6 +37,8 @@
 
 共同风险还包括全院范围未配置时纳入所有未删除科室，历史同 PID 在科空档，院区主索引及字典变更。先检查 `system_settings.function_id=13`、有效科室、实际加载的 `icis_qc_config.pb.txt` 和取数截止时间。请用授权脱敏病例，按科室、月份各抽正例、反例、边界例，保留证据记录 ID、分子/分母贡献、差异原因和签字人。
 
+**特别核对 ICU-05。** 本次实现中的 `SepsisAndSepticShockBundleService.java` 第 239–252 行，未限制告警时使用 1 小时完成标记。第 628–642、735–779 行用 LIS 审核时间识别培养，在 1 小时内分别检查培养和用药，未比较实际采样与给药先后。命中补液关键词时会写入完成标记，同时备注未核算剂量。改造保留该院内算法并提示限制。上报前要用原始时序和剂量复核，并将报送规则与告警筛选分离。
+
 ## 文件与协议目标
 
 ```text
@@ -53,14 +55,43 @@ engine/src/main/
     QcMapper.java + LegacyQcMapper.java        业务映射和旧版适配
     BedUtilizationCalc.java + StaffBedCalc.java
     PatientMetricCalc.java + ReadmissionCalc.java
+  java/.../service/patients/PatientReader.java       统计队列、重返历史和诊断批读
+  java/.../service/therapies/SepsisAndSepticShockBundleService.java
+  java/.../entity/patients/PatientRecord.java        区分计划标记缺失与明确否
+  java/.../repository/patients/                      患者、历史和诊断查询
+  java/.../repository/scores/PatientScoreRepository.java
+engine/src/test/java/.../service/qcs/                核算、下钻、兼容和 SQL 断言
 web/src/
   api/WebApi.ts + store/slices/QualityControlApi.ts
-  pages/home/tabs/statistics/QualityControlStatistics/   总览、明细、索引及测试
+  pages/home/tabs/statistics/QualityControlStatistics/
+    index.tsx + index.module.scss                    查询、总览和样式
+    summary.ts                                       月份索引、状态和总览导出
+    MetricDrawer.tsx + evidence.ts                    明细、过滤和字段白名单
+    qualityControl.test.tsx                          请求、格式、渲染和导出
 ```
 
 - `POST /api/nhcqc/geticuqcsummary` 使用 GetGenericIcuQcReq。时间允许 YYYY-MM 或带时区 ISO；月按医院时区取月初，右端不含，未来截到当前时刻。空 itemCode 取全部。返回 rt 和 metric[]，按 code 标识，包含 standardCode、name、description、calcFormula、valueKind、status、note、month[]、独立 total。无姓名、证件、床号或明细。状态 1 院内可算待核、2 未接入、3 缺配置、4 数据异常。只对可算项提供值。
 - `POST /api/nhcqc/geticuqcdetail` 同请求类型，只许一个可算 code，原样传选中桶的起止时刻。返回 rt、code、value 和相应的 patient/bundle/usage/available/staff 结构化证据。分子、分母和仅供展示的重返记录分开。分页、列、筛选、CSV 和图表由 Web 负责。两次请求间数据可更新，交叉核对 value，变化提示重查。此版无冻结快照。
 - `/api/nhcqc/getgenericicuqc` 兼容旧客户端。已有 Get/UpdateIqcConfig、配置 PB 字段编号、Base64 和保存锁不变。没有读写方的旧表头协议退出。JSON 枚举为数字，int64 为字符串，普通标量默认值可省略。
+
+新增 `IcuQcStatusPB`、`IcuQcMetricSummaryPB`、`GetIcuQcSummaryResp` 和 `GetIcuQcDetailResp`。按需明细追加 `dept_id`，分别是 `IcuQcPatientPB` 第 11 号、`IcuQcBedUsagePB` 第 8 号、`IcuQcBedAvailablePB` 第 5 号字段。移除无调用方的 `QcHeaderPB`、`QcRowPB`、`QcTablePB`、`QcMonthDataPB` 以及旧的人员与患者统计消息。旧版响应和落库配置没有重排字段。记录不存在时取配置文件默认值。已存内容为空或损坏时新报告返回错误，旧读入口按原约定解析或回退。
+
+例如在测试环境查询 2025 年 1 至 2 月的全部指标，`"0"` 表示全部统计科室，单科时替换为院内科室编号。
+
+```json
+{"deptId":"0","queryStartIso8601":"2025-01","queryEndIso8601":"2025-03"}
+```
+
+点选 ICU-09 的 1 月结果后，取该月的原始起止字段和业务代码。下面以东八区为例。
+
+```json
+{
+  "deptId":"0",
+  "itemCode":["pain_assessment_rate"],
+  "queryStartIso8601":"2025-01-01T00:00:00+08:00",
+  "queryEndIso8601":"2025-02-01T00:00:00+08:00"
+}
+```
 
 ## 数据库决策
 
@@ -72,7 +103,7 @@ web/src/
 |---|---|
 |icu_qc_rule_version|id PK、standard_version、rule_version、dept_scope、config_pb、effective_from/to、approved_by/at，版本唯一，已使用版本不可覆盖|
 |icu_qc_run|id PK、rule_id FK、dept_scope、start_utc、end_utc、zone_id、as_of_utc、source_watermark、status、created_by/at，校验起止与时区，保留重算批次|
-|icu_qc_result|run_id FK、code、period_kind、start_utc、end_utc 组成唯一键，numerator/denominator numeric 可空、status、missing_count。月和总计即使同区间也分别标识|
+|icu_qc_result|id PK，run_id FK、code、period_kind、start_utc、end_utc 组成唯一键，numerator/denominator numeric 可空、status、missing_count。月和总计即使同区间也分别标识|
 |icu_qc_evidence|result_id FK、event_key、stay_id、source_kind、source_id、event_time、contribution、reason，按结果和事件唯一，索引 result_id + event_time，不复制姓名、住院号等快照|
 |业务属主补录|人员执业资格与有效期归人事，器械暴露和插拔归管道/设备，感染事件归院感，营养执行归护理。保留来源、撤销、修订和审核，按需增加专用表，避免通用自由文本替代事实。|
 
@@ -84,3 +115,55 @@ web/src/
 4. **Web**。先发后端，再发页面。核验仅一次总览，点击某月/全期才取一项明细，快速切换不串行，缺数趋势断开，零值保留；筛选、分页及导出一致。构建产物与内置静态资源比对。回退时先退页面再退接口，无数据库回滚。
 5. **院内数据接入**。优先 12/13 和 19，之后 06/08/18，最后与院感核对 16/17。每一组先交付类型映射、结构化事件和去重规则，再用正反例、月界和撤销重算验算。未获映射或证据不完整时继续显示缺口。并行核验现有 11 项，未对账的值只供院内核查。
 6. **可追溯上报**。需要历史复现时才建版本和批次表；双跑同一结算月，逐条解释差异、确认审批和访问范围后冻结。旧客户端下线后再单独评估删除旧 API。
+
+## 已完成的工程验证
+
+第 1 至 4 阶段已在本地实现、审查及验证。第 5 至 6 阶段为后续计划。没有连接生产库，没有部署或做医院签署对账。
+
+|仓库与提交|内容|可以核验的结果|
+|---|---|---|
+|Engine `698f9e9`|基线与计划|19 项逐一列出，8 项没有计算入口|
+|Engine `591ff81`、`849dbbd`|批量读取诊断、重返历史和统计队列|排除待入科，按入科和 ID 排序，跨科查询只发一次患者 SQL|
+|Engine `962d5e5`|按科室、月、床、日、患者计算占床|不同日不混算，同日同床同人去重，多人按配置分摊或各计整天|
+|Engine `156114f`|总览、明细、旧版适配和区间统计|测试库 11 项每月及全期与单项明细独立重算一致。无效数据不冒充零值|
+|Web `0da3e2d`、Engine `58bf487`|总览、明细及生产资源|页面按需加载，按状态筛选并导出。工作区静态文件与生产构建逐文件一致，未提交既有的字典样式和图片改动|
+
+### 如何从页面核验
+
+1. 按默认菜单进入「统计 → 医生统计 → 质控统计」，选择科室和两个月，点击查询。默认配置下返回 19 项，筛选「未接入」恰有 8 项，点击可看缺少的证据。总览不下发患者和员工明细。检查授权用户是否应当能查看所选科室，尤其是「全部统计科室」。上线前须核对实际授权范围和部署端接口权限。
+2. 让一例患者跨 1、2 月在科，仅在 1 月有一条有效镇痛评分。测试库无其他患者时，ICU-09 的 1 月、2 月和全期分别为 1/1、0/1、1/1。点 2 月可见分母一人，筛选「计入分子」为空。删除唯一分母后显示「—」。分母为零时不应用 PB 缺省的 ratio=0 解释为 0%。
+3. 点总计、月份或趋势柱，核对只查询所选指标及精确时段。切换筛选不会重查。页面按当前结果分页，每次取该时段单项的全部明细。导出使用筛选后的所有页，核对不含姓名、住院号、床号、患者 ID 和工号。时间和科室等仍属敏感信息。若期间有补录且数值改变，刷新总览再核验，数值相同无法证明证据未变化。
+4. 单独验证异常路径。床号无映射时 ICU-01、医生评分损坏时对应指标、手术患者计划标记为空时 ICU-14 均不返回比值。ICU-09/10 只接受入科起、出科前的有效时段。ICU-15 纳入起点转出、合并重返历史和截至当前时刻的期后 48 小时记录，期后入科不能进入其他指标。现行判定为间隔严格小于 48 小时，死亡、结算性出科、跨科主索引和未满观察窗仍需复核。
+
+浏览器以合成数据验证了总览、8 项筛选、APACHE II 月度与全期切换、分子筛选、空明细和统计变化提示。上述跨月样例由服务集成测试验证。未做线上联调。
+
+### 性能范围与测试复现
+
+在 Docker 可用的环境，于 Engine 根目录运行以下命令。此次 PostgreSQL 17 Testcontainers 与单元测试共 9 组 65 项通过。Web 根目录运行 `npm test` 和 `npm run build`，38 个测试文件共 283 项通过，类型检查及生产构建成功，Webpack 有 3 条体积相关警告。
+
+```bash
+mvn -Dtest=BedUtilizationCalcTests,StaffBedCalcTests,ReadmissionCalcTests,PatientMetricCalcTests,GenericIcuQcServiceTests,PatientReaderTests,SepsisAndSepticShockBundleServiceTests,IcuQcConfigServiceTests,IcuQcReportTests -Dlogging.level.org.hibernate.SQL=DEBUG test
+```
+
+以下为 PostgreSQL 测试样本中实际准备的 SQL 语句数。计数范围各自独立，不能相加推断一次全量请求的成本。使用 Hibernate Statistics 断言并核对 SQL 日志。
+
+|测试范围|实测|说明|
+|---|---|---|
+|单科镇痛与镇静合查总览|1 个月与 12 个月均为 4 条|设置、科室、患者、评分各一次。评分组采用 IN，时间左闭右开|
+|单科只查 VAP 总览|2 条|设置和科室，不查患者|
+|患者批读、重返历史批读|各 1 条|多科室患者查询，多个患者的重返记录查询|
+|单科床日计算器|1 个月与 2 个月均为 3 条|开放历史、床号、换床各一次|
+|两科单类医护角色计算器|总览 4 条，明细 6 条|每科读床位、人员关系，明细额外读员工和角色|
+|集束计算器，2 例无需收集治疗证据|3 条|患者、现有集束、诊断。符合条件者仍会逐例查询监护、检验、用药|
+
+固定指标集下，评分和重返总览按患者、事件、历史及月份线性扫描。跨月分母用起止差分，床日成本随实际覆盖的床日增长，科室计算还包含每科月份切分。前端对返回值一次建月份索引，按可见单元格数渲染，每次筛选按已取的单项明细扫描。数据库排序、特定明细排序、集束逐例采集、网络及旧版兼容输出另计。不能把这个结果外推为整条链路恒定 SQL 或严格 O(n)。
+
+## 后续数据接入的验收条件
+
+|先后|需要的来源和规则|进入院内核验的最低证据|
+|---|---|---|
+|12、13|逐科确认气管插管类型 ID、启用日期、换管关联、计划标记和跨科患者键|计划与非计划各一例，另验换管、跨月、到达 48 小时、观察未满和撤销。分母按合格事件核对|
+|19|核对 EN 执行项目、停止和重启标记、时间来源|医嘱已开但未执行、住科恰满 48 小时、首次执行在窗内和窗外分别核算|
+|06、08、18|药品目的、途径和采样时间，ARDS 分级和实际通气，脑损伤入组及评估|先独立确认各项分母，再核算事件时序。缺证据须记录原因，避免关键词代替临床裁决|
+|16、17|院感确认的首发、撤销和订正记录，有创通气或导管暴露明细|与院感按月逐例对账，设备日另外核对，验证多管去重和跨期 48 小时关联|
+|全部指标|本院规则版本、范围、授权与脱敏对照清单|经办人与复核人逐条说明差异，确认结算截止点，才能决定是否转入冻结及报送流程|
