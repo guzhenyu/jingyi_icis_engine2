@@ -8,4 +8,6 @@ import com.jingyicare.jingyi_icis_engine.entity.patients.DiagnosisHistory;
 
 public interface DiagnosisHistoryRepository extends JpaRepository<DiagnosisHistory, Integer> {
     List<DiagnosisHistory> findByPatientIdAndIsDeletedFalse(Long patientId);
+
+    List<DiagnosisHistory> findByPatientIdInAndIsDeletedFalse(List<Long> patientIds);
 }

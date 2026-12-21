@@ -20,10 +20,12 @@ import lombok.extern.slf4j.Slf4j;
 import com.jingyicare.jingyi_icis_engine.entity.patients.BedConfig;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientBedHistory;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
+import com.jingyicare.jingyi_icis_engine.entity.patients.ReadmissionHistory;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.proto.config.IcisDevice.BedConfigPB;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientBedHistoryRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientRecordRepository;
+import com.jingyicare.jingyi_icis_engine.repository.patients.ReadmissionHistoryRepository;
 import com.jingyicare.jingyi_icis_engine.service.patients.bed.BedMapper;
 import com.jingyicare.jingyi_icis_engine.service.patients.bed.BedMetaReader;
 import com.jingyicare.jingyi_icis_engine.service.patients.bed.BedMetaReader.BedKey;
@@ -36,10 +38,12 @@ public class PatientReader {
     public PatientReader(
         PatientRecordRepository patientRepo,
         PatientBedHistoryRepository bedHistoryRepo,
+        ReadmissionHistoryRepository readmissionRepo,
         BedMetaReader bedMetaReader
     ) {
         this.patientRepo = patientRepo;
         this.bedHistoryRepo = bedHistoryRepo;
+        this.readmissionRepo = readmissionRepo;
         this.bedMetaReader = bedMetaReader;
     }
 
@@ -212,6 +216,13 @@ public class PatientReader {
             .collect(Collectors.groupingBy(PatientBedHistory::getPatientId));
     }
 
+    public Map<Long, List<ReadmissionHistory>> findReadmissions(Collection<Long> patientIds) {
+        if (patientIds.isEmpty()) return Map.of();
+        return readmissionRepo.findByPatientIdInOrderByIcuDischargeTimeAscIdAsc(
+                patientIds.stream().distinct().toList()).stream()
+            .collect(Collectors.groupingBy(ReadmissionHistory::getPatientId));
+    }
+
     public record BedHistory(List<BedHistoryEntry> entries, LocalDateTime endUtc) {}
 
     public record BedHistoryEntry(
@@ -233,5 +244,6 @@ public class PatientReader {
 
     private final PatientRecordRepository patientRepo;
     private final PatientBedHistoryRepository bedHistoryRepo;
+    private final ReadmissionHistoryRepository readmissionRepo;
     private final BedMetaReader bedMetaReader;
 }

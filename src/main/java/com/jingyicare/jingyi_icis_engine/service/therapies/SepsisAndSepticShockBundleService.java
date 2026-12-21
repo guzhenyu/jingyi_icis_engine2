@@ -86,15 +86,25 @@ public class SepsisAndSepticShockBundleService {
 
     @Transactional
     public List<SepsisAndSepticShockCasePB> buildSepticShockCases(List<Long> pids) {
-        return buildSepticShockCases(pids, true);
+        return buildSepticShockCases(pids, true, null);
     }
 
     @Transactional(readOnly = true)
     public List<SepsisAndSepticShockCasePB> buildSepticShockCasesReadOnly(List<Long> pids) {
-        return buildSepticShockCases(pids, false);
+        return buildSepticShockCases(pids, false, null);
     }
 
-    private List<SepsisAndSepticShockCasePB> buildSepticShockCases(List<Long> pids, boolean persistAutoBundle) {
+    /** 质控报表共用本次请求的配置，批量读取诊断，不持久化自动计算结果。 */
+    @Transactional(readOnly = true)
+    public List<SepsisAndSepticShockCasePB> buildSepticShockCasesReadOnly(
+        List<Long> pids, SepsisSepticShockDiagnosisConfigPB config
+    ) {
+        return buildSepticShockCases(pids, false, Objects.requireNonNull(config));
+    }
+
+    private List<SepsisAndSepticShockCasePB> buildSepticShockCases(
+        List<Long> pids, boolean persistAutoBundle, SepsisSepticShockDiagnosisConfigPB qcConfig
+    ) {
         if (pids == null || pids.isEmpty()) return List.of();
 
         List<Long> distinctPids = pids.stream()
@@ -103,11 +113,16 @@ public class SepsisAndSepticShockBundleService {
             .collect(Collectors.toList());
         if (distinctPids.isEmpty()) return List.of();
 
-        SepsisSepticShockDiagnosisConfigPB config = getDiagnosisConfig();
+        SepsisSepticShockDiagnosisConfigPB config = qcConfig == null
+            ? getDiagnosisConfig() : qcConfig;
         Map<Long, PatientRecord> patientByPid = patientRecordRepo.findByIdIn(distinctPids).stream()
             .collect(Collectors.toMap(PatientRecord::getId, Function.identity(), (a, b) -> a));
-        Map<Long, SepsisAndSepticShockBundle> entityByPid = bundleRepo.findByPidIn(distinctPids).stream()
-            .collect(Collectors.toMap(SepsisAndSepticShockBundle::getPid, Function.identity(), (a, b) -> a));
+        Map<Long, SepsisAndSepticShockBundle> entityByPid = bundleRepo.findByPidIn(distinctPids)
+            .stream().collect(Collectors.toMap(
+                SepsisAndSepticShockBundle::getPid, Function.identity(), (a, b) -> a));
+        Map<Long, List<DiagnosisHistory>> qcDiagnoses = qcConfig == null ? Map.of()
+            : diagnosisHistoryRepo.findByPatientIdInAndIsDeletedFalse(distinctPids)
+                .stream().collect(Collectors.groupingBy(DiagnosisHistory::getPatientId));
 
         List<SepsisAndSepticShockCasePB> cases = new ArrayList<>();
         List<String> lactateCodes = null;
@@ -116,7 +131,9 @@ public class SepsisAndSepticShockBundleService {
             if (patient == null) continue;
 
             SepsisAndSepticShockBundle entity = entityByPid.get(pid);
-            List<DiagnosisHistory> diagnoses = diagnosisHistoryRepo.findByPatientIdAndIsDeletedFalse(pid);
+            List<DiagnosisHistory> diagnoses = qcConfig == null
+                ? diagnosisHistoryRepo.findByPatientIdAndIsDeletedFalse(pid)
+                : qcDiagnoses.getOrDefault(pid, List.of());
             EligibilityResult eligibility = evaluateBundleEligibility(patient, diagnoses, config);
             LocalDateTime effectiveT0 = entity != null && entity.getT0() != null
                 ? entity.getT0()

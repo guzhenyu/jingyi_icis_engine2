@@ -6,6 +6,10 @@ import java.time.LocalDateTime;
 import java.util.Collections;
 import java.util.List;
 
+import jakarta.persistence.EntityManager;
+
+import org.hibernate.SessionFactory;
+import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -390,6 +394,67 @@ public class SepsisAndSepticShockBundleServiceTests extends TestsBase {
     }
 
     @Test
+    void qcReadOnlyUsesRequestConfigAndMatchesSinglePatientCases() {
+        SepsisSepticShockDiagnosisConfigPB config = testDiagnosisConfig();
+        LocalDateTime admitted = LocalDateTime.of(2026, 2, 1, 8, 0);
+        PatientRecord first = savePatient(890021L, admitted);
+        PatientRecord second = savePatient(890022L, admitted);
+        saveDiagnosis(first.getId(), admitted.plusHours(1), "感染性休克");
+        saveDiagnosis(first.getId(), admitted.plusMinutes(20), "感染性休克");
+        saveDiagnosis(second.getId(), admitted, "肺炎");
+        saveBloodPressure(first.getId(), admitted.plusMinutes(20));
+        service.setDiagnosisConfigOverrideForTest(config);
+        SepsisAndSepticShockCasePB positive = service
+            .buildSepticShockCasesReadOnly(List.of(first.getId())).getFirst();
+        SepsisAndSepticShockCasePB negative = service
+            .buildSepticShockCasesReadOnly(List.of(second.getId())).getFirst();
+        assertThat(positive.getBundle().getNeedBundle()).isTrue();
+        assertThat(negative.getBundle().getNeedBundle()).isFalse();
+
+        // 模拟报表生成途中系统配置变更。批量入口应继续使用请求开始时的配置。
+        service.setDiagnosisConfigOverrideForTest(config.toBuilder().setAgeLowerBound(100).build());
+        List<Long> pids = List.of(second.getId(), Long.MAX_VALUE, first.getId(), second.getId());
+        assertThat(service.buildSepticShockCasesReadOnly(pids, config))
+            .containsExactly(negative, positive);
+        assertThat(bundleRepo.findByPidIn(pids)).isEmpty();
+    }
+
+    @Test
+    void qcReadOnlyBatchesActiveDiagnosesAndSkipsEmptyRequests() {
+        SepsisSepticShockDiagnosisConfigPB config = testDiagnosisConfig();
+        LocalDateTime admitted = LocalDateTime.of(2026, 2, 2, 8, 0);
+        Long first = savePatient(890023L, admitted).getId();
+        Long second = savePatient(890024L, admitted).getId();
+        saveDiagnosis(first, admitted, "肺炎");
+        saveDiagnosis(second, admitted, "肺炎");
+        diagnosisHistoryRepo.save(DiagnosisHistory.builder().patientId(first)
+            .diagnosis("感染性休克").diagnosisTime(admitted)
+            .diagnosisAccountId("tester").isDeleted(true).build());
+        em.flush();
+        em.clear();
+
+        Statistics sql = em.getEntityManagerFactory().unwrap(SessionFactory.class).getStatistics();
+        boolean enabled = sql.isStatisticsEnabled();
+        sql.setStatisticsEnabled(true);
+        try {
+            long before = sql.getPrepareStatementCount();
+            assertThat(service.buildSepticShockCasesReadOnly(List.of(), config)).isEmpty();
+            assertThat(service.buildSepticShockCasesReadOnly(
+                Collections.singletonList(null), config)).isEmpty();
+            assertThat(sql.getPrepareStatementCount()).isEqualTo(before);
+
+            List<SepsisAndSepticShockCasePB> cases = service.buildSepticShockCasesReadOnly(
+                List.of(first, second), config);
+            assertThat(cases).hasSize(2)
+                .allSatisfy(row -> assertThat(row.getBundle().getNeedBundle()).isFalse());
+            // 无需采集治疗证据的病例，仅查患者、既有 bundle 和有效诊断各一次。
+            assertThat(sql.getPrepareStatementCount() - before).isEqualTo(3);
+        } finally {
+            sql.setStatisticsEnabled(enabled);
+        }
+    }
+
+    @Test
     void buildCasesUsesOrderGroupMedicationNameWhenExecutionDosageGroupIsBlank() {
         service.setDiagnosisConfigOverrideForTest(testDiagnosisConfig().toBuilder()
             .addAbxBoardKeyword("哌拉西林")
@@ -719,6 +784,7 @@ public class SepsisAndSepticShockBundleServiceTests extends TestsBase {
             new UsernamePasswordAuthenticationToken("admin", null, Collections.emptyList()));
     }
 
+    @Autowired private EntityManager em;
     private final SepsisAndSepticShockBundleService service;
     private final PatientRecordRepository patientRecordRepo;
     private final DiagnosisHistoryRepository diagnosisHistoryRepo;

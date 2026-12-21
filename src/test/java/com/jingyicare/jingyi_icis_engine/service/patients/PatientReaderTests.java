@@ -7,6 +7,10 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
+import jakarta.persistence.EntityManager;
+
+import org.hibernate.SessionFactory;
+import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Transactional;
@@ -14,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.jingyicare.jingyi_icis_engine.entity.patients.BedConfig;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientBedHistory;
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
+import com.jingyicare.jingyi_icis_engine.entity.patients.ReadmissionHistory;
 import com.jingyicare.jingyi_icis_engine.proto.IcisWebApi.StatusCode;
 import com.jingyicare.jingyi_icis_engine.repository.patients.BedConfigRepository;
 import com.jingyicare.jingyi_icis_engine.repository.patients.PatientBedHistoryRepository;
@@ -155,6 +160,40 @@ class PatientReaderTests extends TestsBase {
         assertThat(reader.findBedChanges(List.of())).isEmpty();
     }
 
+    @Test
+    void batchReadmissionsUseOneQueryAndKeepTransfersOrderedByDischarge() {
+        Long first = savePatient(DEPT, "A", ADMISSION_STATUS_ADMITTED, START).getId();
+        Long second = savePatient(DEPT, "B", ADMISSION_STATUS_ADMITTED, START).getId();
+        ReadmissionHistory later = saveReadmission(first, START.plusDays(2));
+        ReadmissionHistory earlier = saveReadmission(first, START.plusDays(1));
+        ReadmissionHistory other = saveReadmission(second, START.plusDays(3));
+        em.flush();
+        em.clear();
+        Statistics sql = em.getEntityManagerFactory().unwrap(SessionFactory.class).getStatistics();
+        boolean enabled = sql.isStatisticsEnabled();
+        sql.setStatisticsEnabled(true);
+        try {
+            long before = sql.getPrepareStatementCount();
+            assertThat(reader.findReadmissions(List.of())).isEmpty();
+            assertThat(sql.getPrepareStatementCount()).isEqualTo(before);
+            Map<Long, List<ReadmissionHistory>> results = reader.findReadmissions(
+                List.of(first, second, first, Long.MAX_VALUE));
+            assertThat(sql.getPrepareStatementCount() - before).isEqualTo(1);
+            assertThat(results).containsOnlyKeys(first, second);
+            assertThat(results.get(first)).containsExactly(earlier, later);
+            assertThat(results.get(second)).containsExactly(other);
+        } finally {
+            sql.setStatisticsEnabled(enabled);
+        }
+    }
+
+    private ReadmissionHistory saveReadmission(Long patientId, LocalDateTime out) {
+        ReadmissionHistory row = ReadmissionHistory.builder().patientId(patientId)
+            .icuDischargeTime(out).icuAdmissionTime(out.plusHours(2)).build();
+        em.persist(row);
+        return row;
+    }
+
     private PatientRecord savePatient(
         String deptId, String hisBedNumber, Integer status, LocalDateTime admissionTime
     ) {
@@ -188,6 +227,7 @@ class PatientReaderTests extends TestsBase {
     private static final LocalDateTime START = LocalDateTime.of(2025, 8, 1, 0, 0);
 
     @Autowired private PatientReader reader;
+    @Autowired private EntityManager em;
     @Autowired private PatientRecordRepository patientRepo;
     @Autowired private PatientBedHistoryRepository bedHistoryRepo;
     @Autowired private BedConfigRepository bedRepo;
