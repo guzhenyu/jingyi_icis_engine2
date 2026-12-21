@@ -581,6 +581,8 @@ message UpdateIqcConfigReq {
 
 ### ICU-QC-08 中重度 ARDS 患者俯卧位通气实施率
 
+> 新版拟按[ICU-08 院内试算决策](icu-qc-verification.md#icu-08-院内试算决策)识别 ARDS 候选与俯卧位通气实施证据，分别核验严重程度、适应证和实际执行。
+
 - code：`ards_prone_position_rate`
 - 状态：slot，未实现。
 - 展示类型：`PERCENT`
