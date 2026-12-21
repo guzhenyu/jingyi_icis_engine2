@@ -1,5 +1,8 @@
 package com.jingyicare.jingyi_icis_engine.repository.tubes;
 
+import java.util.Collection;
+import java.util.List;
+
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.stereotype.Repository;
@@ -54,6 +57,19 @@ public class TubeSnapshotQueries {
             ORDER BY d.day_index, t.inserted_at, t.id, i.tube_attr_id, i.recorded_at,
                      i.recorded_by, i.signer, i.tube_status_id, i.item_id
             """, rows, windows.startArray(), windows.endArray(), pid);
+    }
+
+    /** 快照忽略已删除和窗外的换管后继，需按本批患者和候选链尾核实。 */
+    public List<Long> findPredecessors(
+        Collection<Long> patientIds, Collection<Long> candidateTailIds
+    ) {
+        if (candidateTailIds.isEmpty()) return List.of();
+        return jdbc.queryForList("""
+            SELECT DISTINCT prev_tube_record_id
+            FROM patient_tube_records
+            WHERE pid = ANY (?::bigint[]) AND prev_tube_record_id = ANY (?::bigint[])
+            """, Long.class, patientIds.toArray(Long[]::new),
+            candidateTailIds.toArray(Long[]::new));
     }
 
     private final JdbcTemplate jdbc;
