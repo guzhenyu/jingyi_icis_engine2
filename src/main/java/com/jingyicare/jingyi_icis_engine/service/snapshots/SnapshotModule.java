@@ -33,6 +33,11 @@ public interface SnapshotModule {
             clearTime.accept(target);
         }
 
+        /** 其余模块归监测日。 */
+        public boolean usesBalanceWindow() {
+            return this == MEDICATION_EXECUTION || this == BALANCE;
+        }
+
         private final Consumer<PatientSnapshotPB.Builder> clearTime;
     }
 

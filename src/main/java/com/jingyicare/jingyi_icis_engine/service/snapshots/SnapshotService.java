@@ -6,6 +6,7 @@ import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashSet;
@@ -86,7 +87,53 @@ public class SnapshotService {
         }
         List<LocalDate> dates = statDates.stream().distinct().sorted().toList();
         if (dates.isEmpty()) return response(StatusCode.OK, List.of());
+        return getWithLocks(pid, null, dates, forceRefresh, Selection.ALL);
+    }
 
+    /**
+     * 同一患者按日选择模块，使用标准刷新策略，持锁后核对科室和统计窗口。
+     * 返回升序统计日的整行快照，只有请求的模块保证已刷新。交班空档用无统计日、
+     * 两套起止相同的窗口表示，按起点升序附在最后，返回空统计日期，不落库。
+     */
+    public Pair<ReturnCode, List<PatientSnapshotPB>> get(
+        long pid, String expectedDeptId, Map<StatsDayWindow, Set<Kind>> requests
+    ) {
+        if (pid <= 0 || StrUtils.isBlank(expectedDeptId) || requests == null) {
+            return response(StatusCode.INVALID_PARAM_VALUE, List.of());
+        }
+        if (requests.isEmpty()) return response(StatusCode.OK, List.of());
+
+        Set<LocalDate> dates = new TreeSet<>();
+        Map<StatsDayWindow, Set<Kind>> plan = new LinkedHashMap<>();
+        for (Map.Entry<StatsDayWindow, Set<Kind>> entry : requests.entrySet()) {
+            StatsDayWindow window = entry.getKey();
+            Set<Kind> kinds = entry.getValue();
+            if (window == null || kinds == null || kinds.isEmpty()
+                || !modules.keySet().containsAll(kinds)) {
+                return response(StatusCode.INVALID_PARAM_VALUE, List.of());
+            }
+            if (window.dayMidnightUtc() == null) {
+                LocalDateTime start = window.monitoringStartUtc();
+                LocalDateTime end = window.monitoringEndUtc();
+                if (start == null || end == null || !start.isBefore(end)
+                    || !start.equals(window.balanceStartUtc())
+                    || !end.equals(window.balanceEndUtc())) {
+                    return response(StatusCode.INVALID_PARAM_VALUE, List.of());
+                }
+            } else if (!dates.add(TimeUtils.getLocalDateTimeFromUtc(
+                window.dayMidnightUtc(), zoneId).toLocalDate())) {
+                return response(StatusCode.INVALID_PARAM_VALUE, List.of());
+            }
+            plan.put(window, EnumSet.copyOf(kinds));
+        }
+        return getWithLocks(pid, expectedDeptId, List.copyOf(dates), false,
+            new Selection(plan, Set.of(), false));
+    }
+
+    private Pair<ReturnCode, List<PatientSnapshotPB>> getWithLocks(
+        long pid, String expectedDeptId, List<LocalDate> dates, boolean forceRefresh,
+        Selection selection
+    ) {
         // 各模块的写入与刷新共用患者快照锁，用药另取患者用药锁。
         List<String> keys = List.of(LockKeys.medicationOrderGroup(pid),
             LockKeys.patientSnapshot(pid));
@@ -97,17 +144,51 @@ public class SnapshotService {
                 if (patient == null || StrUtils.isBlank(patient.getDeptId())) {
                     return response(StatusCode.PATIENT_NOT_FOUND, List.of());
                 }
+                String deptId = patient.getDeptId();
+                if (expectedDeptId != null && !expectedDeptId.equals(deptId)) {
+                    return response(StatusCode.PATIENT_DEPT_MISMATCH, List.of());
+                }
                 List<StatsDayWindow> windows = windowResolver.resolve(dates.stream()
                     .map(date -> TimeUtils.getDayMidnightUtc(date, ZoneId.of(zoneId))).toList(),
-                    patient.getDeptId());
-                return response(StatusCode.OK, refreshLocked(pid, patient.getDeptId(),
-                    windows, snapshotAt, forceRefresh));
+                    deptId);
+                if (!selection.plan.isEmpty() && !selection.plan.keySet().containsAll(windows)) {
+                    return response(StatusCode.INVALID_PARAM_VALUE, List.of());
+                }
+                List<StatsDayWindow> gaps = selection.plan.keySet().stream()
+                    .filter(day -> day.dayMidnightUtc() == null)
+                    .sorted(Comparator.comparing(StatsDayWindow::monitoringStartUtc)
+                        .thenComparing(StatsDayWindow::monitoringEndUtc)).toList();
+                for (StatsDayWindow gap : gaps) {
+                    if (!isGap(deptId, gap, selection.kinds(gap))) {
+                        return response(StatusCode.INVALID_PARAM_VALUE, List.of());
+                    }
+                }
+                List<PatientSnapshotPB> days = refreshLocked(
+                    pid, deptId, windows, snapshotAt, forceRefresh, selection);
+                if (gaps.isEmpty()) return response(StatusCode.OK, days);
+                List<PatientSnapshotPB> result = new ArrayList<>(days);
+                for (StatsDayWindow gap : gaps) {
+                    result.add(readGap(pid, deptId, gap, snapshotAt, selection.kinds(gap)));
+                }
+                return response(StatusCode.OK, result);
             });
         } catch (RuntimeException e) {
             // 必须在 LockExecutor 完成回滚后转成错误响应，不能提交部分刷新结果。
             log.error("Failed to refresh patient snapshots, pid={}", pid, e);
             return response(StatusCode.INTERNAL_EXCEPTION, List.of());
         }
+    }
+
+    // 计划生成后交班配置可能已改变。两套窗口的空档独立，只校验涉及的模块。
+    private boolean isGap(String deptId, StatsDayWindow gap, Set<Kind> kinds) {
+        if (kinds.stream().anyMatch(Kind::usesBalanceWindow)
+            && !windowResolver.resolveBalanceWindowsOverlapping(
+                deptId, gap.balanceStartUtc(), gap.balanceEndUtc()).isEmpty()) {
+            return false;
+        }
+        return kinds.stream().allMatch(Kind::usesBalanceWindow)
+            || windowResolver.resolveMonitoringWindowsOverlapping(
+                deptId, gap.monitoringStartUtc(), gap.monitoringEndUtc()).isEmpty();
     }
 
     /** 调用方已锁定受影响的患者，配置写入与快照失效共用事务。 */
@@ -447,13 +528,21 @@ public class SnapshotService {
         LocalDate date = TimeUtils.getLocalDateTimeFromUtc(start, zoneId).toLocalDate();
         StatsDayWindow gap = new StatsDayWindow(TimeUtils.getDayMidnightUtc(date,
             ZoneId.of(zoneId)), start, end, start, end, 0, 0, 0);
+        Set<Kind> kinds = EnumSet.of(Kind.OBSERVATION, Kind.NURSING_RECORD, Kind.SCORE_GROUP,
+            Kind.BGA_RECORD, Kind.TUBE_RECORD);
+        kinds.retainAll(selection.defaults);
+        return readGap(pid, deptId, gap, at, kinds);
+    }
+
+    private PatientSnapshotPB readGap(
+        long pid, String deptId, StatsDayWindow gap, LocalDateTime at, Set<Kind> kinds
+    ) {
+        LocalDate date = TimeUtils.getLocalDateTimeFromUtc(
+            gap.monitoringStartUtc(), zoneId).toLocalDate();
         SnapshotModule.Context context = new SnapshotModule.Context(pid, deptId, date, gap, at);
         PatientSnapshotPB.Builder data = PatientSnapshotPB.newBuilder().setPid(pid);
         updateWindow(data, gap);
-        for (Kind kind : List.of(Kind.OBSERVATION, Kind.NURSING_RECORD, Kind.SCORE_GROUP,
-            Kind.BGA_RECORD, Kind.TUBE_RECORD)) {
-            if (selection.kinds.contains(kind)) modules.get(kind).refresh(context, data);
-        }
+        for (Kind kind : kinds) modules.get(kind).refresh(context, data);
         return data.build();
     }
 
@@ -491,11 +580,10 @@ public class SnapshotService {
             PatientSnapshotPB pb = ProtoUtils.decodePatientSnapshot(row.getPayload());
             boolean valid = matchesIdentity(pb, pid, date);
             boolean changedWindow = valid && !matchesWindow(pb, window);
-            boolean refreshAll = forceRefresh || row.getSnapshotAt() == null || !valid
-                || changedWindow;
+            boolean invalid = row.getSnapshotAt() == null || !valid || changedWindow;
             // 切班后即使又改回原窗口，期间的写入也可能归到了别日。整行失效时，
             // 部分刷新只能保留各模块的修改标记，不能恢复未请求模块的旧数据和刷新时间。
-            if (valid && refreshAll && selection != Selection.ALL) {
+            if (valid && invalid && selection != Selection.ALL) {
                 PatientSnapshotPB.Builder reset = newPayload(pid, date)
                     .setUnknownFields(pb.getUnknownFields());
                 for (SnapshotModule module : modules.values()) {
@@ -508,17 +596,31 @@ public class SnapshotService {
             SnapshotModule.Context context = new SnapshotModule.Context(
                 pid, deptId, date, window, snapshotAt);
             days.add(new SnapshotModule.Day(context, valid ? pb : newPayload(pid, date).build(),
-                refreshAll));
+                forceRefresh || invalid));
         }
-        List<SnapshotModule> patientModules = modules.values().stream()
-            .filter(module -> selection.kinds.contains(module.kind()))
-            .map(module -> module.forBatch(days)).toList();
+        // 仅让每个模块预取实际请求的日期，避免短期给药等查询扩大到整个住院期。
+        List<SnapshotModule> patientModules = new ArrayList<>();
+        for (SnapshotModule module : modules.values()) {
+            List<SnapshotModule.Day> requested;
+            if (selection.plan.isEmpty()) {
+                if (!selection.defaults.contains(module.kind())) continue;
+                requested = days;
+            } else {
+                requested = days.stream()
+                    .filter(day -> selection.kinds(day.window()).contains(module.kind()))
+                    .toList();
+                if (requested.isEmpty()) continue;
+            }
+            patientModules.add(module.forBatch(requested));
+        }
         List<PatientSnapshot> updates = new ArrayList<>();
         List<PatientSnapshotPB> result = new ArrayList<>();
         for (SnapshotModule.Day day : days) {
             SnapshotModule.Context context = day.context();
             PatientSnapshotPB.Builder builder = null;
+            Set<Kind> kinds = selection.kinds(day.window());
             for (SnapshotModule module : patientModules) {
+                if (!kinds.contains(module.kind())) continue;
                 if (day.refreshAll() || module.needsUpgrade(day.saved())
                     || selection.needsRefresh(module, context, day.saved())) {
                     if (builder == null) builder = day.saved().toBuilder();
@@ -572,6 +674,14 @@ public class SnapshotService {
     }
 
     private void updateWindow(PatientSnapshotPB.Builder builder, StatsDayWindow window) {
+        // 未归日的空档可能由查询边界裁剪，保留其原始精度。
+        if (window.dayMidnightUtc() == null) {
+            String start = TimeUtils.toIso8601StringWithNanos(window.monitoringStartUtc(), "UTC");
+            String end = TimeUtils.toIso8601StringWithNanos(window.monitoringEndUtc(), "UTC");
+            builder.setMonitoringStartIso8601(start).setMonitoringEndIso8601(end)
+                .setBalanceStartIso8601(start).setBalanceEndIso8601(end);
+            return;
+        }
         builder.setMonitoringStartIso8601(
             TimeUtils.toIso8601StringWithSeconds(window.monitoringStartUtc(), "UTC"));
         builder.setMonitoringEndIso8601(
@@ -597,25 +707,28 @@ public class SnapshotService {
         }
     }
 
-    private enum Selection {
-        ALL(EnumSet.allOf(Kind.class)),
-        OBSERVATIONS(EnumSet.of(Kind.OBSERVATION)),
-        NURSING(EnumSet.of(Kind.OBSERVATION, Kind.NURSING_RECORD, Kind.SCORE_GROUP,
-            Kind.BGA_RECORD, Kind.TUBE_RECORD, Kind.MEDICATION_EXECUTION,
-            Kind.NURSING_ORDER_COMPLETION, Kind.SKINCARE));
-
-        Selection(Set<Kind> kinds) {
-            this.kinds = kinds;
+    private record Selection(
+        Map<StatsDayWindow, Set<Kind>> plan, Set<Kind> defaults, boolean report
+    ) {
+        Set<Kind> kinds(StatsDayWindow window) {
+            return plan.getOrDefault(window, defaults);
         }
 
         boolean needsRefresh(
             SnapshotModule module, SnapshotModule.Context context, PatientSnapshotPB saved
         ) {
-            return this == ALL ? module.needsRefresh(context, saved)
-                : module.needsReportRefresh(context, saved);
+            return report ? module.needsReportRefresh(context, saved)
+                : module.needsRefresh(context, saved);
         }
 
-        private final Set<Kind> kinds;
+        private static final Selection ALL = new Selection(
+            Map.of(), EnumSet.allOf(Kind.class), false);
+        private static final Selection OBSERVATIONS = new Selection(
+            Map.of(), EnumSet.of(Kind.OBSERVATION), true);
+        private static final Selection NURSING = new Selection(Map.of(),
+            EnumSet.of(Kind.OBSERVATION, Kind.NURSING_RECORD, Kind.SCORE_GROUP,
+                Kind.BGA_RECORD, Kind.TUBE_RECORD, Kind.MEDICATION_EXECUTION,
+                Kind.NURSING_ORDER_COMPLETION, Kind.SKINCARE), true);
     }
 
     private final ConfigProtoService protoService;

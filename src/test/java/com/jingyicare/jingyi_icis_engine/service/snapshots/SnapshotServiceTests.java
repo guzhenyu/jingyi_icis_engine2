@@ -15,13 +15,14 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
-import com.google.protobuf.UnknownFieldSet;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,6 +36,8 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
+
+import com.google.protobuf.UnknownFieldSet;
 
 import com.jingyicare.jingyi_icis_engine.entity.nursingrecords.NursingRecord;
 import com.jingyicare.jingyi_icis_engine.entity.snapshots.PatientSnapshot;
@@ -68,6 +71,7 @@ import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayConfigSe
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindow;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver;
 import com.jingyicare.jingyi_icis_engine.service.settings.stats.StatsDayWindowResolver.BalanceRange;
+import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotModule.Kind;
 import com.jingyicare.jingyi_icis_engine.service.snapshots.SnapshotService.Change;
 import com.jingyicare.jingyi_icis_engine.testutils.TestsBase;
 import com.jingyicare.jingyi_icis_engine.utils.Pair;
@@ -112,6 +116,135 @@ class SnapshotServiceTests extends TestsBase {
         assertCode(service.get(PID, List.of(DAY), false), StatusCode.PATIENT_NOT_FOUND);
 
         assertThat(snapshotCount()).isZero();
+    }
+
+    @Test
+    void validatesSelectedWindowsAndDepartmentBeforeRefreshing() {
+        StatsDayWindow day = window(DAY);
+        StatsDayWindow stale = new StatsDayWindow(day.dayMidnightUtc(),
+            day.monitoringStartUtc(), day.monitoringEndUtc(), day.balanceStartUtc(),
+            day.balanceEndUtc().plusHours(1), day.startHour(), day.monStartHour(),
+            day.halfDayShiftHours());
+        Set<Kind> nursing = Set.of(Kind.NURSING_RECORD);
+        assertCode(service.get(PID, DEPT, Map.of()), StatusCode.OK);
+        assertCode(service.get(PID, " ", Map.of(day, nursing)), StatusCode.INVALID_PARAM_VALUE);
+        assertCode(service.get(PID, DEPT, Map.of(day, Set.of())), StatusCode.INVALID_PARAM_VALUE);
+        assertCode(service.get(PID, DEPT, Map.of(day, nursing, stale, nursing)),
+            StatusCode.INVALID_PARAM_VALUE);
+        assertThat(lockCount()).isZero();
+
+        assertCode(service.get(PID, DEPT + "-other", Map.of(day, nursing)),
+            StatusCode.PATIENT_DEPT_MISMATCH);
+        assertCode(service.get(PID, DEPT, Map.of(stale, nursing, window(DAY.plusDays(1)), nursing)),
+            StatusCode.INVALID_PARAM_VALUE);
+        assertThat(snapshotCount()).isZero();
+    }
+
+    @Test
+    void selectedModulesShareOneRefreshAndLeaveOtherDaysAndModulesUntouched() {
+        StatsDayWindow first = window(DAY);
+        StatsDayWindow next = window(DAY.plusDays(1));
+        Map<StatsDayWindow, Set<Kind>> plan = Map.of(next, Set.of(Kind.TUBE_RECORD),
+            first, Set.of(Kind.NURSING_RECORD, Kind.OBSERVATION));
+        saveRecord(first.monitoringStartUtc(), "原内容", false);
+        saveRecord(next.monitoringStartUtc(), "未请求", false);
+        List<PatientSnapshotPB> cold = getAt(NOW, plan);
+        assertThat(cold).extracting(PatientSnapshotPB::getStatisticsDate)
+            .containsExactly(DAY.toString(), DAY.plusDays(1).toString());
+        assertThat(cold.getFirst().getNursingRecordsCount()).isOne();
+        assertThat(cold.getFirst().getObservationSaIso8601()).isEqualTo(iso(NOW));
+        assertThat(cold.getFirst().getTubeRecordSaIso8601()).isEmpty();
+        assertThat(cold.getLast().getNursingRecordSaIso8601()).isEmpty();
+        assertThat(cold.getLast().getNursingRecordsCount()).isZero();
+        assertThat(cold.getLast().getTubeRecordSaIso8601()).isEqualTo(iso(NOW));
+        String firstVersion = rowVersion(DAY);
+        String nextVersion = rowVersion(DAY.plusDays(1));
+        assertThat(getAt(NOW.plusSeconds(1), plan)).isEqualTo(cold);
+        assertThat(rowVersion(DAY)).isEqualTo(firstVersion);
+
+        PatientSnapshotPB stale = cold.getFirst().toBuilder()
+            .setNursingRecordLmaIso8601(iso(NOW)).build();
+        savePayload(DAY, stale, NOW);
+        saveRecord(first.monitoringStartUtc().plusMinutes(1), "补录", false);
+        PatientSnapshotPB updated = getAt(NOW.plusSeconds(2), plan).getFirst();
+        assertThat(updated.getNursingRecordsCount()).isEqualTo(2);
+        assertThat(updated.getObservationSaIso8601()).isEqualTo(iso(NOW));
+        assertThat(updated.getNursingRecordSaIso8601()).isEqualTo(iso(NOW.plusSeconds(2)));
+        assertThat(ProtoUtils.decodePatientSnapshot(stored(DAY).getPayload())).isEqualTo(updated);
+        assertThat(rowVersion(DAY.plusDays(1))).isEqualTo(nextVersion);
+    }
+
+    @Test
+    void selectedMedicationUsesClinicalRefreshEvenWithCurrentNursingReport() {
+        StatsDayWindow day = window(DAY);
+        PatientSnapshotPB old = getAt(NOW, List.of(DAY), false).getFirst().toBuilder()
+            .clearMedicationExecutionHourlySaIso8601().build();
+        assertThat(old.getMedicationReport().getLoadedAtIso8601())
+            .isEqualTo(old.getMedicationExecutionSaIso8601());
+        savePayload(DAY, old, null);
+        LocalDateTime at = NOW.plusSeconds(1);
+        PatientSnapshotPB result = getAt(at, Map.of(day, Set.of(Kind.MEDICATION_EXECUTION)))
+            .getFirst();
+        assertThat(result.getMedicationExecutionHourlySaIso8601())
+            .isEqualTo(TimeUtils.toIso8601StringWithNanos(at, "UTC"));
+        assertThat(result.getNursingRecordSaIso8601()).isEqualTo(old.getNursingRecordSaIso8601());
+        assertThat(result.getBalanceSaIso8601()).isEqualTo(old.getBalanceSaIso8601());
+    }
+
+    @Test
+    void selectedRefreshClearsUnrequestedValuesWhenOriginalWindowIsInvalid() {
+        StatsDayWindow day = window(DAY);
+        saveRecord(day.monitoringStartUtc(), "失效内容", false);
+        PatientSnapshotPB old = getAt(NOW, List.of(DAY), false).getFirst().toBuilder()
+            .setBalanceStartIso8601(iso(day.balanceStartUtc().plusHours(1)))
+            .setNursingRecordLmaIso8601(iso(NOW)).build();
+        assertThat(old.getNursingRecordsCount()).isOne();
+        savePayload(DAY, old, NOW);
+        PatientSnapshotPB fresh = getAt(NOW.plusSeconds(1),
+            Map.of(day, Set.of(Kind.SCORE_GROUP))).getFirst();
+        assertThat(fresh.getScoreGroupSaIso8601()).isEqualTo(iso(NOW.plusSeconds(1)));
+        assertThat(fresh.getNursingRecordSaIso8601()).isEmpty();
+        assertThat(fresh.getNursingRecordsCount()).isZero();
+        assertThat(fresh.getNursingRecordLmaIso8601()).isEqualTo(iso(NOW));
+        assertThat(ProtoUtils.decodePatientSnapshot(stored(DAY).getPayload())).isEqualTo(fresh);
+    }
+
+    @Test
+    void readsOnlyRequestedMonitoringAndBalanceGapsWithoutSavingThem() {
+        LocalDateTime midnight = window(DAY).dayMidnightUtc();
+        try {
+            jdbcTemplate.update("""
+                INSERT INTO balance_stats_shifts
+                    (dept_id, start_hour, mon_start_hour, effective_time, is_deleted, modified_at)
+                VALUES (?, 6, 7, ?, FALSE, ?), (?, 8, 10, ?, FALSE, ?)
+                """, DEPT, midnight.minusDays(2), NOW, DEPT, midnight, NOW);
+            StatsDayWindow previous = window(DAY.minusDays(1));
+            StatsDayWindow day = window(DAY);
+            LocalDateTime from = previous.balanceEndUtc();
+            LocalDateTime to = previous.monitoringEndUtc();
+            StatsDayWindow balance = new StatsDayWindow(from, to, from, to, 0, 0, 0);
+            LocalDateTime start = day.balanceStartUtc();
+            LocalDateTime end = day.monitoringStartUtc();
+            StatsDayWindow monitoring = new StatsDayWindow(start, end, start, end, 0, 0, 0);
+            NursingRecord record = saveRecord(start, "交班空档", false);
+            saveRecord(end, "统计日内", false);
+            List<PatientSnapshotPB> result = getAt(NOW, Map.of(
+                day, Set.of(Kind.OBSERVATION), monitoring, Set.of(Kind.NURSING_RECORD),
+                balance, Set.of(Kind.MEDICATION_EXECUTION)));
+            assertThat(result).extracting(PatientSnapshotPB::getStatisticsDate)
+                .containsExactly(DAY.toString(), "", "");
+            assertThat(result.get(1).getBalanceStartIso8601()).isEqualTo(iso(from));
+            assertThat(result.get(1).getMedicationExecutionSaIso8601()).isNotEmpty();
+            assertThat(result.getLast().getNursingRecordsList()).extracting(NursingRecordPB::getId)
+                .containsExactly(record.getId());
+            assertThat(snapshotCount()).isOne();
+            assertCode(service.get(PID, DEPT, Map.of(balance, Set.of(Kind.NURSING_RECORD))),
+                StatusCode.INVALID_PARAM_VALUE);
+            assertCode(service.get(PID, DEPT, Map.of(monitoring, Set.of(Kind.BALANCE))),
+                StatusCode.INVALID_PARAM_VALUE);
+        } finally {
+            jdbcTemplate.update("DELETE FROM balance_stats_shifts WHERE dept_id = ?", DEPT);
+        }
     }
 
     @ParameterizedTest
@@ -911,17 +1044,25 @@ class SnapshotServiceTests extends TestsBase {
         assertThat(rowVersion(DAY)).isEqualTo(originalVersion);
     }
 
-    @Test
-    void databaseFailureRollsBackAllDatesAndReturnsNoPartialResults() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void databaseFailureRollsBackAllDatesAndReturnsNoPartialResults(boolean selected) {
         saveRecord(window(DAY).monitoringStartUtc(), "原内容", false);
         PatientSnapshotPB original = getAt(NOW, List.of(DAY), false).get(0);
+        if (selected) {
+            original = original.toBuilder().clearNursingRecordSaIso8601().build();
+            savePayload(DAY, original, null);
+        }
         String originalVersion = rowVersion(DAY);
         jdbcTemplate.update("UPDATE nursing_records SET content = ? WHERE patient_id = ?",
             "准备刷新内容", PID);
         jdbcTemplate.execute("ALTER TABLE patient_snapshots ADD CONSTRAINT " + FAIL_CONSTRAINT
             + " CHECK (pid <> " + PID + " OR statistics_date <> DATE '" + DAY.plusDays(1) + "')");
 
-        var result = service.get(PID, List.of(DAY, DAY.plusDays(1)), true);
+        Pair<ReturnCode, List<PatientSnapshotPB>> result = selected
+            ? service.get(PID, DEPT, Map.of(window(DAY), Set.of(Kind.NURSING_RECORD),
+                window(DAY.plusDays(1)), Set.of(Kind.OBSERVATION)))
+            : service.get(PID, List.of(DAY, DAY.plusDays(1)), true);
 
         assertCode(result, StatusCode.INTERNAL_EXCEPTION);
         assertThat(result.getSecond()).isEmpty();
@@ -932,24 +1073,29 @@ class SnapshotServiceTests extends TestsBase {
         assertThat(lockCount()).isEqualTo(1);
     }
 
-    @Test
-    void concurrentGetsSerializeAndCreateOnlyOneSnapshotRow() throws Exception {
-        saveRecord(window(DAY).monitoringStartUtc(), "并发内容", false);
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void concurrentGetsSerializeAndCreateOnlyOneSnapshotRow(boolean selected) throws Exception {
+        StatsDayWindow day = window(DAY);
+        saveRecord(day.monitoringStartUtc(), "并发内容", false);
+        Map<StatsDayWindow, Set<Kind>> plan = Map.of(day, Set.of(Kind.NURSING_RECORD));
         CountDownLatch locked = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         ExecutorService pool = Executors.newFixedThreadPool(3);
         try {
             Future<?> holder = pool.submit(() -> holdSnapshotLock(PID, locked, release));
             assertTrue(locked.await(10, TimeUnit.SECONDS), "未取得快照锁");
-            Future<Pair<ReturnCode, List<PatientSnapshotPB>>> first = pool.submit(
-                () -> service.get(PID, List.of(DAY), false));
-            Future<Pair<ReturnCode, List<PatientSnapshotPB>>> second = pool.submit(
-                () -> service.get(PID, List.of(DAY), false));
+            Future<Pair<ReturnCode, List<PatientSnapshotPB>>> first = pool.submit(() ->
+                selected ? service.get(PID, DEPT, plan) : service.get(PID, List.of(DAY), false));
+            Future<Pair<ReturnCode, List<PatientSnapshotPB>>> second = pool.submit(() ->
+                selected ? service.get(PID, DEPT, plan) : service.get(PID, List.of(DAY), false));
             assertTrue(waitForBlockedGets(2), "两个读取请求应等待同一个快照锁");
             release.countDown();
             holder.get(15, TimeUnit.SECONDS);
-            var firstResult = first.get(15, TimeUnit.SECONDS);
-            var secondResult = second.get(15, TimeUnit.SECONDS);
+            Pair<ReturnCode, List<PatientSnapshotPB>> firstResult =
+                first.get(15, TimeUnit.SECONDS);
+            Pair<ReturnCode, List<PatientSnapshotPB>> secondResult =
+                second.get(15, TimeUnit.SECONDS);
 
             assertCode(firstResult, StatusCode.OK);
             assertCode(secondResult, StatusCode.OK);
@@ -1018,6 +1164,17 @@ class SnapshotServiceTests extends TestsBase {
             }
             return null;
         });
+    }
+
+    private List<PatientSnapshotPB> getAt(
+        LocalDateTime now, Map<StatsDayWindow, Set<Kind>> plan
+    ) {
+        try (MockedStatic<TimeUtils> clock = mockStatic(TimeUtils.class, CALLS_REAL_METHODS)) {
+            clock.when(TimeUtils::getNowUtc).thenReturn(now);
+            Pair<ReturnCode, List<PatientSnapshotPB>> result = service.get(PID, DEPT, plan);
+            assertCode(result, StatusCode.OK);
+            return result.getSecond();
+        }
     }
 
     private List<PatientSnapshotPB> getAt(
