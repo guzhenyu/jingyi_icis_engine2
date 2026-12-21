@@ -161,6 +161,43 @@ class PatientReaderTests extends TestsBase {
     }
 
     @Test
+    void qcPopulationUsesOneOrderedQueryAcrossDepartmentsAndIncludesDischargeAtStart() {
+        LocalDateTime before = START.minusNanos(1000);
+        LocalDateTime end = START.plusMonths(1);
+        Long late = savePatient(DEPT, "A", ADMISSION_STATUS_ADMITTED, end.minusNanos(1000))
+            .getId();
+        Long first = savePatient(OTHER_DEPT, "B", ADMISSION_STATUS_ADMITTED, START).getId();
+        Long second = savePatient(DEPT, "C", ADMISSION_STATUS_ADMITTED, START).getId();
+        PatientRecord discharged = savePatient(DEPT, "D", ADMISSION_STATUS_DISCHARGED, before);
+        discharged.setDischargeTime(START);
+        savePatient(DEPT, "E", ADMISSION_STATUS_DISCHARGED, START.minusDays(1))
+            .setDischargeTime(before);
+        savePatient(DEPT, "F", ADMISSION_STATUS_ADMITTED, end);
+        savePatient(DEPT, "G", ADMISSION_STATUS_ADMITTED, null);
+        savePatient(DEPT, "H", ADMISSION_STATUS_DISCHARGED, before);
+        savePatient(DEPT, "I", ADMISSION_STATUS_PRE_ADMISSION, START);
+        savePatient(DEPT, "J", ADMISSION_STATUS_PRE_DISCHARGE, START);
+        savePatient("qc-out-of-scope", "K", ADMISSION_STATUS_ADMITTED, START);
+        em.flush();
+        em.clear();
+        Statistics sql = em.getEntityManagerFactory().unwrap(SessionFactory.class).getStatistics();
+        boolean enabled = sql.isStatisticsEnabled();
+        sql.setStatisticsEnabled(true);
+        try {
+            long initial = sql.getPrepareStatementCount();
+            assertThat(reader.findQcPatients(List.of(), START, end)).isEmpty();
+            assertThat(sql.getPrepareStatementCount()).isEqualTo(initial);
+            List<PatientRecord> patients = reader.findQcPatients(
+                List.of(DEPT, OTHER_DEPT, DEPT), START, end);
+            assertThat(sql.getPrepareStatementCount() - initial).isEqualTo(1);
+            assertThat(patients).extracting(PatientRecord::getId)
+                .containsExactly(discharged.getId(), first, second, late);
+        } finally {
+            sql.setStatisticsEnabled(enabled);
+        }
+    }
+
+    @Test
     void batchReadmissionsUseOneQueryAndKeepTransfersOrderedByDischarge() {
         Long first = savePatient(DEPT, "A", ADMISSION_STATUS_ADMITTED, START).getId();
         Long second = savePatient(DEPT, "B", ADMISSION_STATUS_ADMITTED, START).getId();

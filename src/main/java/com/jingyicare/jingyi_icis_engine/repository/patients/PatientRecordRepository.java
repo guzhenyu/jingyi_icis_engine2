@@ -1,13 +1,13 @@
 package com.jingyicare.jingyi_icis_engine.repository.patients;
 
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Optional;
+
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
-
-import java.time.LocalDateTime;
-import java.util.List;
-import java.util.Optional;
 
 import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
 
@@ -16,6 +16,20 @@ public interface PatientRecordRepository extends JpaRepository<PatientRecord, Lo
     List<PatientRecord> findAll();
 
     List<PatientRecord> findByIdIn(List<Long> ids);
+
+    @Query("""
+        SELECT p FROM PatientRecord p
+        WHERE p.deptId IN :deptIds AND p.admissionTime < :endUtc
+          AND (p.admissionStatus = :admitted
+               OR (p.admissionStatus = :discharged AND p.dischargeTime >= :startUtc))
+        ORDER BY p.admissionTime, p.id
+        """)
+    List<PatientRecord> findQcPatients(
+        @Param("deptIds") List<String> deptIds,
+        @Param("startUtc") LocalDateTime startUtc,
+        @Param("endUtc") LocalDateTime endUtc,
+        @Param("admitted") int admitted,
+        @Param("discharged") int discharged);
 
     List<PatientRecord> findByHisMrnInAndAdmissionStatusIn(List<String> hisMrns, List<Integer> admissionStatus);
 

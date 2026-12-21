@@ -57,6 +57,15 @@ public class PatientReader {
             .collect(Collectors.toMap(PatientRecord::getId, Function.identity()));
     }
 
+    // 转出和医生评分均可能落在统计起点，保留恰在起点出科的记录。
+    public List<PatientRecord> findQcPatients(
+        List<String> deptIds, LocalDateTime start, LocalDateTime end
+    ) {
+        if (deptIds.isEmpty()) return List.of();
+        return patientRepo.findQcPatients(deptIds, start, end,
+            ADMISSION_STATUS_ADMITTED, ADMISSION_STATUS_DISCHARGED);
+    }
+
     @Transactional
     public PatientRecord getPatientRecordInIcu(Long patientId) {
         Optional<PatientRecord> optPatient = patientRepo.findById(patientId);
