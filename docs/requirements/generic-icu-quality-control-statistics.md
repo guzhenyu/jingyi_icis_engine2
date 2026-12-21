@@ -550,6 +550,8 @@ message UpdateIqcConfigReq {
 
 ### ICU-QC-06 抗菌药物治疗前病原学送检率
 
+> 下列占位说明仅适用于原单接口。新版总览和明细已接入[ICU-06 院内试算](icu-qc-verification.md#icu-06-院内试算决策)，含治疗目的和检验关联的核验标记。
+
 - code：`pre_antibiotic_pathogen_test_rate`
 - 状态：slot，未实现。
 - 展示类型：`PERCENT`

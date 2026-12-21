@@ -20,6 +20,21 @@
 5. 医嘱药名不能区分预防和治疗，当前候选均标记“治疗目的待核验”。仅以同号匹配作为院内关联假设。没有有效匹配、缺少原始采样或无法判断的病例另标检验待核验，保留在候选分母，不能判为未送检。显示的比率仅表示候选人群中已取得完整前置时序证据的占比。后续须验证治疗目的、院内申请单号映射、转入前治疗、合并重返空档和患者唯一标识，再评估正式报送。
 6. 手工核验可建两例同药同途径的患者。首例 08:00 开检验、08:30 采样、09:00 实际给药且翌日出报告，第二例只缺检验医嘱关联。预期试算为 1/2，两例治疗目的待核验，其中一例检验待核验。把第一例采样改到 09:00 后不应命中。查两个月再逐月下钻，验证重复执行、指标独立总计和撤销后的重算。
 
+### ICU-06 启用与验收
+
+在「质控配置」填写下列规则。配置沿用全院设置。页面候选途径取当前科室，允许手填其他科室编码。各科室若有同码异义，应先核对再启用。保留 `IcuQcConfigPB.pre_antibiotic_pathogen_test_rate` 第 16 号字段，在其子消息中追加以下 `repeated string`。
+
+|字段号|字段|试算规则|
+|---|---|---|
+|1|`pathogen_test_keyword`|必填。病原学检验参数名包含匹配|
+|2|`antibiotic_order_keyword`|必填。抗菌药医嘱名包含匹配|
+|3|`excluded_pathogen_test_keyword`|选填。补充本院排除词|
+|4|`systemic_administration_route_code`|必填。全身给药途径编码精确匹配|
+
+- 源数据先核对 `patient_lis_items.order_id = medical_orders.order_id` 是否在本院成立。还须同一 HIS 患者、同次在科且 `order_type` 含「检验」。本院如果使用其他类型编码或不同申请号，相关证据会留在检验待核验。实际给药时间按用药快照的规则取首个未删除动作时间，无动作的历史记录取实记 `start_time`。计划时间无效。
+- 在「质控统计」查总计或某月，点击待核验人数。每期 `IcuQcMetricItemPB` 新增 `review_count` 第 6 号和 `test_review_count` 第 7 号，后者是前者的子集。明细新增 `IcuQcPatientMetricDetailPB.pathogen` 第 13 号，区分在科首剂与期内首次给药，保留药品、检验和时序。标记仅反映本次计算的证据缺口，当前没有人工签署或状态回写。明细导出不带患者姓名、流水号和原始项目名称。
+- Engine `83cc181`、`e622026`、`c9f8dd1` 分别记录决策、协议配置、计算与测试。Web `7bc3533` 和 Engine `5ef344a` 交付页面及内置资源。合成病例验证了 1/2、同刻采样不计入、跨月重算、跨标本不拼接、作废和同刻换药后排除旧证据。Chrome 验证了从总览进入明细、分子与检验待核验筛选、月度与总计切换。未接入医院真实数据。
+
 ## 19 项核验清单
 
 行号指基线 `service/qcs/GenericIcuQcService.java`，占位见 164–213、330–335。下表用简写描述要核验的证据，正式定义以[国家原文](https://www.nhc.gov.cn/yzygj/c100068/202409/58a544b123a640e995840459fe811f8f/files/1733999818552_85009.pdf)为准。
@@ -66,6 +81,8 @@ engine/src/main/
     QcMapper.java + LegacyQcMapper.java        业务映射和旧版适配
     BedUtilizationCalc.java + StaffBedCalc.java
     PatientMetricCalc.java + ReadmissionCalc.java
+    PathogenCalc.java + PathogenQcReader.java + PathogenQcMapper.java
+  java/.../repository/qcs/PathogenQcRepository.java  ICU-06 批量只读查询
   java/.../service/patients/PatientReader.java       统计队列、重返历史和诊断批读
   java/.../service/therapies/SepsisAndSepticShockBundleService.java
   java/.../entity/patients/PatientRecord.java        区分计划标记缺失与明确否
@@ -74,6 +91,7 @@ engine/src/main/
 engine/src/test/java/.../service/qcs/                核算、下钻、兼容和 SQL 断言
 web/src/
   api/WebApi.ts + store/slices/QualityControlApi.ts
+  pages/home/tabs/settings/BasicFeaturesConfig/components/QualityControlConfig/index.tsx
   pages/home/tabs/statistics/QualityControlStatistics/
     index.tsx + index.module.scss                    查询、总览和样式
     summary.ts                                       月份索引、状态和总览导出
@@ -139,27 +157,28 @@ web/src/
 |Engine `156114f`|总览、明细、旧版适配和区间统计|测试库 11 项每月及全期与单项明细独立重算一致。无效数据不冒充零值|
 |Web `0da3e2d`、Engine `58bf487`|总览、明细及生产资源|页面按需加载，按状态筛选并导出。工作区静态文件与生产构建逐文件一致，未提交既有的字典样式和图片改动|
 
-### 如何从页面核验
+## 当前版本的页面核验
 
-1. 按默认菜单进入「统计 → 医生统计 → 质控统计」，选择科室和两个月，点击查询。默认配置下返回 19 项，筛选「未接入」恰有 8 项，点击可看缺少的证据。总览不下发患者和员工明细。检查授权用户是否应当能查看所选科室，尤其是「全部统计科室」。上线前须核对实际授权范围和部署端接口权限。
+1. 按默认菜单进入「统计 → 医生统计 → 质控统计」，选择科室和两个月，点击查询。默认配置下返回 19 项，其中 7 项未接入，ICU-06 显示缺少配置。配齐三组必填规则后，ICU-06 切换为院内试算。总览不下发患者和员工明细。检查授权用户是否应当能查看所选科室，尤其是「全部统计科室」。上线前须核对实际授权范围和部署端接口权限。
 2. 让一例患者跨 1、2 月在科，仅在 1 月有一条有效镇痛评分。测试库无其他患者时，ICU-09 的 1 月、2 月和全期分别为 1/1、0/1、1/1。点 2 月可见分母一人，筛选「计入分子」为空。删除唯一分母后显示「—」。分母为零时不应用 PB 缺省的 ratio=0 解释为 0%。
 3. 点总计、月份或趋势柱，核对只查询所选指标及精确时段。切换筛选不会重查。页面按当前结果分页，每次取该时段单项的全部明细。导出使用筛选后的所有页，核对不含姓名、住院号、床号、患者 ID 和工号。时间和科室等仍属敏感信息。若期间有补录且数值改变，刷新总览再核验，数值相同无法证明证据未变化。
 4. 单独验证异常路径。床号无映射时 ICU-01、医生评分损坏时对应指标、手术患者计划标记为空时 ICU-14 均不返回比值。ICU-09/10 只接受入科起、出科前的有效时段。ICU-15 纳入起点转出、合并重返历史和截至当前时刻的期后 48 小时记录，期后入科不能进入其他指标。现行判定为间隔严格小于 48 小时，死亡、结算性出科、跨科主索引和未满观察窗仍需复核。
 
-浏览器以合成数据验证了总览、8 项筛选、APACHE II 月度与全期切换、分子筛选、空明细和统计变化提示。上述跨月样例由服务集成测试验证。未做线上联调。
+ICU-06 接入前，浏览器以合成数据验证了总览、8 项筛选、APACHE II 月度与全期切换、分子筛选、空明细和统计变化提示。上述跨月样例由服务集成测试验证。未做线上联调。
 
 ### 性能范围与测试复现
 
-在 Docker 可用的环境，于 Engine 根目录运行以下命令。此次 PostgreSQL 17 Testcontainers 与单元测试共 9 组 65 项通过。Web 根目录运行 `npm test` 和 `npm run build`，38 个测试文件共 283 项通过，类型检查及生产构建成功，Webpack 有 3 条体积相关警告。
+在 Docker 可用的环境，于 Engine 根目录运行以下命令。此次 PostgreSQL 17 Testcontainers 与单元测试共 10 组 73 项通过。Web 根目录运行 `npm test` 和 `npm run build`，38 个测试文件共 286 项通过，类型检查及生产构建成功，Webpack 有 3 条体积相关警告。
 
 ```bash
-mvn -Dtest=BedUtilizationCalcTests,StaffBedCalcTests,ReadmissionCalcTests,PatientMetricCalcTests,GenericIcuQcServiceTests,PatientReaderTests,SepsisAndSepticShockBundleServiceTests,IcuQcConfigServiceTests,IcuQcReportTests -Dlogging.level.org.hibernate.SQL=DEBUG test
+mvn -Dtest=BedUtilizationCalcTests,StaffBedCalcTests,ReadmissionCalcTests,PatientMetricCalcTests,GenericIcuQcServiceTests,PatientReaderTests,SepsisAndSepticShockBundleServiceTests,IcuQcConfigServiceTests,IcuQcReportTests,PathogenCalcTests -Dlogging.level.org.hibernate.SQL=DEBUG test
 ```
 
 以下为 PostgreSQL 测试样本中实际准备的 SQL 语句数。计数范围各自独立，不能相加推断一次全量请求的成本。使用 Hibernate Statistics 断言并核对 SQL 日志。
 
 |测试范围|实测|说明|
 |---|---|---|
+|单科只查 ICU-06，两例均有给药|1 个月与 12 个月均为 9 条|配置、科室、患者、检验作废状态、医嘱、科室设置、快照、执行、检验。每批至多 64 个 PID，随批数和科室数增加。快照回溯至入科，查询条数相同不代表读入的数据量相同|
 |单科镇痛与镇静合查总览|1 个月与 12 个月均为 4 条|设置、科室、患者、评分各一次。评分组采用 IN，时间左闭右开|
 |单科只查 VAP 总览|2 条|设置和科室，不查患者|
 |患者批读、重返历史批读|各 1 条|多科室患者查询，多个患者的重返记录查询|
