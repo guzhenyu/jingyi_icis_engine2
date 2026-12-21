@@ -26,6 +26,12 @@ final class QcBucket {
         denominator += population;
     }
 
+    void addTrial(boolean hit, boolean testPending) {
+        add(hit ? 1 : 0, 1);
+        reviewCount++;
+        if (testPending) testReviewCount++;
+    }
+
     void addPatient(IcuQcPatientMetricDetailPB detail) {
         patients.add(detail);
     }
@@ -35,6 +41,7 @@ final class QcBucket {
             .setStatsStartIso8601(TimeUtils.toIso8601StringWithNanos(start, zoneId))
             .setStatsEndIso8601(TimeUtils.toIso8601StringWithNanos(end, zoneId))
             .setNumerator(numerator).setDenominator(denominator)
+            .setReviewCount(reviewCount).setTestReviewCount(testReviewCount)
             .setRatio(denominator == 0 ? 0 : numerator / denominator).build();
     }
 
@@ -42,6 +49,8 @@ final class QcBucket {
     private final LocalDateTime end;
     private final String zoneId;
     private final boolean includeDept;
+    private int reviewCount;
+    private int testReviewCount;
     private double numerator;
     private double denominator;
     private final List<IcuQcPatientMetricDetailPB> patients = new ArrayList<>();

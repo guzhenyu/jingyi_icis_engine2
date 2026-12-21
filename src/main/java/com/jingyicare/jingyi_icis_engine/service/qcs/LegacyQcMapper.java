@@ -89,7 +89,7 @@ final class LegacyQcMapper {
             .setCode(metric.code)
             .setSeqCode(position == null ? "" : String.format("ICU-QC-%02d", position + 1))
             .setName(item.getName()).setDescription(description)
-            .setCalcFormula(item.getCalcFormula()).setImplemented(metric.implemented)
+            .setCalcFormula(item.getCalcFormula()).setImplemented(metric.legacyImplemented())
             .setValueKind(kind).setDisplayUnit(unit).build();
     }
 

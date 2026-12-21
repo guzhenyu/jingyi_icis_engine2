@@ -442,7 +442,8 @@ public class GenericIcuQcServiceTests {
             deptRepo,
             mock(StaffBedCalc.class),
             new DoctorScoreQcReader(scores),
-            mock(PatientScoreRepository.class), new ReadmissionCalc(patientReader));
+            mock(PatientScoreRepository.class), new ReadmissionCalc(patientReader),
+            mock(PathogenCalc.class));
     }
 
     private Config testConfig() {

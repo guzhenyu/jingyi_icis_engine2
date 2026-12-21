@@ -1,0 +1,241 @@
+package com.jingyicare.jingyi_icis_engine.service.qcs;
+
+import java.time.LocalDateTime;
+import java.util.Comparator;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+import org.springframework.stereotype.Component;
+
+import lombok.RequiredArgsConstructor;
+
+import com.jingyicare.jingyi_icis_engine.entity.patients.PatientRecord;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicalOrderIdsPB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisMedication.MedicationDosagePB;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisQualityControl.*;
+import com.jingyicare.jingyi_icis_engine.proto.config.IcisSnapshot.MedicationExecutionDayEntryPB;
+import com.jingyicare.jingyi_icis_engine.repository.qcs.PathogenQcRepository.*;
+import com.jingyicare.jingyi_icis_engine.service.lis.LisMapper;
+import com.jingyicare.jingyi_icis_engine.service.qcs.PathogenQcReader.Cache;
+import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
+import com.jingyicare.jingyi_icis_engine.utils.ProtoUtils;
+
+/** ICU-06 仅试算。治疗目的缺少结构化证据，不能把候选人数当成已核查人数。 */
+@Component
+@RequiredArgsConstructor
+class PathogenCalc {
+    record Dose(LocalDateTime time, HisOrder order, MedicationExecutionDayEntryPB entry) {}
+    record Test(Sample row, String name, LocalDateTime ordered, Finding finding) {}
+
+    enum Finding {
+        BEFORE("开单及采样均早于首剂", false),
+        NO_ORDER("检验医嘱关联待核验", true),
+        NO_COLLECTION("缺少采样时间", true),
+        CONFLICT("开单晚于采样，时序待核验", true),
+        AFTER("采样未早于首剂", false),
+        UNKNOWN("未找到有效的匹配检验，待核验", true);
+
+        Finding(String text, boolean pending) {
+            this.text = text;
+            this.pending = pending;
+        }
+
+        final String text;
+        final boolean pending;
+    }
+
+    void calculate(List<PatientRecord> patients, IcuQcPreAntibioticPathogenTestRateConfigPB rule,
+        /* OUT */ QcSeries series) {
+        if (patients.isEmpty()) return;
+        Set<String> voided;
+        try {
+            voided = Set.copyOf(settings.getLisVoidedStatuses());
+        } catch (SettingsStore.DecodeException e) {
+            throw new InvalidData("检验作废状态配置损坏，请核验系统设置。");
+        }
+        Set<String> routes = Set.copyOf(rule.getSystemicAdministrationRouteCodeList());
+        Map<String, String> canceled = new HashMap<>();
+        for (int i = 0; i < patients.size(); i += BATCH) {
+            List<PatientRecord> batch = patients.subList(i, Math.min(patients.size(), i + BATCH));
+            Map<Long, PatientRecord> byPid = new HashMap<>();
+            for (PatientRecord p : batch) {
+                if (!p.getHisPatientId().isBlank()) byPid.put(p.getId(), p);
+            }
+            if (byPid.isEmpty()) continue;
+            Map<Long, Stay> candidates = new HashMap<>();
+            Map<Long, Map<String, HisOrder>> orders = new HashMap<>();
+            for (HisOrder order : reader.orders(List.copyOf(byPid.keySet()), series.end())) {
+                PatientRecord p = byPid.get(order.getPid());
+                String cancel = canceled.computeIfAbsent(p.getDeptId(),
+                    dept -> settings.getMedOrderGroupSettingsPB(dept).getStatusCanceledTxt());
+                if (!cancel.isBlank() && cancel.equals(order.getStatus())) continue;
+                if (order.getOrderId().isBlank()) continue;
+                orders.computeIfAbsent(p.getId(), k -> new HashMap<>())
+                    .put(order.getOrderId(), order);
+                if (!isTest(order) && matches(order.getOrderName(),
+                    rule.getAntibioticOrderKeywordList())) {
+                    candidates.computeIfAbsent(p.getId(), k -> new Stay())
+                        .antibiotics.put(order.getOrderId(), order);
+                }
+            }
+            if (candidates.isEmpty()) continue;
+            List<Long> ids = List.copyOf(candidates.keySet());
+            Map<Long, Cache> caches = reader.snapshots(ids, byPid, series.end(), series.zoneId());
+            for (Execution row : reader.executions(ids, series.end())) {
+                if (row.getRouteCode() == null || !routes.contains(row.getRouteCode())) continue;
+                Stay stay = candidates.get(row.getPid());
+                List<HisOrder> members = stay.members(row);
+                if (members.isEmpty()) continue;
+                MedicationExecutionDayEntryPB entry = caches.get(row.getPid()).dose(row);
+                if (entry == null) continue;
+                PatientRecord p = byPid.get(row.getPid());
+                LocalDateTime at = LisMapper.time(entry.getStartTimeIso8601());
+                if (at == null || at.isBefore(p.getAdmissionTime()) || !at.isBefore(series.end())
+                    || p.getDischargeTime() != null && !at.isBefore(p.getDischargeTime())) continue;
+                stay.addDose(members, entry, at, series);
+            }
+            List<Long> active = ids.stream()
+                .filter(id -> candidates.get(id).inPeriod != null).toList();
+            if (active.isEmpty()) continue;
+            for (Sample row : reader.samples(active, series.end())) {
+                if (row.getStatus() != null && voided.contains(row.getStatus().strip())) continue;
+                String name = caches.get(row.getPid()).name(row);
+                if (!matches(name, rule.getPathogenTestKeywordList())
+                    || excluded(name, rule.getExcludedPathogenTestKeywordList())) continue;
+                HisOrder linked = orders.get(row.getPid()).get(row.getOrderId());
+                candidates.get(row.getPid()).addTest(row, name, linked);
+            }
+            for (PatientRecord p : batch) {
+                Stay stay = candidates.get(p.getId());
+                if (stay != null && stay.inPeriod != null) stay.finish(p, series);
+            }
+        }
+    }
+
+    private static boolean matches(String text, List<String> keys) {
+        if (text == null || text.isBlank()) return false;
+        String normalized = text.toLowerCase(Locale.ROOT);
+        for (String key : keys) {
+            if (!key.isBlank() && normalized.contains(key.toLowerCase(Locale.ROOT))) return true;
+        }
+        return false;
+    }
+
+    private static boolean excluded(String name, List<String> extra) {
+        String compact = name.toUpperCase(Locale.ROOT).replaceAll("[\\s\\p{Pd}－_]", "");
+        return compact.contains("降钙素原") || compact.contains("PCT")
+            || compact.contains("白介素6") || compact.contains("IL6")
+            || matches(name, extra);
+    }
+
+    private static boolean isTest(HisOrder order) {
+        return order.getOrderType() != null && order.getOrderType().contains("检验");
+    }
+
+    private static final class Stay {
+        List<HisOrder> members(Execution row) {
+            if (row.getMedicalOrderIds() == null || row.getMedicalOrderIds().isBlank()) {
+                return List.of();
+            }
+            return groups.computeIfAbsent(row.getGroupId(), id -> {
+                MedicalOrderIdsPB keys = ProtoUtils.decodeOrderIds(row.getMedicalOrderIds());
+                if (keys == null) throw new InvalidData();
+                return keys.getIdList().stream().filter(antibiotics::containsKey)
+                    .map(antibiotics::get).toList();
+            });
+        }
+
+        void addDose(List<HisOrder> members, MedicationExecutionDayEntryPB entry,
+            LocalDateTime at, QcSeries series) {
+            for (HisOrder order : members) {
+                if (order.getOrderTime().isAfter(at)
+                    || order.getStopTime() != null && !at.isBefore(order.getStopTime())) continue;
+                // 执行可能覆盖原组剂量，不能仅凭同组的另一种药已执行就认定抗菌药给药。
+                List<MedicationDosagePB> actual = entry.getEffectiveDosageGroup().getMdList();
+                if (!actual.isEmpty() && actual.stream().noneMatch(d -> sameDrug(d, order))) {
+                    continue;
+                }
+                Dose dose = new Dose(at, order, entry);
+                if (first == null || DOSE_ORDER.compare(dose, first) < 0) first = dose;
+                if (series.contains(at)) {
+                    if (inPeriod == null || at.isBefore(inPeriod)) inPeriod = at;
+                    QcBucket month = series.month(at);
+                    if (month != null) months.add(month);
+                }
+            }
+        }
+
+        private static boolean sameDrug(MedicationDosagePB drug, HisOrder order) {
+            String code = order.getOrderCode();
+            if (!drug.getCode().isBlank() && code != null && !code.isBlank()) {
+                return drug.getCode().equals(code);
+            }
+            return drug.getName().equals(order.getOrderName());
+        }
+
+        void addTest(Sample row, String name, HisOrder linked) {
+            LocalDateTime ordered = linked != null && isTest(linked) ? linked.getOrderTime() : null;
+            LocalDateTime collected = row.getCollected();
+            Finding finding;
+            if (ordered == null) finding = Finding.NO_ORDER;
+            else if (collected == null) finding = Finding.NO_COLLECTION;
+            else if (ordered.isAfter(collected)) finding = Finding.CONFLICT;
+            else if (!collected.isBefore(first.time())) finding = Finding.AFTER;
+            else finding = Finding.BEFORE;
+            Test next = new Test(row, name, ordered, finding);
+            tests.merge(finding, next, (a, b) -> TEST_ORDER.compare(a, b) <= 0 ? a : b);
+        }
+
+        // 每类证据仅保留首条，按优先级和当前桶的截止时间选取。后续月份不改变早月状态。
+        private Test record(QcBucket bucket) {
+            for (Test test : tests.values()) {
+                if (!test.row().getObserved().isBefore(bucket.end())) continue;
+                bucket.addTrial(test.finding() == Finding.BEFORE, test.finding().pending);
+                return test;
+            }
+            bucket.addTrial(false, true);
+            return null;
+        }
+
+        void finish(PatientRecord patient, /* OUT */ QcSeries series) {
+            Test test = record(series.total());
+            for (QcBucket month : months) record(month);
+            if (series.details()) {
+                series.total().addPatient(PathogenQcMapper.toDetailPB(
+                    patient, first, inPeriod, test, series.total()));
+            }
+        }
+
+        private final Map<String, HisOrder> antibiotics = new HashMap<>();
+        private final Map<Long, List<HisOrder>> groups = new HashMap<>();
+        private final Set<QcBucket> months = new HashSet<>();
+        private final Map<Finding, Test> tests = new EnumMap<>(Finding.class);
+        private LocalDateTime inPeriod;
+        private Dose first;
+    }
+
+    static final class InvalidData extends IllegalStateException {
+        InvalidData() {
+            this("用药执行或医嘱组数据损坏，请核验原始记录。");
+        }
+
+        InvalidData(String message) {
+            super(message);
+        }
+    }
+
+    private static final Comparator<Dose> DOSE_ORDER = Comparator.comparing(Dose::time)
+        .thenComparingLong(d -> d.entry().getExecutionId())
+        .thenComparing(d -> d.order().getOrderId());
+    private static final Comparator<Test> TEST_ORDER = Comparator
+        .comparing((Test t) -> t.row().getObserved())
+        .thenComparingLong(t -> t.row().getResultId());
+    private static final int BATCH = 64;
+    private final PathogenQcReader reader;
+    private final SettingsStore settings;
+}

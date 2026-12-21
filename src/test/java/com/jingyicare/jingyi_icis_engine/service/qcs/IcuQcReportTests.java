@@ -68,9 +68,14 @@ class IcuQcReportTests extends TestsBase {
                 "synthetic-name", "\"detail\"", "\"staff\"", "\"usage\"");
         assertThat(result.getMetricList().stream().filter(row ->
             row.getStatus() == ICU_QC_UNAVAILABLE).map(IcuQcMetricSummaryPB::getStandardCode))
-            .containsExactly("ICU-06", "ICU-08", "ICU-12", "ICU-13", "ICU-16", "ICU-17",
+            .containsExactly("ICU-08", "ICU-12", "ICU-13", "ICU-16", "ICU-17",
                 "ICU-18", "ICU-19");
         for (IcuQcMetricSummaryPB row : result.getMetricList()) {
+            if (row.getCode().equals(PATHOGEN.code)) {
+                assertThat(row.getStatus()).isEqualTo(ICU_QC_MISSING_CONFIG);
+                assertThat(row.hasTotal()).isFalse();
+                continue;
+            }
             if (row.getStatus() == ICU_QC_UNAVAILABLE) {
                 assertThat(row.hasTotal()).isFalse();
                 assertThat(row.getMonthCount()).isZero();

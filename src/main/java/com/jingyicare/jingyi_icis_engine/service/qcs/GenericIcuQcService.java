@@ -53,7 +53,8 @@ public class GenericIcuQcService {
         PatientService patientService, PatientReader reader,
         SepsisAndSepticShockBundleService bundles, BedUtilizationCalc beds,
         DepartmentRepository departments, StaffBedCalc staff, DoctorScoreQcReader doctorScores,
-        PatientScoreRepository nursingScores, ReadmissionCalc readmissions) {
+        PatientScoreRepository nursingScores, ReadmissionCalc readmissions,
+        PathogenCalc pathogen) {
         this.zone = proto.getConfig().getZoneId();
         this.messages = proto.getConfig().getText().getStatusCodeMsgList();
         this.settings = settings;
@@ -66,6 +67,7 @@ public class GenericIcuQcService {
         this.doctorScores = doctorScores;
         this.nursingScores = nursingScores;
         this.readmissions = readmissions;
+        this.pathogen = pathogen;
     }
 
     public GetGenericIcuQcResp getGenericIcuQc(String json) {
@@ -126,7 +128,7 @@ public class GenericIcuQcService {
         Map<QcMetric, QcSeries> results = new LinkedHashMap<>();
         for (QcMetric metric : QcMetric.values()) {
             if (!all && !codes.remove(metric.code)) continue;
-            boolean ready = legacy ? metric.implemented
+            boolean ready = legacy ? metric.legacyImplemented()
                 : metric.status(config) == IcuQcStatusPB.ICU_QC_LOCAL;
             if (!ready && mode == Mode.DETAIL) return error(StatusCode.INVALID_QC_ITEM_CODE);
             results.put(metric, ready
@@ -190,6 +192,15 @@ public class GenericIcuQcService {
             if (results.get(BUNDLE) != null) {
                 calculateBundle(patients, config.getSepsisSepticShockDiagnosis(), legacy,
                     /* OUT */ results.get(BUNDLE));
+            }
+            if (results.get(PATHOGEN) != null) {
+                try {
+                    pathogen.calculate(patients, config.getPreAntibioticPathogenTestRate(),
+                        /* OUT */ results.get(PATHOGEN));
+                } catch (PathogenCalc.InvalidData e) {
+                    if (mode == Mode.DETAIL) return error(e.getMessage());
+                    errors.put(PATHOGEN, e.getMessage());
+                }
             }
             if (results.get(PAIN) != null || results.get(SEDATION) != null) {
                 calculateNursing(patients, config, legacy, /* OUT */ results);
@@ -395,4 +406,5 @@ public class GenericIcuQcService {
     private final DoctorScoreQcReader doctorScores;
     private final PatientScoreRepository nursingScores;
     private final ReadmissionCalc readmissions;
+    private final PathogenCalc pathogen;
 }

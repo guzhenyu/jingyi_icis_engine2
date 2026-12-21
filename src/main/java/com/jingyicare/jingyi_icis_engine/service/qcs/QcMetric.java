@@ -20,8 +20,9 @@ enum QcMetric {
         "按入科时间归属，取截至该期末的首次有效评分。次月才评分者需复核。"),
     BUNDLE(5, Consts.ICU_5_SEPTIC_SHOCK_BUNDLE_COMPLETION_RATE, true,
         "按入科诊断配置和集束判定，需复核在科新发、采样与用药先后及补液量。"),
-    PATHOGEN(6, Consts.ICU_6_PRE_ANTIBIOTIC_PATHOGEN_TEST_RATE, false,
-        "待关联治疗目的、首次全身给药、检验开单与标本采集时间。"),
+    PATHOGEN(6, Consts.ICU_6_PRE_ANTIBIOTIC_PATHOGEN_TEST_RATE, true,
+        "院内试算为开单和采样均早于首剂的人数 / 实际全身给药候选人数。"
+            + "治疗目的均待核验。检验关联按同一患者、同号检验医嘱试配，缺证据不代表未送检。"),
     DVT(7, Consts.ICU_7_DVT_PREVENTION_RATE, true,
         "依据医生 VTE 评分中的预防执行记录，需核对其他途径的预防措施。"),
     ARDS(8, Consts.ICU_8_ARDS_PRONE_POSITION_RATE, false,
@@ -65,9 +66,20 @@ enum QcMetric {
         };
     }
 
+    boolean legacyImplemented() {
+        return implemented && this != PATHOGEN;
+    }
+
     IcuQcStatusPB status(IcuQcConfigPB config) {
         if (!implemented) return ICU_QC_UNAVAILABLE;
         boolean missing = switch (this) {
+            case PATHOGEN -> {
+                IcuQcPreAntibioticPathogenTestRateConfigPB rule =
+                    config.getPreAntibioticPathogenTestRate();
+                yield rule.getPathogenTestKeywordCount() == 0
+                    || rule.getAntibioticOrderKeywordCount() == 0
+                    || rule.getSystemicAdministrationRouteCodeCount() == 0;
+            }
             case DOCTOR -> config.getDoctorRoleIdCount() == 0;
             case NURSE -> config.getNurseRoleIdCount() == 0;
             case PAIN -> config.getPainScoreGroupCodeList().stream().allMatch(String::isBlank);
@@ -92,6 +104,7 @@ enum QcMetric {
             return note + "当前为 " + hours + " 小时。";
         }
         if (status(config) == ICU_QC_MISSING_CONFIG) {
+            if (this == PATHOGEN) return "请配置检验关键字、抗菌药医嘱关键字和全身给药途径编码。";
             return this == DOCTOR || this == NURSE ? "未配置人员角色。" : "未配置评分组。";
         }
         return note;
@@ -99,6 +112,6 @@ enum QcMetric {
 
     final String standardCode;
     final String code;
-    final boolean implemented;
+    private final boolean implemented;
     private final String note;
 }
