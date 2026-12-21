@@ -73,8 +73,9 @@ class QcClinicalReader {
             }
             if (selected.contains(PATHOGEN) || selected.contains(NUTRITION)) {
                 boolean en = selected.contains(NUTRITION);
-                orders.load(byId, en ? asOf : end, en
-                    && config.getEnteralNutritionWithin48HRate().getNursingStartOrderNameCount() > 0);
+                orders.load(byId, en ? asOf.plusNanos(1000) : end, en
+                    ? config.getEnteralNutritionWithin48HRate().getNursingStartOrderNameList()
+                    : List.of());
             }
             for (QcPatientFacts facts : byId.values()) {
                 Map<Kind, Set<QcMetric>> owners = new EnumMap<>(Kind.class);
@@ -84,9 +85,15 @@ class QcClinicalReader {
                         plan(metric, facts, stay, config, start, end, asOf, owners, ranges);
                     }
                 }
-                if (!ranges.isEmpty()) load(facts, ranges, owners, params, groups, errors);
-                patients.add(facts);
+                if (selected.contains(NUTRITION)) {
+                    lateNutrition(facts, config, start, end, asOf, owners, ranges);
+                }
+                if (!ranges.isEmpty()) {
+                    QcPatientFacts loaded = load(facts, ranges, owners, params, groups, errors);
+                    byId.put(facts.patient().getId(), loaded);
+                }
             }
+            patients.addAll(byId.values());
             if (selected.contains(EXTUBATION) || selected.contains(REINTUBATION)
                 || selected.contains(CRBSI)) {
                 tubes.checkSuccessors(List.copyOf(byId.values()));
@@ -95,27 +102,30 @@ class QcClinicalReader {
         return patients;
     }
 
-    private void load(QcPatientFacts patient, List<Range> ranges, Map<Kind, Set<QcMetric>> owners,
+    private QcPatientFacts load(QcPatientFacts patient, List<Range> ranges, Map<Kind, Set<QcMetric>> owners,
         Set<String> params, Set<String> groups, Map<QcMetric, String> errors) {
         try {
             readDays(patient, ranges, params, groups);
+            return patient;
         } catch (QcSnapshotReader.ReadFailure failure) {
             log.warn("质控合并读取失败，按模块核验", failure);
+            QcPatientFacts retry = patient.withoutSnapshots();
             owners.forEach((kind, affected) -> {
                 if (owners.size() > 1) {
                     try {
-                        readDays(patient, ranges.stream()
+                        readDays(retry, ranges.stream()
                             .filter(r -> r.kinds().contains(kind)).toList(), params, groups);
                         return;
                     } catch (QcSnapshotReader.ReadFailure e) {
                         log.warn("质控快照模块 {} 不可用", kind, e);
                     }
                 }
-                if (kind == TUBE_RECORD) patient.setTubeIncomplete(true);
+                if (kind == TUBE_RECORD) retry.setTubeIncomplete(true);
                 String message = kind == DOCTOR_SCORE ? "医生评分数据异常，请核对后重新统计"
                     : "患者快照读取不完整，请核验后重新统计。";
                 affected.forEach(metric -> errors.put(metric, message));
             });
+            return retry;
         }
     }
 
@@ -171,7 +181,7 @@ class QcClinicalReader {
                 IcuQcEnteralNutritionWithin48hRateConfigPB rule =
                     config.getEnteralNutritionWithin48HRate();
                 from = stay.start();
-                to = asOf.plusNanos(1000);
+                to = stay.start().plusHours(48).plusNanos(1000);
                 if (rule.getEnteralAdministrationRouteCodeCount() > 0) kinds.add(MEDICATION_EXECUTION);
                 if (rule.getNursingStartOrderNameCount() > 0) kinds.add(NURSING_ORDER_COMPLETION);
             }
@@ -188,6 +198,32 @@ class QcClinicalReader {
             ranges.add(new Range(from, to, Set.of(kind)));
             owners.computeIfAbsent(kind, k -> EnumSet.noneOf(QcMetric.class)).add(metric);
         }
+    }
+
+    // 48 小时以外只读疑似逾期启动的动作所在日，动作与成分仍由快照核对。
+    private static void lateNutrition(QcPatientFacts facts, IcuQcConfigPB config,
+        LocalDateTime start, LocalDateTime end, LocalDateTime asOf,
+        Map<Kind, Set<QcMetric>> owners, List<Range> ranges) {
+        IcuQcEnteralNutritionWithin48hRateConfigPB rule =
+            config.getEnteralNutritionWithin48HRate();
+        if (rule.getEnteralAdministrationRouteCodeCount() > 0) {
+            for (LocalDateTime at : NutritionTrialCalc.possibleStarts(facts, rule)) {
+                lateDay(facts, at, MEDICATION_EXECUTION, start, end, asOf, owners, ranges);
+            }
+        }
+        for (LocalDateTime at : facts.nursingTimes()) {
+            lateDay(facts, at, NURSING_ORDER_COMPLETION, start, end, asOf, owners, ranges);
+        }
+    }
+
+    private static void lateDay(QcPatientFacts facts, LocalDateTime at, Kind kind,
+        LocalDateTime start, LocalDateTime end, LocalDateTime asOf,
+        Map<Kind, Set<QcMetric>> owners, List<Range> ranges) {
+        Stay stay = facts.stayAt(at);
+        if (stay == null || stay.start().isBefore(start) || !stay.start().isBefore(end)
+            || !at.isAfter(stay.start().plusHours(48)) || at.isAfter(asOf)) return;
+        owners.computeIfAbsent(kind, k -> EnumSet.noneOf(QcMetric.class)).add(NUTRITION);
+        ranges.add(new Range(at, at.plusNanos(1000), Set.of(kind)));
     }
 
     private static LocalDateTime earlier(LocalDateTime a, LocalDateTime b) {

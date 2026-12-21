@@ -42,6 +42,7 @@ public interface QcOrderRepository extends Repository<PatientRecord, Long> {
         String getDosage();
         LocalDateTime getStartTime();
         LocalDateTime getFirstAction();
+        LocalDateTime getFirstStart();
     }
 
     // 依执行引用历史组，不用当前组替换。保留无动作的历史实记开始时间。
@@ -54,7 +55,10 @@ public interface QcOrderRepository extends Repository<PatientRecord, Long> {
                coalesce(nullif(trim(e.administrationRouteName), ''),
                         g.administrationRouteName) as routeName,
                (select min(a.createdAt) from MedicationExecutionAction a
-                 where a.medicationExecutionRecordId = e.id and not a.isDeleted) as firstAction
+                 where a.medicationExecutionRecordId = e.id and not a.isDeleted) as firstAction,
+               (select min(a.createdAt) from MedicationExecutionAction a
+                 where a.medicationExecutionRecordId = e.id and not a.isDeleted
+                   and a.actionType = :startAction) as firstStart
           from MedicationExecutionRecord e join MedicationOrderGroup g
             on g.id = e.medicationOrderGroupId and g.patientId = e.patientId
           join PatientRecord p on p.id = e.patientId and p.hisPatientId = g.hisPatientId
@@ -62,18 +66,23 @@ public interface QcOrderRepository extends Repository<PatientRecord, Long> {
            and g.cancelTime is null and g.orderValidity <> :canceled
            and g.orderTime < :until
         """)
-    List<Execution> executions(List<Long> ids, LocalDateTime until, int canceled);
+    List<Execution> executions(List<Long> ids, LocalDateTime until, int canceled,
+        int startAction);
 
     interface NursingSource {
         long getPid();
         long getId();
         String getMedicalOrderId();
+        LocalDateTime getCompleted();
     }
 
     @Query("""
-        select n.pid as pid, n.id as id, n.medicalOrderId as medicalOrderId
+        select n.pid as pid, n.id as id, n.medicalOrderId as medicalOrderId,
+               e.completedTime as completed
           from NursingOrder n join PatientRecord p on n.pid = p.id and n.deptId = p.deptId
-         where n.pid in :ids and not n.isDeleted and n.medicalOrderId is not null
+          join NursingExecutionRecord e on e.nursingOrderId = n.id and e.pid = n.pid
+         where n.pid in :ids and not n.isDeleted and not e.isDeleted and n.name in :names
+           and e.completedTime >= p.admissionTime and e.completedTime < :until
         """)
-    List<NursingSource> nursingSources(List<Long> ids);
+    List<NursingSource> nursingSources(List<Long> ids, List<String> names, LocalDateTime until);
 }

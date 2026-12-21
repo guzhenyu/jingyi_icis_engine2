@@ -108,6 +108,25 @@ final class NutritionTrialCalc {
     private record Event(LocalDateTime at, HisOrder order, Start start,
         String pending, LocalDateTime until) {}
 
+    static Set<LocalDateTime> possibleStarts(QcPatientFacts patient,
+        IcuQcEnteralNutritionWithin48hRateConfigPB config) {
+        Rules rules = new Rules(config);
+        Map<String, HisOrder> orders = new HashMap<>();
+        for (HisOrder row : patient.orders().values()) {
+            if (rules.match(row.getOrderName())) orders.put(row.getOrderId(), row);
+        }
+        if (orders.isEmpty()) return Set.of();
+        Set<LocalDateTime> candidates = new LinkedHashSet<>();
+        Map<Long, List<HisOrder>> groups = new HashMap<>();
+        for (Execution row : patient.executions()) {
+            if (row.getFirstStart() == null) continue;
+            if (!groups.computeIfAbsent(row.getGroupId(), id -> members(row, orders)).isEmpty()) {
+                candidates.add(row.getFirstStart());
+            }
+        }
+        return candidates;
+    }
+
     private static List<Event> collect(QcPatientFacts patient, Rules rules, LocalDateTime asOf) {
         List<Event> events = new ArrayList<>();
         if (!rules.canOrder()) return events;

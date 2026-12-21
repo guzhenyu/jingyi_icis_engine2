@@ -20,7 +20,8 @@ import com.jingyicare.jingyi_icis_engine.service.settings.SettingsStore;
 @RequiredArgsConstructor
 public class QcOrderReader {
     @Transactional(readOnly = true)
-    public void load(Map<Long, QcPatientFacts> facts, LocalDateTime until, boolean nursing) {
+    public void load(Map<Long, QcPatientFacts> facts, LocalDateTime until,
+        List<String> nursingNames) {
         if (facts.isEmpty()) return;
         Map<String, String> canceled = new HashMap<>();
         for (HisOrder order : repository.orders(List.copyOf(facts.keySet()), until)) {
@@ -38,12 +39,14 @@ public class QcOrderReader {
             .map(Map.Entry::getKey).toList();
         if (ids.isEmpty()) return;
         for (Execution row : repository.executions(ids, until,
-            MedicationOrderEnums.VALIDITY_CANCELED)) {
+            MedicationOrderEnums.VALIDITY_CANCELED, MedicationOrderEnums.ACTION_TYPE_START)) {
             facts.get(row.getPid()).executions().add(row);
         }
-        if (!nursing) return;
-        for (NursingSource row : repository.nursingSources(ids)) {
-            facts.get(row.getPid()).nursingOrderIds().put(row.getId(), row.getMedicalOrderId());
+        if (nursingNames.isEmpty()) return;
+        for (NursingSource row : repository.nursingSources(ids, nursingNames, until)) {
+            QcPatientFacts patient = facts.get(row.getPid());
+            patient.nursingOrderIds().put(row.getId(), row.getMedicalOrderId());
+            patient.nursingTimes().add(row.getCompleted());
         }
     }
 

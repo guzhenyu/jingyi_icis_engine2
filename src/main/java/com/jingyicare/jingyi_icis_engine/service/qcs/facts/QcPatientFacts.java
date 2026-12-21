@@ -37,6 +37,18 @@ public final class QcPatientFacts {
         this.stays = stays;
     }
 
+    /** 只保留本次批量查询的数据。重试时丢弃已读取的所有日快照，防止混合不同版本。 */
+    public QcPatientFacts withoutSnapshots() {
+        QcPatientFacts copy = new QcPatientFacts(patient, stays);
+        copy.diagnoses.addAll(diagnoses);
+        copy.timedHistory.addAll(timedHistory);
+        copy.orders.putAll(orders);
+        copy.executions.addAll(executions);
+        copy.nursingTimes.addAll(nursingTimes);
+        copy.nursingOrderIds.putAll(nursingOrderIds);
+        return copy;
+    }
+
     public Stay stayAt(LocalDateTime time) {
         if (time == null) return null;
         int lo = 0;
@@ -177,5 +189,6 @@ public final class QcPatientFacts {
     private final List<NursingOrderCompletionPB> completions = new ArrayList<>();
     private final Map<String, HisOrder> orders = new LinkedHashMap<>();
     private final List<Execution> executions = new ArrayList<>();
+    private final List<LocalDateTime> nursingTimes = new ArrayList<>();
     private final Map<Long, String> nursingOrderIds = new HashMap<>();
 }

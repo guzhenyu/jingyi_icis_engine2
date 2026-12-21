@@ -56,7 +56,7 @@ class QcSnapshotIntegrationTests extends TestsBase {
         config.getBrainInjuryConsciousnessAssessmentRateBuilder()
             .addDiagnosisKeyword("脑出血").addMonitoringParamCode("score_four");
         config.getEnteralNutritionWithin48HRateBuilder().addEnteralNutritionOrderKeyword("肠内营养")
-            .addEnteralAdministrationRouteCode("EN");
+            .addEnteralAdministrationRouteCode("EN").addNursingStartOrderName("启动肠内营养");
         when(settings.getReportConfig()).thenReturn(Optional.of(config.build()));
         jdbc.update("INSERT INTO rbac_departments (dept_id, dept_name) VALUES (?, ?)", DEPT, DEPT);
         jdbc.update("""
@@ -203,6 +203,32 @@ class QcSnapshotIntegrationTests extends TestsBase {
             }
         }
         assertThat(versions()).isEqualTo(saved);
+    }
+
+    @Test
+    void lateStartLoadsOnlyTheCandidateDayAfterThe48HourWindow() {
+        jdbc.update("UPDATE patient_records SET discharge_time = ? WHERE id = ?",
+            ADMIT.plusDays(30), PID);
+        jdbc.update("""
+            UPDATE medication_execution_records
+               SET start_time = start_time + interval '10 days',
+                   end_time = end_time + interval '10 days'
+             WHERE patient_id = ?
+            """, PID);
+        jdbc.update("""
+            UPDATE medication_execution_actions SET created_at = created_at + interval '10 days'
+             WHERE medication_execution_record_id IN (
+                SELECT id FROM medication_execution_records WHERE patient_id = ?)
+            """, PID);
+        GetIcuQcSummaryResp summary = service.getIcuQcSummary(request(NUTRITION));
+        IcuQcMetricSummaryPB metric = summary.getMetric(0);
+        IcuQcNutritionStayPB stay = detail(summary, metric, metric.getTotal()).getNutritionStay(0);
+        assertThat(stay.hasStartedInWindow()).isTrue();
+        assertThat(stay.getStartedInWindow()).isFalse();
+        assertThat(stay.getOrderedInWindow()).isTrue();
+        assertThat(TimeUtils.fromIso8601String(stay.getFirstStartIso8601(), "UTC"))
+            .isEqualTo(ADMIT.plusDays(10).plusHours(25));
+        assertThat(versions()).hasSize(4);
     }
 
     @Test
